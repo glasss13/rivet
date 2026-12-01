@@ -40,55 +40,60 @@ private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState
 -- From `current`, for every value of the undefined flags, execution reaches in finitely many steps a
 -- state that is `start` except for `changes` and satisfies `post`. A contract is stated from its start
 -- (`current` is `start`); while stepping through it, `current` is the state reached so far.
-structure Block (code : Code) (start : MachineState) (changes : Changes) (post : MachineState → Prop)
+structure Block (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
   private mk ::
-  private allChoices : current.Holds code → ∀ choices : FlagChoices, ∃ final,
+  private allChoices : ∀ choices : FlagChoices, ∃ final,
     (∃ steps, execute steps current choices = final) ∧ final.Except start changes ∧ post final
 
+-- `t.Except s c`, the code aside: what an instruction's writes leave alone. That the code of `t` is the
+-- code of `s` is the step's to say, of every instruction at once.
+private abbrev MachineState.ExceptCode (t s : MachineState) (c : Changes) : Prop :=
+  t.code = s.code → t.Except s c
+
 private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
-    (kept : ∀ final, post final → final.Except initial c)
-    (transition : initial.Holds code → ∀ undefinedFlags, post (step initial undefinedFlags)) :
-    Block code initial c post :=
-  ⟨fun h choices => ⟨step initial (choices 0), ⟨1, by rw [execute_succ, execute_zero]⟩,
-    kept _ (transition h (choices 0)), transition h (choices 0)⟩⟩
+    (kept : ∀ final, post final → final.ExceptCode initial c)
+    (transition : ∀ undefinedFlags, post (step initial undefinedFlags)) :
+    Block initial c post :=
+  ⟨fun choices => ⟨step initial (choices 0), ⟨1, by rw [execute_succ, execute_zero]⟩,
+    kept _ (transition (choices 0)) (initial.code_step _), transition (choices 0)⟩⟩
 
 -- `done` and `then` prove a block from a state `t` it has reached, so they also apply at its start.
 -- `done` proves `Q` and the change by reading `t` back to `s`, unless given proofs.
 
-theorem Block.done {code : Code} {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
-    (holds : Q t := by rivet_known) (kept : t.Except s c := by rivet_known) : Block code s c Q t :=
-  ⟨fun _ choices => ⟨t, ⟨0, execute_zero t choices⟩, kept, holds⟩⟩
+theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
+    (holds : Q t := by rivet_known) (kept : t.Except s c := by rivet_known) : Block s c Q t :=
+  ⟨fun choices => ⟨t, ⟨0, execute_zero t choices⟩, kept, holds⟩⟩
 
 -- A nested block from `t`, then the rest of this block from every state it can end in, knowing what
 -- the nested block left alone. The nested block may change anything on the way: only this block's
 -- end is compared with its start.
-theorem Block.then {code : Code} {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
-    (inner : Block code t c₁ P) (rest : ∀ next, next.Except t c₁ → P next → Block code s c Q next) :
-    Block code s c Q t := by
+theorem Block.then {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
+    (inner : Block t c₁ P) (rest : ∀ next, next.Except t c₁ → P next → Block s c Q next) :
+    Block s c Q t := by
   constructor
-  intro h choices
-  obtain ⟨middle, ⟨earlier, rfl⟩, kept, holds⟩ := inner.allChoices h choices
-  obtain ⟨final, ⟨later, reached⟩, result⟩ := (rest _ kept holds).allChoices (h.execute earlier choices) (choices.drop earlier)
+  intro choices
+  obtain ⟨middle, ⟨earlier, rfl⟩, kept, holds⟩ := inner.allChoices choices
+  obtain ⟨final, ⟨later, reached⟩, result⟩ := (rest _ kept holds).allChoices (choices.drop earlier)
   exact ⟨final, ⟨earlier + later, by simpa [execute_add] using reached⟩, result⟩
 
 -- A loop whose head is `t`, as a block of its own. Each pass is the rest of that block from the
 -- state the last pass ended in.
-theorem Block.loop {code : Code} {t : MachineState} {c : Changes} {exit : MachineState → Prop}
+theorem Block.loop {t : MachineState} {c : Changes} {exit : MachineState → Prop}
     (invariant : MachineState → Prop) (measure : MachineState → Nat) (holds : invariant t)
     (body : ∀ current, current.Except t c → invariant current →
-      Block code t c (fun next => invariant next ∧ measure next < measure current ∨ exit next) current) :
-    Block code t c exit := by
-  suffices loop : ∀ current, current.Except t c → invariant current → Block code t c exit current from
+      Block t c (fun next => invariant next ∧ measure next < measure current ∨ exit next) current) :
+    Block t c exit := by
+  suffices loop : ∀ current, current.Except t c → invariant current → Block t c exit current from
     loop t Internal.MachineState.Except.refl holds
   intro current same inv
   constructor
-  intro h choices
+  intro choices
   induction bound : measure current using Nat.strongRecOn generalizing current choices with
   | ind bound inductionHypothesis =>
-    obtain ⟨middle, ⟨earlier, rfl⟩, kept, ⟨again, smaller⟩ | out⟩ := (body current same inv).allChoices h choices
+    obtain ⟨middle, ⟨earlier, rfl⟩, kept, ⟨again, smaller⟩ | out⟩ := (body current same inv).allChoices choices
     · obtain ⟨final, ⟨later, reached⟩, result⟩ :=
-        inductionHypothesis _ (by omega) _ kept again (h.execute earlier choices) (choices.drop earlier) rfl
+        inductionHypothesis _ (by omega) _ kept again (choices.drop earlier) rfl
       exact ⟨final, ⟨earlier + later, by simpa [execute_add] using reached⟩, result⟩
     · exact ⟨_, ⟨earlier, rfl⟩, kept, out⟩
 

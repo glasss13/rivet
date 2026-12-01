@@ -1,6 +1,7 @@
 module
 public import Rivet.Loader.Exe
 public import Rivet.Interpreter.Machine
+public import Rivet.Laws.Code
 @[expose] public section
 namespace Rivet
 
@@ -32,5 +33,29 @@ theorem Starts.writes {file : Exe} {layout : Layout} {stack : Region} {s : Machi
   intro address inside
   have h := starts.access segment member address inside
   simp [Kernel.writable, h, writable, Access.writable]
+
+theorem Starts.holds {file : Exe} {layout : Layout} {stack : Region} {s : MachineState}
+    (starts : Starts file layout stack s) : s.Holds (file.code layout) := by
+  intro address byte fetched
+  unfold Exe.code at fetched
+  split at fetched
+  next segment found =>
+    have checks := List.find?_some found
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at checks
+    obtain ⟨⟨exec, ro⟩, bounds⟩ := checks
+    have member := List.mem_of_find?_eq_some found
+    have inside : segment.bytes.Contains address := by
+      simp only [Segment.bytes, Segment.region, Region.Contains, Region.part_base,
+        Region.part_length, Region.root_base, Segment.mapStart_toNat]
+      omega
+    have mapped : segment.region.Contains address := by
+      simp only [Segment.region, Segment.mapSize, Region.Contains, Region.root_base,
+        Region.root_length, Segment.mapStart_toNat]
+      omega
+    have access := starts.access segment member address mapped
+    simp only [exec, ro] at access
+    simpa [MachineState.code, Kernel.executable, Access.executable, access,
+      starts.same segment member address inside] using fetched
+  next => contradiction
 
 end Rivet

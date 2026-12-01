@@ -247,6 +247,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     if (registerFile? sub).isSome then
       if let some result ← w.select sub then return .visit result
       return ← unchangedRegister w.history sub
+    if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
     return ← unchangedKernel w.history sub))
   let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetValue true (.inl fun sub => do
     let some _ := location? sub | return .continue
@@ -378,6 +379,17 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     let key := bucket lhs
     candidates := candidates.insert key ((candidates[key]?.getD #[]).push (rank, source, lhs, rhs))
   return { history, context := ctx, reductions, candidates, count := ordered.size, fields, answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none, regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}, used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }
+
+-- The code `state` holds: what a hypothesis says a state of the same code holds. The code, and the proof.
+meta def Walk.held (w : Walk) (state : Expr) : MetaM (Array (Expr × Expr)) := do
+  let code (state : Expr) := mkApp (mkConst ``MachineState.code) state
+  let mine ← w.walk (code state)
+  (← w.history.loaded).filterMapM fun (holder, held, holds) => do
+    let theirs ← w.walk (code holder)
+    unless theirs.expr == mine.expr do return none
+    let same ← mkEqTrans (← mine.getProof' (code state)) (← mkEqSymm (← theirs.getProof' (code holder)))
+    return some (held, ← mkAppM ``MachineState.Holds.of_eq #[same, holds])
+
 meta def Walk.parts (w : Walk) : MetaM (Array (Expr × Expr)) :=
   w.fields.flatMapM fun (source, part) => do
     let bounds ← if part.isAppOfArity ``Region.Has 3 then ReadBack.parts source part else pure #[]

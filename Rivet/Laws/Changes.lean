@@ -1,5 +1,6 @@
 module
 public import Rivet.Interpreter.Machine
+public import Rivet.Laws.Code
 -- What a block may change, and what it means for one state to be another except for that.
 @[expose] public section
 namespace Rivet
@@ -32,23 +33,25 @@ def Changes.Misses (c : Changes) (low high : Nat) : Prop :=
 -- equal sides. Rivet's own: `Block.done` and `rivet_call` use it, and it starts no arithmetic.
 syntax (name := Internal.rivetKnown) "rivet_known" : tactic
 
--- `t` is `s` except for `c`. Flags and the status are not compared.
+-- `t` is `s` except for `c`. Whatever `c` is, the code of `t` is the code of `s`: no instruction
+-- changes it. Flags and the status are not compared.
 structure MachineState.Except (t s : MachineState) (c : Changes) : Prop where
   sameRegisters : c.unrestricted = false → ∀ register, register ∉ c.registers → t.registers register = s.registers register
   sameXmm : c.unrestricted = false → ∀ register, register ∉ c.xmm → t.xmmRegisters register = s.xmmRegisters register
   sameMemory : c.unrestricted = false → ∀ (address : BitVec 64) (size : Nat), c.Misses address.toNat (address.toNat + size) →
     address.toNat + size ≤ 2^64 → readBytes t.memory address size = readBytes s.memory address size
   sameKernel : c.unrestricted = false → c.kernel = false → t.kernel = s.kernel
+  sameCode : t.code = s.code
 
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 
 theorem MachineState.Except.refl {s : MachineState} {c : Changes} : s.Except s c :=
-  ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl⟩
+  ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl, rfl⟩
 
-theorem MachineState.Except.all {t s : MachineState} {c : Changes}
+theorem MachineState.Except.all {t s : MachineState} {c : Changes} (sameCode : t.code = s.code)
     (all : c.unrestricted = true := by rfl) : t.Except s c := by
-  constructor <;> intro limited <;> simp [all] at limited
+  refine ⟨?_, ?_, ?_, ?_, sameCode⟩ <;> intro limited <;> simp [all] at limited
 
 -- The vector registers outside `c`, kept from `s` to `t`: by a step that wrote none, and by a nested
 -- block whose change lists only vector registers `c` lists.

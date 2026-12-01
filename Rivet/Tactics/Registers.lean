@@ -1,9 +1,10 @@
 module
 public import Rivet.Laws.Changes
 public import Rivet.Laws.SimpSet
+public import Rivet.Loader.Starts
 public meta import Lean
 -- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `Except`, and
--- the states and hypotheses they make; and the read-back of registers and the kernel.
+-- the states and hypotheses they make; and the read-back of registers, the kernel and the code.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -40,12 +41,14 @@ meta def changedRegisters (c : Expr) (listed : Name := ``Changes.registers) : Me
 
 -- What the block did, read from the context once: what each step says of the state it ends in, and what
 -- a call's postcondition says of the state it ends in (one register, `t.registers .rsp = …`, only a call
--- says); each store's memory and what it is; and each nested block's `t.Except earlier c`, newest first.
+-- says); each store's memory and what it is; each nested block's `t.Except earlier c` for a restricted
+-- `c`, newest first; and for each `t.Except earlier c`, whatever `c` is, `t.code = earlier.code`.
 meta structure History where
   instructions : Std.HashMap Expr (Expr × Expr) := {}
   equations : Std.HashMap Expr (Expr × Expr) := {}
   stores : Std.HashMap FVarId (Expr × Expr) := {}
   nested : Std.HashMap Expr (Array (Expr × Expr × Expr)) := {}
+  sameCode : Std.HashMap Expr (Expr × Expr) := {}
   later : Std.HashSet FVarId := {}
   users : Array LocalDecl := #[]
   lets : Array FVarId := #[]
@@ -68,6 +71,8 @@ meta def History.read : MetaM History := do
     if let some (t, earlier, c) := type.app3? ``MachineState.Except then
       if t == earlier then continue
       if t.isFVar then h := { h with later := h.later.insert t.fvarId! }
+      let sameCode := mkApp4 (mkConst ``MachineState.Except.sameCode) t earlier c decl.toExpr
+      h := { h with sameCode := h.sameCode.insert t (earlier, sameCode) }
       unless (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.false do continue
       h := { h with nested := h.nested.insert t (#[(earlier, c, decl.toExpr)] ++ h.nested[t]?.getD #[]) }
       continue
@@ -111,6 +116,15 @@ meta partial def parts (proof type : Expr) (whole : Array Name := #[]) : MetaM (
     let part ← mkProjection proof field
     parts part (← inferType part) whole
 
+-- The code a hypothesis says a state holds: `holder.Holds code`, a record's field that says so, or a
+-- program's `Starts`. The state, the code, and the proof.
+meta def History.loaded (h : History) : MetaM (Array (Expr × Expr × Expr)) :=
+  h.users.flatMapM fun decl => do
+    (← parts decl.toExpr decl.type #[``Starts]).filterMapM fun (proof, part) => do
+      if let some (holder, code) := part.app2? ``MachineState.Holds then return some (holder, code, proof)
+      let_expr Starts file layout _ holder := part | return none
+      return some (holder, mkApp2 (mkConst ``Exe.code) file layout, ← mkAppM ``Starts.holds #[proof])
+
 -- An `abbrev` applied to a state or to what a later state holds, unfolded where it is read back, so that
 -- what it reads is read back too and your facts reach inside it.
 meta def openAbbrev (later : Std.HashSet FVarId) : Simp.DSimproc := fun e => do
@@ -151,6 +165,12 @@ meta def unchangedKernel (history : History) : Simp.Simproc := fun e => do
                       proof? := mkApp6 (mkConst ``MachineState.Except.sameKernel) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
                         (← mkEqRefl (mkConst ``Bool.false)) }
   return .continue
+
+-- The code read back across a nested block: whatever its change, it keeps the code.
+meta def unchangedCode (history : History) : Simp.Simproc := fun e => do
+  let some state := e.app1? ``MachineState.code | return .continue
+  let some (earlier, kept) := history.sameCode[state]? | return .continue
+  return .visit { expr := mkApp e.appFn! earlier, proof? := kept }
 
 end ReadBack
 

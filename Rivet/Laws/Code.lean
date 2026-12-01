@@ -3,19 +3,24 @@ public import Rivet.Interpreter.Machine
 import Rivet.Laws.Memory
 import all Rivet.Interpreter.Machine
 import all Rivet.Interpreter.Decode
--- Code-fetch agreement and preservation of executable bytes across execution.
+-- The code a state holds, and its executable bytes kept by every step.
 @[expose] public section
 namespace Rivet
 
 abbrev InstructionAt (code : Code) (address : BitVec 64) (length : Nat) (operation : Op) : Prop :=
   code.fetch address = some (length, operation)
 
-def MachineState.Holds (state : MachineState) (code : Code) : Prop :=
-  ∀ address byte, code address = some byte →
-    state.kernel.access address = .readExec ∧ state.memory address = byte
+-- Every byte of `code` is an executable byte of `s`.
+def MachineState.Holds (s : MachineState) (code : Code) : Prop :=
+  ∀ address byte, code address = some byte → s.code address = some byte
 
-theorem MachineState.Holds.fetch {s : MachineState} {code : Code} (holds : s.Holds code)
-    (fetched : code.fetch address = some (length, op)) : s.code.fetch address = some (length, op) := by
+theorem MachineState.Holds.of_eq {t u : MachineState} {code : Code} (same : t.code = u.code)
+    (holds : u.Holds code) : t.Holds code :=
+  fun address byte fetched => same ▸ holds address byte fetched
+
+theorem MachineState.Holds.fetch {s : MachineState} {code : Code} {address : BitVec 64} {length : Nat}
+    {op : Op} (holds : s.Holds code) (fetched : code.fetch address = some (length, op)) :
+    s.code.fetch address = some (length, op) := by
   suffices read : ∀ fuel offset front,
       Code.fetch.read code address fuel offset front = some (length, op) →
       Code.fetch.read s.code address fuel offset front = some (length, op) from read _ _ _ fetched
@@ -27,29 +32,28 @@ theorem MachineState.Holds.fetch {s : MachineState} {code : Code} (holds : s.Hol
     cases hb : code (address + BitVec.ofNat 64 offset) with
     | none => simp [Code.fetch.read, hb] at h
     | some byte =>
-      obtain ⟨perm, value⟩ := holds _ _ hb
-      have live : s.code (address + BitVec.ofNat 64 offset) = some byte := by
-        simp [MachineState.code, Kernel.executable, perm, Access.executable, value]
-      simp [Code.fetch.read, hb, live] at h ⊢
+      simp [Code.fetch.read, hb, holds _ _ hb] at h ⊢
       cases reply : feed front byte <;> rw [reply] at h <;> first | exact h | exact ih _ _ h
 
 private theorem keptByte {s : MachineState} (allowed : permits s.kernel.writable base size = true)
-    (exec : s.kernel.access address = .readExec) :
+    (exec : s.kernel.executable address = true) :
     s.memory.storeBytes base size bytes address = s.memory address := by
   unfold Memory.storeBytes
   split
   next h =>
     have := (Internal.permits_iff.mp allowed).2 address h.1 h.2
-    simp [Kernel.writable, exec, Access.writable] at this
+    cases access : s.kernel.access address <;>
+      simp [Kernel.writable, Kernel.executable, access, Access.writable, Access.executable] at this exec
   next => rfl
 
+-- The kernel is kept, and so is the byte at `address` when it is executable.
+private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
+  t.kernel = s.kernel ∧ (s.kernel.executable address = true → t.memory address = s.memory address)
+
 private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec 64)
-    (allowed : s.canWrite dest = true) (exec : s.kernel.access address = .readExec)
-    (same : s.memory address = byte) :
-    (s.writeOperand64 dest value).kernel.access address = .readExec ∧
-    (s.writeOperand64 dest value).memory address = byte := by
-  cases dest <;> simp [MachineState.writeOperand64, MachineState.write, MachineState.writeMemory, exec, same]
-  exact (keptByte (by simpa [MachineState.canWrite] using allowed) exec).trans same
+    (allowed : s.canWrite dest = true) : Kept (s.writeOperand64 dest value) s address := by
+  cases dest <;> simp [Kept, MachineState.writeOperand64, MachineState.write, MachineState.writeMemory]
+  exact keptByte (by simpa [MachineState.canWrite] using allowed)
 
 private theorem canWrite_lea {s : MachineState} {d : Operand} (h : validLea d = true) : s.canWrite d = true := by
   cases d <;> simp_all [validLea, MachineState.canWrite]
@@ -60,28 +64,27 @@ private theorem canWrite_shift {s : MachineState} {d : Operand} {n : Nat} (h : v
 private theorem canWrite_cmov {s : MachineState} {d src : Operand} (h : validConditionalMove d src = true) : s.canWrite d = true := by
   cases d <;> simp_all [validConditionalMove, MachineState.canWrite]
 
-private theorem stepOp_holds (holds : s.Holds code) :
-    (stepOp op pc s flags).Holds code := by
-  intro address byte fetched
-  obtain ⟨exec, value⟩ := holds address byte fetched
+private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   cases op <;> simp only [stepOp, MachineState.binary, next, MachineState.write, MachineState.writeMemory]
   all_goals repeat' first
-    | exact ⟨exec, value⟩
-    | exact ⟨exec, (keptByte (by assumption) exec).trans value⟩
-    | apply operandKept _ _ _ _ exec value
+    | exact ⟨rfl, fun _ => rfl⟩
+    | exact ⟨rfl, keptByte (by assumption)⟩
+    | apply operandKept
     | split
   all_goals try simp only [validImul, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at *
   all_goals grind [canWrite_lea, canWrite_shift, canWrite_cmov]
 
-private theorem MachineState.Holds.step {code : Code} (holds : s.Holds code) (flags : FlagValues) : (step s flags).Holds code := by
-  unfold Rivet.step
-  split <;> try exact holds
-  split <;> first | exact stepOp_holds holds | exact holds
+private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
+  funext address
+  obtain ⟨kernel, memory⟩ := stepOp_kept (op := op) (pc := pc) (s := s) (flags := flags) (address := address)
+  unfold MachineState.code
+  rw [kernel]
+  split <;> simp_all
 
-theorem MachineState.Holds.execute {code : Code} (holds : s.Holds code) (steps : Nat) (choices : FlagChoices) :
-    (execute steps s choices).Holds code := by
-  induction steps generalizing s choices with
-  | zero => rwa [Rivet.execute]
-  | succ n ih => rw [Rivet.execute]; exact ih (holds.step _) _
+-- No step changes the code: none changes the kernel, and none writes an executable byte.
+theorem MachineState.code_step (s : MachineState) (flags : FlagValues) : (step s flags).code = s.code := by
+  unfold Rivet.step
+  split <;> try rfl
+  split <;> first | exact stepOp_code | rfl
 
 end Rivet

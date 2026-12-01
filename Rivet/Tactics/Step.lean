@@ -22,13 +22,29 @@ meta def reporting {α} (doing : MessageData) (tactic : TacticM α) : TacticM α
 
 namespace Step
 
-private meta def goalParts (goal : MVarId) : MetaM (Expr × Expr) := do
+private meta def currentState (goal : MVarId) : MetaM Expr := do
   let type ← whnfR (← instantiateMVars (← goal.getType))
-  unless type.isAppOfArity ``Block 5 do
+  unless type.isAppOfArity ``Block 4 do
     throwError "rivet_step: goal is not a `Block`"
-  let state := type.getAppArgs[4]!
+  let state := type.getArg! 3
   unless state.isFVar do throwError "rivet_step: the current state must be a variable"
-  return (type.getAppArgs[0]!, state)
+  return state
+
+-- The instruction at the address, decoded from the code a hypothesis says a state of the same code
+-- holds: every step and nested block since has kept it.
+private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat) : MetaM (Expr × Expr) := do
+  let mut failures := #[]
+  for (code, holds) in ← scope.held state do
+    match ← Fetch.prove code address pc with
+    | .ok (operation, fetched) => return (operation, ← mkAppM ``MachineState.Holds.fetch #[holds, fetched])
+    | .error message => failures := failures.push (code, message)
+  match failures with
+  | #[] =>
+    let start := ((← scope.walk (mkApp (mkConst ``MachineState.code) state)).expr.app1? ``MachineState.code).getD state
+    throwError "rivet_step: no hypothesis says what code `{start}` holds. State it: `(loaded : {start}.Holds code)`, \
+      or for a whole program `(starts : Starts file layout stack {start})`."
+  | #[(_, message)] => throwError message
+  | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 
 private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (operation : Expr) :
     MetaM (Name × Array Expr) := do
@@ -336,7 +352,7 @@ syntax (name := rivetStep) "rivet_step" (" as " ident)? (" if " ident)? : tactic
 
 open Step in
 @[tactic rivetStep] meta def Step.evalRivetStep : Tactic := fun stx => withMainContext do
-  let (code, old) ← goalParts (← getMainGoal)
+  let old ← currentState (← getMainGoal)
   let some (written, pc, location) ← currentPc old | throwError (← noAddress "rivet_step" old)
   reporting m!"rivet_step, at the instruction at 0x{Fetch.hex pc}" do
   -- An address given by a definition is passed as its value, so the next address is a literal too.
@@ -344,9 +360,9 @@ open Step in
     let address := toExpr (BitVec.ofNat 64 pc)
     let status := mkApp (mkConst ``MachineState.status) old
     pure (address, ← mkExpectedTypeHint location (← mkEq status (mkApp (mkConst ``ExecutionStatus.running) address)))
-  let (operation, instructionProof) ← match ← Fetch.prove code address pc with
-    | .ok found => pure found
-    | .error message => throwError message
+  let mainGoal ← getMainGoal
+  let scope ← ReadBack.Walk.make mainGoal
+  let (operation, instructionProof) ← fetch scope old address pc
   let named? : Option Name := if stx[1].getNumArgs > 0 then some stx[1][1].getId else none
   let condition? : Option Name := if stx[2].getNumArgs > 0 then some stx[2][1].getId else none
   -- A step that splits the proof in two says so.
@@ -361,44 +377,46 @@ open Step in
         0x{Fetch.hex pc} is not a conditional jump"
   -- 1. The contract, with side conditions as goals; discharge what we can.
   let mut unsolved : Array MVarId := #[]
-  let mainGoal ← getMainGoal
-  let scope ← ReadBack.Walk.make mainGoal
   -- Goals left open by earlier steps (unproved side conditions) stay open, after ours.
   let pending := (← getGoals).filter (· != mainGoal)
   let contract : Expr ← do
     let (name, operands) ← contractFor scope old pc operation
-    let (proof, sides) ← instantiate name (#[code, address] ++ operands ++ #[old])
+    let (proof, sides) ← instantiate name (#[address] ++ operands ++ #[old])
     for side in sides do
       -- Location and instruction evidence are known; no context search is needed.
       match ← side.getTag with
       | `location => side.assign location
       | `fetched =>
-        -- Matching the proof against `InstructionAt code pc ?length op` fills in the length.
+        -- Matching the proof against `InstructionAt old.code pc ?length op` fills in the length.
         unless ← isDefEq (← side.getType) (← inferType instructionProof) do
           throwError "rivet_step: unexpected instruction at {pc}"
         side.assign instructionProof
       | _ =>
         if let some remaining ← discharge scope pc side then unsolved := unsolved.push remaining
     instantiateMVars proof
-  -- 2. Continue from a fresh successor: build `Block.then contract (fun next _ equation => ?_)`
-  --    directly, so no term is re-elaborated. Internal names are replaced at the end. The
-  --    contract's change is dropped: the equation says more.
+  -- 2. Continue from a fresh successor: build `Block.then contract (fun next kept equation => ?_)`
+  --    directly, so no term is re-elaborated. Internal names are replaced at the end. Of the
+  --    contract's change only the code it kept stays: the equation says the rest.
   let next ← mainGoal.withContext do
     let contractType ← whnfR (← inferType contract)
-    unless contractType.isAppOfArity ``Block 5 do
+    unless contractType.isAppOfArity ``Block 4 do
       throwError "rivet_step: unexpected contract type {contractType}"
-    let intermediate := contractType.getArg! 3
-    let goalArgs := (← whnfR (← mainGoal.getType)).getAppArgs
+    let change := contractType.getArg! 1
+    let intermediate := contractType.getArg! 2
+    let goalArgs := (← whnfR (← instantiateMVars (← mainGoal.getType))).getAppArgs
     let stateType := mkConst ``MachineState
+    let code (state : Expr) := mkApp (mkConst ``MachineState.code) state
     withLocalDeclD `rivet_next stateType fun successor => do
-      let kept := mkApp3 (mkConst ``MachineState.Except) successor (contractType.getArg! 1) (contractType.getArg! 2)
-      withLocalDeclD `rivet_kept kept fun kept => do
+      withLocalDeclD `rivet_kept (mkApp3 (mkConst ``MachineState.Except) successor old change) fun stepped => do
       withLocalDeclD `rivet_step_equation (intermediate.beta #[successor]) fun equation => do
-        let target := mkApp5 (mkConst ``Block) code goalArgs[1]! goalArgs[2]! goalArgs[3]! successor
+        let target := mkApp4 (mkConst ``Block) goalArgs[0]! goalArgs[1]! goalArgs[2]! successor
         let goal ← mkFreshExprSyntheticOpaqueMVar target (← mainGoal.getTag)
-        let continuation ← mkLambdaFVars #[successor, kept, equation] goal
+        let continuation ← mkLambdaFVars #[successor, stepped, equation] goal
         mainGoal.assign (← mkAppM ``Block.then #[contract, continuation])
-        return (← goal.mvarId!.clear kept.fvarId!)
+        let (_, goal) ← goal.mvarId!.assertHypotheses #[{
+          userName := `rivet_fact_code, type := ← mkEq (code successor) (code old),
+          value := mkApp4 (mkConst ``MachineState.Except.sameCode) successor old change stepped }]
+        return (← goal.clear stepped.fvarId!)
   setGoals [next]
   let equation := mkIdent `rivet_step_equation
   -- Unpack existential results (the flags an instruction leaves undefined) down to the equation.
@@ -453,14 +471,14 @@ open Step in
   let mut finished := #[]
   for (branch, index) in (← getGoals).zipIdx do
     setGoals [branch]
-    checkpoint scope old (internal.push `rivet_fact_path)
+    checkpoint scope old (internal ++ #[`rivet_fact_code, `rivet_fact_path])
     nameMemory pc operation
     let mut goal ← getMainGoal
     let lctx ← goal.withContext getLCtx
     if let some decl := lctx.findFromUserName? `rivet_next then
       goal ← goal.rename decl.fvarId finalName
       goal.setFVarType decl.fvarId (mkAnnotation `Rivet.Step.state decl.type)
-    for fact in internal do
+    for fact in internal.push `rivet_fact_code do
       if let some decl := lctx.findFromUserName? fact then
         let field := (fact.toString.drop "rivet_fact_".length).toString
         goal ← goal.rename decl.fvarId (← match named? with
@@ -484,7 +502,7 @@ open Step in
     | throwError "rivet_step to: `{stx[2]}` is not an address"
   let named? : Option Ident := if stx[3].getNumArgs > 0 then some ⟨stx[3][1]⟩ else none
   let pcOf : TacticM Nat := withMainContext do
-    let (_, state) ← goalParts (← getMainGoal)
+    let state ← currentState (← getMainGoal)
     let some (_, pc, _) ← currentPc state | throwError (← noAddress "rivet_step to" state)
     return pc
   if (← pcOf) == target && named?.isSome then

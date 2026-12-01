@@ -15,9 +15,10 @@ open Rivet
 
 ## Blocks & Loops
 
-- `Block code s c Q` (5th arg `t := s` is the current state while stepping): while the code's bytes sit in executable memory, for all undefined flag values, execution reaches a state `t` with `Q t` and `t.Except s c`.
+- `Block s c Q` (4th arg `t := s` is the current state while stepping): for all undefined flag values, execution from `s` reaches a state `t` with `Q t` and `t.Except s c`.
+- `s.Holds code`: every byte of `code` is a byte of `s.code`, the executable bytes of `s`. State it at the block's start, `(loaded : s.Holds code)`.
 - `Changes`: `{ registers := [...], xmm := [...], memory := [...], kernel := true }` (`registers : List Reg`, `xmm : List Xmm`, all default `[]`; `kernel : Bool`, default `false`). `.all` permits every change. Multi-line fields must start in the same column, or Lean reports `expected '}'`.
-- `t.Except s c`: for a restricted change, every register not in `c.registers`, every `xmmRegisters` entry not in `c.xmm`, and every memory read disjoint from `c.memory` equals `s`; and `t.kernel = s.kernel` unless `c.kernel`. Does not cover flags or `status` (state those in `Q`). Saved-and-restored registers do not need to be listed.
+- `t.Except s c`: for a restricted change, every register not in `c.registers`, every `xmmRegisters` entry not in `c.xmm`, and every memory read disjoint from `c.memory` equals `s`; and `t.kernel = s.kernel` unless `c.kernel`. For every `c`, even `.all`, `sameCode : t.code = s.code`: no instruction changes the code. Does not cover flags or `status` (state those in `Q`). Saved-and-restored registers do not need to be listed.
 
 Closing and composing blocks:
 
@@ -30,8 +31,8 @@ Closing and composing blocks:
 ```lean
 Block.loop (invariant : MachineState → Prop) (measure : MachineState → Nat) (holds : invariant t)
   (body : ∀ cur, cur.Except t c → invariant cur →
-    Block code t c (fun next => invariant next ∧ measure next < measure cur ∨ exit next) cur) :
-  Block code t c exit
+    Block t c (fun next => invariant next ∧ measure next < measure cur ∨ exit next) cur) :
+  Block t c exit
 ```
 
 Example:
@@ -43,8 +44,9 @@ structure Filling (dst : Region) (s t : MachineState) : Prop where
   left : dst.Has (t.registers .rdi) (t.registers .rdx).toNat
   positive : 0 < (t.registers .rdx).toNat
 
-theorem fill (dst : Region) (s : MachineState) (writes : s.kernel.Writes dst) (start : Filling dst s s) :
-    Block code s { registers := [.rdi, .rdx], memory := [dst] } (fun t => t.status = .running 0x100b) := by
+theorem fill (dst : Region) (s : MachineState) (loaded : s.Holds code) (writes : s.kernel.Writes dst)
+    (start : Filling dst s s) :
+    Block s { registers := [.rdi, .rdx], memory := [dst] } (fun t => t.status = .running 0x100b) := by
   refine Block.loop (Filling dst s) (fun t => (t.registers .rdx).toNat) start fun cur kept inv => ?_
   have fits := dst.fits
   have byte : dst.Has (cur.registers .rdi) 1 := inv.left.part (Nat.le_refl _) (by rivet_arith [inv])
@@ -65,7 +67,8 @@ Executes instructions at the current PC:
 - `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches).
 
 Details:
-- `as t` names the next state `t` and equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters` (anonymous without `as`). Unused prior states are auto-cleared.
+- Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout stack s`.
+- `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
 - Every store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes p n (littleEndianAt v p)`.
 - Conditional jumps (`jcc`) require `if h` (and only `jcc` allows `if h`). Produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch.
 - `ret` sets `status = .running (readBytes m rsp 8)`.
@@ -78,7 +81,7 @@ Details:
 rivet_call lemma arg1 arg2 (precond := proof) as q
 ```
 
-- Pass positional args up to (not including) the start state `s`. `Prop` preconditions are auto-proved via `rivet_known`; pass missing ones by name `(precond := proof)`.
+- Pass positional args up to (not including) the start state `s`. `Prop` preconditions, `loaded : s.Holds code` among them, are auto-proved via `rivet_known`; pass missing ones by name `(precond := proof)`.
 - Named proofs are checked at the **current** state: use `by rivet_arith [...]` (which traces back to `s`), not a raw hypothesis about `s`.
 - `as q` introduces end state `q`, `q_kept : q.Except prev c₁`, and `q_post : P q` (anonymous without `as`).
 - If `P` is a disjunction (`A ∨ B`), splits into one goal per branch in order.
@@ -88,7 +91,8 @@ rivet_call lemma arg1 arg2 (precond := proof) as q
 Closes goals with no arithmetic and no search. Splits `∧`, `∀`, and `Prop` `structure`s; tries both sides of `∨` (provide witnesses for `∃`). After tracing values back to start, closes a subgoal if it:
 - matches a hypothesis (or a `∀` hypothesis whose premises are in scope),
 - is reflexive (`x = x`, `x ≤ x`) or a closed literal,
-- or resolves via region rules (`Has`, `Apart`, `Reads`, `Writes`, `Same`).
+- resolves via region rules (`Has`, `Apart`, `Reads`, `Writes`, `Same`),
+- or is `t.Holds code` when a hypothesis gives `u.Holds code` (or `Starts`) with `u.code` tracing to the same code.
 
 ### `rivet_arith [h₁, h₂, ...]`
 
@@ -106,7 +110,7 @@ Traces the goal and listed hypotheses back to start, then runs `lia +ac` using *
 
 ## Automatic Value Tracing
 
-Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `readBytes m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
+Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.code`, `readBytes m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
 
 Any hypothesis (or public field of a `Prop` `structure` hypothesis) of the form `loc = expr` at the start state—or at the end of a nested block that modified `loc`—is substituted automatically:
 
@@ -202,8 +206,8 @@ Recipes:
 - Syntax types: `Reg`, `Reg32`, `Reg16`, `Reg8`, `Xmm`, `Width`, `Address`, `Operand`, `Op`.
 - `Code := BitVec 64 → Option (Fin 256)`. Handwritten bytes: `Code.ofBytes 0x1000 [0x53, 0xc3]`.
 - Instruction specs: `Rivet.Contract.<op>` (`Contract.mov`, `Contract.add`, `Contract.cmp`, etc.). Note: `not` is `-x - 1`; `movsxd` is a sum with `if`.
-- `Op.syscall` has one spec per system call (e.g. `Contract.exitGroup` for Linux `exit_group`, `rax = 231#64`: changes only `status` to `.exited ((s.registers .rdi).setWidth 8)`).
-- `step`, `execute`, `FlagChoices` define `Executes` (proofs never call them).
+- `Op.syscall` has one spec per system call (e.g. `Contract.exitGroup`).
+- `step`, `execute`, `FlagChoices` define `Block` (proofs never call them).
 - Importer:
   ```sh
   cargo run -p rivet-import -- ./prog --namespace F --output F.lean
@@ -215,20 +219,20 @@ Recipes:
 - `Exe` (`{ size, pages }`): ELF bytes in 4096-byte little-endian base-256 `Nat` pages (`file.u8`/`.u16`/`.u32`/`.u64`).
 - `file.layout : Option Layout` (`{ entry : BitVec 64, segments : List Segment }`): checks static non-PIE x86-64 ELF64 (`-z noexecstack`, W^X, ascending non-overlapping pages, `e_entry` in executable bytes). Check once: `theorem layout_ok : file.layout = some layout := by decide +kernel`.
 - `Segment` (`vaddr`, `memsz`, `offset`, `filesz`, `writable`, `executable`): `segment.region` (mapped 4 KiB pages), `segment.bytes` (`[vaddr, vaddr + memsz)`), `segment.memory file` (file bytes + zero BSS).
-- `Starts file layout stack s`: start-state hypothesis (`status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `rsp`, `aligned`), plus `starts.reads` and `starts.writes`.
+- `Starts file layout stack s`: start-state hypothesis (`status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `rsp`, `aligned`), plus `starts.reads`, `starts.writes` and `starts.holds : s.Holds (file.code layout)`.
 - Pull `starts.reads`/`starts.writes`/`starts.same` onto the importer's `F.region_<a>` / `F.bytes_<a>` aliases:
   ```lean
   have writes : s.kernel.Writes F.region_403000 := starts.writes F.segment_403000 (by decide) rfl
   have same : F.bytes_403000.Same (F.segment_403000.memory F.file) s.memory :=
     starts.same F.segment_403000 (by decide)
   ```
-- `Executes file Q` requires a valid layout and reaches `Q s t` from every start state for every flag choice. Exit theorems pin `t.status = .exited _`.
-- `Executes.ofBlock` proves this with a block allowing all changes.
+- A whole-program theorem is `Block s .all Q` from `starts`: `rivet_step` reads the entry address and the code from it. Exit theorems pin `t.status = .exited _`.
 
 ```lean
-theorem exit42 : Executes Exit42.file (fun _ t => t.status = .exited 42#8) :=
-  Executes.ofBlock Exit42.layout_ok fun stack s starts => by
-    rivet_step
-    rivet_step
-    rivet_step; exact Block.done
+theorem exit42 (stack : Region) (s : MachineState) (starts : Starts Exit42.file Exit42.layout stack s) :
+    Block s .all (fun t => t.status = .exited 42#8) := by
+  rivet_step
+  rivet_step
+  rivet_step
+  exact Block.done
 ```
