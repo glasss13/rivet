@@ -92,7 +92,7 @@ Closes goals with no arithmetic and no search. Splits `∧`, `∀`, and `Prop` `
 - matches a hypothesis (or a `∀` hypothesis whose premises are in scope),
 - is reflexive (`x = x`, `x ≤ x`) or a closed literal,
 - resolves via region rules (`Has`, `Apart`, `Reads`, `Writes`, `Same`),
-- or is `t.Holds code` for code a hypothesis says a state of the same code holds (`u.Holds code`, where `u.code` traces back to what `t.code` does).
+- or is `t.Holds code` when a hypothesis gives `u.Holds code` (or `Starts`) with `u.code` tracing to the same code.
 
 ### `rivet_arith [h₁, h₂, ...]`
 
@@ -206,7 +206,7 @@ Recipes:
 - Syntax types: `Reg`, `Reg32`, `Reg16`, `Reg8`, `Xmm`, `Width`, `Address`, `Operand`, `Op`.
 - `Code := BitVec 64 → Option (Fin 256)`. Handwritten bytes: `Code.ofBytes 0x1000 [0x53, 0xc3]`.
 - Instruction specs: `Rivet.Contract.<op>` (`Contract.mov`, `Contract.add`, `Contract.cmp`, etc.). Note: `not` is `-x - 1`; `movsxd` is a sum with `if`.
-- `Op.syscall` has one spec per system call (e.g. `Contract.exitGroup` for Linux `exit_group`, `rax = 231#64`: changes only `status` to `.exited ((s.registers .rdi).setWidth 8)`).
+- `Op.syscall` has one spec per system call (e.g. `Contract.exitGroup`).
 - `step`, `execute`, `FlagChoices` define `Block` (proofs never call them).
 - Importer:
   ```sh
@@ -233,5 +233,6 @@ theorem exit42 (stack : Region) (s : MachineState) (starts : Starts Exit42.file 
     Block s .all (fun t => t.status = .exited 42#8) := by
   rivet_step
   rivet_step
-  rivet_step; exact Block.done
+  rivet_step
+  exact Block.done
 ```

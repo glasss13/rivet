@@ -14,7 +14,7 @@ lake build
 from `s` reaches a state in finitely many steps that satisfies `Q` and is `s` except for the
 change `c`: every register and every byte of memory that `c` does not list is as it was. What
 the start state must satisfy is stated as ordinary hypotheses about `s`. A fault is permanent,
-so a `Q` that requires `status = .running …` also proves that nothing faulted on the way.
+so a `Q` that requires `status = .running …` or `.exited …` also proves that nothing faulted on the way.
 
 Lean decodes each instruction from executable bytes in live memory: `s.Holds code` says the
 bytes of `code` are executable bytes of `s`.
@@ -49,8 +49,8 @@ theorem add_body (s : MachineState) (loaded : s.Holds sum) (entry : s.status = .
 
 theorem sum_correct (stack : Region) (s : MachineState) (loaded : s.Holds sum)
     (entry : s.status = .running 0x1000)
-    -- the kernel lets the function read and write its stack
-    (reads : s.kernel.Reads stack) (writes : s.kernel.Writes stack)
+    -- the kernel lets the function write (and read) its stack
+    (writes : s.kernel.Writes stack)
     -- the caller's promise: 16 bytes of stack, the slot `push` uses and the return address
     (frame : stack.Has (s.registers .rsp - 8#64) 16) :
     -- all it changes: two registers and the stack
