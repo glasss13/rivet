@@ -159,8 +159,8 @@ private meta def dropStates (goal : MVarId) (history : ReadBack.History) : MetaM
     owners := owners.insert proof.fvarId! field.appArg!.fvarId!
   for (memory, _, proof) in history.stores.toArray do
     if history.instructions.contains (.fvar memory) then owners := owners.insert proof.fvarId! memory
-  for (state, _, proof) in history.code.toArray do
-    if ← ReadBack.isStepState state then owners := owners.insert proof.fvarId! state.fvarId!
+  for (proofId, stateId) in history.stepCode.toArray do
+    owners := owners.insert proofId stateId
   let mut notes : Std.HashMap FVarId (Array LocalDecl) := {}
   let mut used := collectFVars {} (← instantiateMVars (← goal.getType))
   let mut subjects := #[]
@@ -408,10 +408,15 @@ open Step in
       throwError "rivet_step: unexpected contract type {contractType}"
     let change := contractType.getArg! 1
     let intermediate := contractType.getArg! 2
-    let goalArgs := (← whnfR (← mainGoal.getType)).getAppArgs
+    let goalArgs := (← whnfR (← instantiateMVars (← mainGoal.getType))).getAppArgs
+    let startState ← instantiateMVars goalArgs[0]!
     let stateType := mkConst ``MachineState
+    let byHolder ← scope.history.loadedByHolder
+    let isAnchor (st : Expr) : MetaM Bool := do
+      if st == startState || byHolder.contains st then return true
+      return !(← ReadBack.isStepState st)
     let back := held.filter (·.1.isAppOf ``MachineState.code)
-    let (before, kept) := (back.find? (·.1.appArg! == goalArgs[0]!)).getD back.back!
+    let (before, kept) := (← back.findM? (fun (c, _) => isAnchor c.appArg!)).getD back.back!
     withLocalDeclD `rivet_next stateType fun successor => do
       withLocalDeclD `rivet_kept (mkApp3 (mkConst ``MachineState.Except) successor old change) fun stepped => do
       withLocalDeclD `rivet_step_equation (intermediate.beta #[successor]) fun equation => do

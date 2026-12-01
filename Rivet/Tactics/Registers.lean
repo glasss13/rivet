@@ -49,7 +49,8 @@ meta structure History where
   equations : Std.HashMap Expr (Expr × Expr) := {}
   stores : Std.HashMap FVarId (Expr × Expr) := {}
   nested : Std.HashMap Expr (Array (Expr × Expr × Expr)) := {}
-  code : Std.HashMap Expr (Expr × Expr) := {}
+  code : Std.HashMap Expr (Array (Expr × Expr)) := {}
+  stepCode : Std.HashMap FVarId FVarId := {}
   later : Std.HashSet FVarId := {}
   users : Array LocalDecl := #[]
   lets : Array FVarId := #[]
@@ -72,14 +73,20 @@ meta def History.read : MetaM History := do
     if let some (t, earlier, c) := type.app3? ``MachineState.Except then
       if t == earlier then continue
       if t.isFVar then h := { h with later := h.later.insert t.fvarId! }
-      h := { h with code := h.code.insert t (earlier, mkApp4 (mkConst ``MachineState.Except.sameCode) t earlier c decl.toExpr) }
+      let edge := (earlier, mkApp4 (mkConst ``MachineState.Except.sameCode) t earlier c decl.toExpr)
+      h := { h with code := h.code.insert t ((h.code[t]?.getD #[]).push edge) }
       unless (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.false do continue
       h := { h with nested := h.nested.insert t (#[(earlier, c, decl.toExpr)] ++ h.nested[t]?.getD #[]) }
       continue
     if let some (t, code) := type.app2? ``MachineState.Holds then
       if let some earlier := code.app1? ``MachineState.code then
-        h := { h with code := h.code.insert t (earlier, decl.toExpr) }
-        if ← isStepState t then continue
+        if t != earlier then
+          h := { h with code := h.code.insert t ((h.code[t]?.getD #[]).push (earlier, decl.toExpr)) }
+          if ← isStepState t then
+            h := { h with stepCode := h.stepCode.insert decl.fvarId t.fvarId! }
+            continue
+        else
+          continue
     if let some (_, lhs, rhs) := type.eq? then
       if let .app (.const field _) state := lhs then
         if field.getPrefix == ``MachineState && (← isStepState state) then
@@ -122,32 +129,39 @@ meta partial def parts (proof type : Expr) (whole : Array Name := #[]) : MetaM (
 
 -- What `state` holds: the code of each state on the way back from it, and the code a hypothesis says one of
 -- them holds: `earlier.Holds code`, a record's field that says so, or a program's `Starts`.
+meta def History.loadedByHolder (h : History) : MetaM (Std.HashMap Expr (Array (Expr × Expr))) := do
+  let mut byHolder : Std.HashMap Expr (Array (Expr × Expr)) := {}
+  for decl in h.users do
+    for (proof, part) in ← parts decl.toExpr decl.type #[``Starts] do
+      if let some (holder, code) := part.app2? ``MachineState.Holds then
+        byHolder := byHolder.insert holder ((byHolder[holder]?.getD #[]).push (code, proof))
+      else if let .app (.app (.app (.app (.const ``Starts _) file) layout) _) holder := part then
+        let proof ← mkAppM ``Starts.holds #[proof]
+        byHolder := byHolder.insert holder ((byHolder[holder]?.getD #[]).push (mkApp2 (mkConst ``Exe.code) file layout, proof))
+  return byHolder
+
 meta def History.holds (h : History) (state : Expr) : MetaM (Array (Expr × Expr)) := do
-  let loaded ← h.users.flatMapM fun decl => do
-    (← parts decl.toExpr decl.type #[``Starts]).filterMapM fun (proof, part) => do
-      if let some (holder, code) := part.app2? ``MachineState.Holds then return some (holder, code, proof)
-      let_expr Starts file layout _ holder := part | return none
-      return some (holder, mkApp2 (mkConst ``Exe.code) file layout, ← mkAppM ``Starts.holds #[proof])
+  let byHolder ← h.loadedByHolder
   let mut found := #[(mkApp (mkConst ``MachineState.code) state, mkApp (mkConst ``MachineState.Holds.refl) state)]
-  let mut seen := #[state]
-  let mut current := state
-  let mut kept? : Option Expr := none
-  repeat
-    for (holder, code, proof) in loaded do
-      if holder == current then
-        found := found.push (code, match kept? with
-          | some kept => mkApp5 (mkConst ``MachineState.Holds.trans) state current code kept proof
-          | none => proof)
-    let some (earlier, hop) := h.code[current]? | break
-    if seen.contains earlier then break
-    let code := mkApp (mkConst ``MachineState.code) earlier
-    let kept := match kept? with
-      | some kept => mkApp5 (mkConst ``MachineState.Holds.trans) state current code kept hop
-      | none => hop
-    found := found.push (code, kept)
-    seen := seen.push earlier
-    current := earlier
-    kept? := some kept
+  let mut seen : Std.HashSet Expr := ({} : Std.HashSet Expr).insert state
+  let mut queue : Array (Expr × Option Expr) := #[(state, none)]
+  let mut idx := 0
+  while idx < queue.size do
+    let (current, kept?) := queue[idx]!
+    idx := idx + 1
+    for (code, proof) in byHolder[current]?.getD #[] do
+      found := found.push (code, match kept? with
+        | some kept => mkApp5 (mkConst ``MachineState.Holds.trans) state current code kept proof
+        | none => proof)
+    for (earlier, hop) in h.code[current]?.getD #[] do
+      if seen.contains earlier then continue
+      seen := seen.insert earlier
+      let code := mkApp (mkConst ``MachineState.code) earlier
+      let kept := match kept? with
+        | some kept => mkApp5 (mkConst ``MachineState.Holds.trans) state current code kept hop
+        | none => hop
+      found := found.push (code, kept)
+      queue := queue.push (earlier, some kept)
   return found
 
 -- An `abbrev` applied to a state or to what a later state holds, unfolded where it is read back, so that
