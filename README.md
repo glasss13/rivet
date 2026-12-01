@@ -10,14 +10,14 @@ lake build
 
 ## What a theorem says
 
-`Block code s c Q` means that when the code's bytes are in executable memory, for every value the CPU might
-leave in its undefined flags, execution from `s` reaches a state in finitely many steps that
-satisfies `Q` and is `s` except for the change `c`: every register and every byte of memory
-that `c` does not list is as it was. What the start state must satisfy is stated as ordinary
-hypotheses about `s`. A fault is permanent, so a `Q` that requires `status = .running …`
-also proves that nothing faulted on the way.
+`Block s c Q` means that for every value the CPU might leave in its undefined flags, execution
+from `s` reaches a state in finitely many steps that satisfies `Q` and is `s` except for the
+change `c`: every register and every byte of memory that `c` does not list is as it was. What
+the start state must satisfy is stated as ordinary hypotheses about `s`. A fault is permanent,
+so a `Q` that requires `status = .running …` also proves that nothing faulted on the way.
 
-Lean decodes each instruction from executable bytes in live memory.
+Lean decodes each instruction from executable bytes in live memory: `s.Holds code` says the
+bytes of `code` are executable bytes of `s`.
 
 What a proof does not cover:
 
@@ -39,22 +39,22 @@ def sum : Code := Code.ofBytes 0x1000
   [0x53, 0x48, 0x89, 0xfb, 0x48, 0x01, 0xf3, 0x48, 0x89, 0xd8, 0x5b, 0xc3]
 
 -- the body, a block of its own: from 0x1001 it changes rax and rbx
-theorem add_body (s : MachineState) (entry : s.status = .running 0x1001) :
-    Block sum s { registers := [.rax, .rbx] }
+theorem add_body (s : MachineState) (loaded : s.Holds sum) (entry : s.status = .running 0x1001) :
+    Block s { registers := [.rax, .rbx] }
       (fun t => t.status = .running 0x100a ∧ t.registers .rax = s.registers .rdi + s.registers .rsi) := by
   rivet_step                                           -- mov rbx, rdi
   rivet_step                                           -- add rbx, rsi
   rivet_step                                           -- mov rax, rbx
   exact Block.done
 
-theorem sum_correct (stack : Region) (s : MachineState)
+theorem sum_correct (stack : Region) (s : MachineState) (loaded : s.Holds sum)
     (entry : s.status = .running 0x1000)
     -- the kernel lets the function read and write its stack
     (reads : s.kernel.Reads stack) (writes : s.kernel.Writes stack)
     -- the caller's promise: 16 bytes of stack, the slot `push` uses and the return address
     (frame : stack.Has (s.registers .rsp - 8#64) 16) :
     -- all it changes: two registers and the stack
-    Block sum s { registers := [.rax, .rsp], memory := [stack] }
+    Block s { registers := [.rax, .rsp], memory := [stack] }
       (fun f =>
         f.status = .running s.returnAddress ∧
         f.registers .rax = s.registers .rdi + s.registers .rsi ∧
@@ -71,6 +71,7 @@ registers. The state also holds what the kernel keeps for the process, `s.kernel
 it may read and write. An instruction that touches memory must be placed in a region the kernel
 lets it read or write, here by `frame`, which places the 8 bytes `push` writes and the 8 bytes
 `ret` reads. No instruction changes the kernel, so what it allows at the start it allows at every step.
+No instruction changes the code either, so every step decodes the bytes `loaded` says `s` holds.
 
 Rivet reads every value back to the block's start: a register through the steps that did not
 write it, memory through the stores into regions apart from it, and both through a nested block
@@ -86,7 +87,7 @@ did not touch it. Two pointers a literal distance apart, like `rsp` and `rsp - 8
 that distance; any others are apart only when their regions are.
 
 `rivet_call` runs a block you proved as a nested block. It starts it at the current state,
-proves its preconditions the same way (`add_body` asks only for its entry address), and goes on
+proves its preconditions the same way (`add_body` asks for its code and its entry address), and goes on
 from the state it ends in, with its postcondition and what it left alone. A precondition it
 cannot prove is an error at the call naming it; give it by name, `rivet_call f a (room := …)`.
 
@@ -97,8 +98,10 @@ cargo run -p rivet-import -- ./prog --namespace Sum --output Sum.lean
 ```
 
 The module contains the ELF pages, `Sum.file`, its checked `Sum.layout`, and `Sum.code`.
-Each loadable segment has aliases for its mapped pages and byte range. Prove `Executes Sum.file Q`
-with `Executes.ofBlock Sum.layout_ok` by proving a block from each state satisfying `Starts`.
+Each loadable segment has aliases for its mapped pages and byte range. A theorem about the whole
+program is a block from a state Linux starts it in, `starts : Starts Sum.file Sum.layout stack s`,
+with every change allowed: `Block s .all Q`. `Starts` says where the program is and that its code
+is in memory, so the proof begins with `rivet_step`.
 
 ## API
 

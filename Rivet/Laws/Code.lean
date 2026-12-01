@@ -3,19 +3,26 @@ public import Rivet.Interpreter.Machine
 import Rivet.Laws.Memory
 import all Rivet.Interpreter.Machine
 import all Rivet.Interpreter.Decode
--- Code-fetch agreement and preservation of executable bytes across execution.
+-- The code a state holds, and its executable bytes kept by every step.
 @[expose] public section
 namespace Rivet
 
 abbrev InstructionAt (code : Code) (address : BitVec 64) (length : Nat) (operation : Op) : Prop :=
   code.fetch address = some (length, operation)
 
-def MachineState.Holds (state : MachineState) (code : Code) : Prop :=
-  ∀ address byte, code address = some byte →
-    state.kernel.access address = .readExec ∧ state.memory address = byte
+-- Every byte of `code` is an executable byte of `s`.
+def MachineState.Holds (s : MachineState) (code : Code) : Prop :=
+  ∀ address byte, code address = some byte → s.code address = some byte
 
-theorem MachineState.Holds.fetch {s : MachineState} {code : Code} (holds : s.Holds code)
-    (fetched : code.fetch address = some (length, op)) : s.code.fetch address = some (length, op) := by
+theorem MachineState.Holds.refl {s : MachineState} : s.Holds s.code := fun _ _ same => same
+
+theorem MachineState.Holds.trans {t u : MachineState} {code : Code} (later : t.Holds u.code)
+    (earlier : u.Holds code) : t.Holds code :=
+  fun address byte fetched => later address byte (earlier address byte fetched)
+
+theorem MachineState.Holds.fetch {s : MachineState} {code : Code} {address : BitVec 64} {length : Nat}
+    {op : Op} (holds : s.Holds code) (fetched : code.fetch address = some (length, op)) :
+    s.code.fetch address = some (length, op) := by
   suffices read : ∀ fuel offset front,
       Code.fetch.read code address fuel offset front = some (length, op) →
       Code.fetch.read s.code address fuel offset front = some (length, op) from read _ _ _ fetched
@@ -27,11 +34,13 @@ theorem MachineState.Holds.fetch {s : MachineState} {code : Code} (holds : s.Hol
     cases hb : code (address + BitVec.ofNat 64 offset) with
     | none => simp [Code.fetch.read, hb] at h
     | some byte =>
-      obtain ⟨perm, value⟩ := holds _ _ hb
-      have live : s.code (address + BitVec.ofNat 64 offset) = some byte := by
-        simp [MachineState.code, Kernel.executable, perm, Access.executable, value]
-      simp [Code.fetch.read, hb, live] at h ⊢
+      simp [Code.fetch.read, hb, holds _ _ hb] at h ⊢
       cases reply : feed front byte <;> rw [reply] at h <;> first | exact h | exact ih _ _ h
+
+private theorem code_some {s : MachineState} {address : BitVec 64} {byte : Fin 256} :
+    s.code address = some byte ↔ s.kernel.access address = .readExec ∧ s.memory address = byte := by
+  cases access : s.kernel.access address <;>
+    simp [MachineState.code, Kernel.executable, Access.executable, access]
 
 private theorem keptByte {s : MachineState} (allowed : permits s.kernel.writable base size = true)
     (exec : s.kernel.access address = .readExec) :
@@ -60,10 +69,10 @@ private theorem canWrite_shift {s : MachineState} {d : Operand} {n : Nat} (h : v
 private theorem canWrite_cmov {s : MachineState} {d src : Operand} (h : validConditionalMove d src = true) : s.canWrite d = true := by
   cases d <;> simp_all [validConditionalMove, MachineState.canWrite]
 
-private theorem stepOp_holds (holds : s.Holds code) :
-    (stepOp op pc s flags).Holds code := by
+private theorem stepOp_holds : (stepOp op pc s flags).Holds s.code := by
   intro address byte fetched
-  obtain ⟨exec, value⟩ := holds address byte fetched
+  obtain ⟨exec, value⟩ := code_some.mp fetched
+  rw [code_some]
   cases op <;> simp only [stepOp, MachineState.binary, next, MachineState.write, MachineState.writeMemory]
   all_goals repeat' first
     | exact ⟨exec, value⟩
@@ -73,15 +82,10 @@ private theorem stepOp_holds (holds : s.Holds code) :
   all_goals try simp only [validImul, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at *
   all_goals grind [canWrite_lea, canWrite_shift, canWrite_cmov]
 
-private theorem MachineState.Holds.step {code : Code} (holds : s.Holds code) (flags : FlagValues) : (step s flags).Holds code := by
+-- No step changes an executable byte.
+theorem MachineState.Holds.step {s : MachineState} (flags : FlagValues) : (step s flags).Holds s.code := by
   unfold Rivet.step
-  split <;> try exact holds
-  split <;> first | exact stepOp_holds holds | exact holds
-
-theorem MachineState.Holds.execute {code : Code} (holds : s.Holds code) (steps : Nat) (choices : FlagChoices) :
-    (execute steps s choices).Holds code := by
-  induction steps generalizing s choices with
-  | zero => rwa [Rivet.execute]
-  | succ n ih => rw [Rivet.execute]; exact ih (holds.step _) _
+  split <;> try exact .refl
+  split <;> first | exact stepOp_holds | exact .refl
 
 end Rivet

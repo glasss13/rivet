@@ -106,14 +106,16 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
   let type ← whnfR (← instantiateMVars (← goal.getType))
   if type.isForall then return ← leaves scope (← goal.intro1P).2
   -- `t.Except s c`: each register and vector register outside `c` is as it was, each store is into a
-  -- region `c` lists, and the kernel is as it was unless `c` lists it.
+  -- region `c` lists, and the kernel is as it was unless `c` lists it. Whatever `c` is, `t` holds the
+  -- code of `s`.
   if let some (t, s, c) := type.app3? ``MachineState.Except then
-    if (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.true then
-      goal.assign (← mkAppOptM ``MachineState.Except.all #[t, s, c, ← mkEqRefl (mkConst ``Bool.true)])
-      return #[]
     if t == s then
       goal.assign (← mkAppOptM ``MachineState.Except.refl #[s, c])
       return #[]
+    let code ← mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``MachineState.Holds) t (mkApp (mkConst ``MachineState.code) s))
+    if (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.true then
+      goal.assign (← mkAppOptM ``MachineState.Except.all #[t, s, c, code, ← mkEqRefl (mkConst ``Bool.true)])
+      return #[(code.mvarId!, none)]
     let statement ← inferType (← mkAppOptM ``MachineState.Except.mk #[t, s, c])
     let .forallE _ registersType (.forallE _ xmmType _ _) _ := statement
       | throwError "rivet_known: unexpected statement{indentExpr statement}"
@@ -139,8 +141,8 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
           change{indentExpr c}\nso it must end as it started. If it does change, list it: `kernel := true`."))
     let guard := mkLambda `limited .default registersType.bindingDomain!
     goal.assign (← mkAppOptM ``MachineState.Except.mk
-      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel])
-    return found
+      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, code])
+    return found.push (code.mvarId!, none)
   -- A place is one part: a lookup first, and its two bounds only when that finds nothing.
   if !type.isAppOf ``Region.Has && (← splits type) then
     return ← (← goal.constructor).toArray.flatMapM (leaves scope)
@@ -296,6 +298,19 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       leaf.assign (← mkEqMPR (← result.getProof' type) (mkConst ``True.intro))
       return none
   if ← finish scope leaf facts then return none
+  -- `state.Holds code`: the code of a state on the way back from `state`, or what a hypothesis says one holds.
+  if let some (state, code) := type.app2? ``MachineState.Holds then
+    let ofState := code.isAppOf ``MachineState.code
+    let mut start := state
+    for (held, proof) in ← scope.history.holds state do
+      if let some earlier := held.app1? ``MachineState.code then start := earlier
+      if held.isAppOf ``MachineState.code == ofState && (← isDefEq held code) then
+        leaf.assign proof
+        return none
+    let from_ ← describe state
+    return some (← addMessageContext m!"{indentExpr type}\n{if ofState then
+      m!"No step or nested block leads back from {from_} to that state."
+    else m!"No hypothesis says `{start}` holds this code."}")
   -- `r.Same earlier later`: the region followed back from `later`.
   if let some (r, earlier, memory) := (← instantiateMVars (← leaf.getType)).app3? ``Region.Same then
     let mut final := memory

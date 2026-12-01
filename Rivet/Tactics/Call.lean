@@ -23,10 +23,9 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
   let names := type.getForallBinderNames.toArray
   let (holes, _, result) ← forallMetaTelescopeReducing type
   let result ← whnfR result
-  unless result.isAppOfArity ``Block 5 do throwError "rivet_call: not a block:{indentExpr result}"
-  unless (← isDefEq (result.getArg! 4) goalArgs[4]!) && (← isDefEq (result.getArg! 0) goalArgs[0]!) do
-    throwError "rivet_call: the block{indentExpr result}\ndoes not start at the current state `{goalArgs[4]!}` \
-      of this code"
+  unless result.isAppOfArity ``Block 4 do throwError "rivet_call: not a block:{indentExpr result}"
+  unless ← isDefEq (result.getArg! 3) goalArgs[3]! do
+    throwError "rivet_call: the block{indentExpr result}\ndoes not start at the current state `{goalArgs[3]!}`"
   for argument in named do
     let name := argument[1].getId
     let some index := names.idxOf? name | throwError "rivet_call: the block has no argument `{name}`"
@@ -55,9 +54,9 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
   let postName ← name "_post"
   let rest ← main.withContext do
     withLocalDeclD (← name "") (mkConst ``MachineState) fun next => do
-    withLocalDeclD (← name "_kept") (mkApp3 (mkConst ``MachineState.Except) next args[1]! args[2]!) fun kept => do
-    withLocalDeclD postName (args[3]!.beta #[next]) fun post => do
-      let target := mkApp5 (mkConst ``Block) goalArgs[0]! goalArgs[1]! goalArgs[2]! goalArgs[3]! next
+    withLocalDeclD (← name "_kept") (mkApp3 (mkConst ``MachineState.Except) next args[0]! args[1]!) fun kept => do
+    withLocalDeclD postName (args[2]!.beta #[next]) fun post => do
+      let target := mkApp4 (mkConst ``Block) goalArgs[0]! goalArgs[1]! goalArgs[2]! next
       let rest ← mkFreshExprSyntheticOpaqueMVar target (← main.getTag)
       main.assign (← mkAppM ``Block.then #[call, ← mkLambdaFVars #[next, kept, post] rest])
       (← ways rest.mvarId! post.fvarId! postName).filterMapM fun (goal, post) => goal.withContext do
