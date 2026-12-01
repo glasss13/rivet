@@ -24,10 +24,13 @@ meta def covers (c r : Expr) : MetaM (Option Expr) := do
   return none
 
 -- `c.Same memory start`: every store between the two is placed in a region inside one the change lists,
--- and every region a nested block's change lists is.
+-- and every region a nested block's change lists is. A start that a step made is read back as `memory` is.
 meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr := do
   let history := scope.history
   if memory == start then return ← mkAppOptM ``Changes.Same.refl #[c, memory]
+  if let some (earlier, fact) := history.equations[start]? then
+    let motive ← withLocalDeclD `m (mkConst ``Memory) fun m => do mkLambdaFVars #[m] (← mkAppM ``Changes.Same #[c, memory, m])
+    return ← mkEqMPR (← mkCongrArg motive fact) (← sameMemory scope c memory earlier)
   if let some (earlier, base, length, bytes, fact?) ← store? history memory then
     let which := describeStore history memory length base
     let places ← scope.placements base length
@@ -106,13 +109,14 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
   let type ← whnfR (← instantiateMVars (← goal.getType))
   if type.isForall then return ← leaves scope (← goal.intro1P).2
   -- `t.Except s c`: each register and vector register outside `c` is as it was, each store is into a
-  -- region `c` lists, and the kernel is as it was unless `c` lists it. Whatever `c` is, `t` holds the
-  -- code of `s`.
+  -- region `c` lists, and the kernel is as it was unless `c` lists it. Whatever `c` is, the code of `t`
+  -- is the code of `s`.
   if let some (t, s, c) := type.app3? ``MachineState.Except then
     if t == s then
       goal.assign (← mkAppOptM ``MachineState.Except.refl #[s, c])
       return #[]
-    let code ← mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``MachineState.Holds) t (mkApp (mkConst ``MachineState.code) s))
+    let code ← mkFreshExprSyntheticOpaqueMVar
+      (← mkEq (mkApp (mkConst ``MachineState.code) t) (mkApp (mkConst ``MachineState.code) s))
     if (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.true then
       goal.assign (← mkAppOptM ``MachineState.Except.all #[t, s, c, code, ← mkEqRefl (mkConst ``Bool.true)])
       return #[(code.mvarId!, none)]
@@ -298,19 +302,17 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       leaf.assign (← mkEqMPR (← result.getProof' type) (mkConst ``True.intro))
       return none
   if ← finish scope leaf facts then return none
-  -- `state.Holds code`: the code of a state on the way back from `state`, or what a hypothesis says one holds.
+  -- `state.Holds code`: what a hypothesis says a state of the same code holds. The code as written
+  -- first: two codes at one address are not compared byte by byte.
   if let some (state, code) := type.app2? ``MachineState.Holds then
-    let ofState := code.isAppOf ``MachineState.code
-    let mut start := state
-    for (held, proof) in ← scope.history.holds state do
-      if let some earlier := held.app1? ``MachineState.code then start := earlier
-      if held.isAppOf ``MachineState.code == ofState && (← isDefEq held code) then
-        leaf.assign proof
-        return none
-    let from_ ← describe state
-    return some (← addMessageContext m!"{indentExpr type}\n{if ofState then
-      m!"No step or nested block leads back from {from_} to that state."
-    else m!"No hypothesis says `{start}` holds this code."}")
+    let held ← scope.held state
+    let found ← match held.find? (·.1 == code) with
+      | some found => pure (some found)
+      | none => held.findM? fun (other, _) => isDefEq other code
+    if let some (_, proof) := found then
+      leaf.assign proof
+      return none
+    return some (← addMessageContext m!"{indentExpr type}\nNo hypothesis says {← describe state} holds this code.")
   -- `r.Same earlier later`: the region followed back from `later`.
   if let some (r, earlier, memory) := (← instantiateMVars (← leaf.getType)).app3? ``Region.Same then
     let mut final := memory
@@ -396,6 +398,8 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
           `def`: Rivet does not see its reads.{lemma} Then give {given}.")
       return some (← addMessageContext m!"{indentExpr shown}\nis about a later memory, and is not a read Rivet \
         can place. State it as reads, or carry it from the earlier memory by a lemma from `r.Same m m'`.")
+    if shown.eq?.any fun (_, lhs, rhs) => lhs.isAppOf ``MachineState.code && rhs.isAppOf ``MachineState.code then
+      return some (← addMessageContext m!"{indentExpr shown}\nNo step or nested block leads from one of the two states to the other.")
     let atoms ← atomsOf shown
     let related := facts.filter fun (_, part) => atoms.any fun atom => (part.find? (· == atom)).isSome
     let hint := if related.isEmpty then m!"" else

@@ -55,7 +55,7 @@ private theorem except_congr {t u s : MachineState} {c : Changes} (same : u.Exce
     (registers : t.registers = u.registers := by rfl) (xmm : t.xmmRegisters = u.xmmRegisters := by rfl)
     (memory : t.memory = u.memory := by rfl) (kernel : t.kernel = u.kernel := by rfl) :
     t.ExceptCode s c := fun code =>
-  have same := same (by unfold MachineState.Holds MachineState.code at *; rwa [← memory, ← kernel])
+  have same := same (by unfold MachineState.code at *; rwa [← memory, ← kernel])
   ⟨fun h register out => registers ▸ same.sameRegisters h register out,
     fun h register out => xmm ▸ same.sameXmm h register out,
     fun h address size away fits => memory ▸ same.sameMemory h address size away fits,

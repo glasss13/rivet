@@ -30,18 +30,17 @@ private meta def currentState (goal : MVarId) : MetaM Expr := do
   unless state.isFVar do throwError "rivet_step: the current state must be a variable"
   return state
 
--- The instruction at the address, decoded from the code a hypothesis says an earlier state holds: every
--- step and nested block since has kept it.
-private meta def fetch (held : Array (Expr × Expr)) (address : Expr) (pc : Nat) : MetaM (Expr × Expr) := do
+-- The instruction at the address, decoded from the code a hypothesis says a state of the same code
+-- holds: every step and nested block since has kept it.
+private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat) : MetaM (Expr × Expr) := do
   let mut failures := #[]
-  for (code, holds) in held do
-    if code.isAppOf ``MachineState.code then continue
+  for (code, holds) in ← scope.held state do
     match ← Fetch.prove code address pc with
     | .ok (operation, fetched) => return (operation, ← mkAppM ``MachineState.Holds.fetch #[holds, fetched])
     | .error message => failures := failures.push (code, message)
   match failures with
   | #[] =>
-    let start := (held.filter (·.1.isAppOf ``MachineState.code)).back!.1.appArg!
+    let start := ((← scope.walk (mkApp (mkConst ``MachineState.code) state)).expr.app1? ``MachineState.code).getD state
     throwError "rivet_step: no hypothesis says what code `{start}` holds. State it: `(loaded : {start}.Holds code)`, \
       or for a whole program `(starts : Starts file layout stack {start})`."
   | #[(_, message)] => throwError message
@@ -159,8 +158,6 @@ private meta def dropStates (goal : MVarId) (history : ReadBack.History) : MetaM
     owners := owners.insert proof.fvarId! field.appArg!.fvarId!
   for (memory, _, proof) in history.stores.toArray do
     if history.instructions.contains (.fvar memory) then owners := owners.insert proof.fvarId! memory
-  for (proofId, stateId) in history.stepCode.toArray do
-    owners := owners.insert proofId stateId
   let mut notes : Std.HashMap FVarId (Array LocalDecl) := {}
   let mut used := collectFVars {} (← instantiateMVars (← goal.getType))
   let mut subjects := #[]
@@ -365,8 +362,7 @@ open Step in
     pure (address, ← mkExpectedTypeHint location (← mkEq status (mkApp (mkConst ``ExecutionStatus.running) address)))
   let mainGoal ← getMainGoal
   let scope ← ReadBack.Walk.make mainGoal
-  let held ← scope.history.holds old
-  let (operation, instructionProof) ← fetch held address pc
+  let (operation, instructionProof) ← fetch scope old address pc
   let named? : Option Name := if stx[1].getNumArgs > 0 then some stx[1][1].getId else none
   let condition? : Option Name := if stx[2].getNumArgs > 0 then some stx[2][1].getId else none
   -- A step that splits the proof in two says so.
@@ -400,8 +396,7 @@ open Step in
     instantiateMVars proof
   -- 2. Continue from a fresh successor: build `Block.then contract (fun next kept equation => ?_)`
   --    directly, so no term is re-elaborated. Internal names are replaced at the end. Of the
-  --    contract's change only the code it kept stays, said of the block's start, or of as far back
-  --    as the steps lead: the equation says the rest.
+  --    contract's change only the code it kept stays: the equation says the rest.
   let next ← mainGoal.withContext do
     let contractType ← whnfR (← inferType contract)
     unless contractType.isAppOfArity ``Block 4 do
@@ -409,14 +404,8 @@ open Step in
     let change := contractType.getArg! 1
     let intermediate := contractType.getArg! 2
     let goalArgs := (← whnfR (← instantiateMVars (← mainGoal.getType))).getAppArgs
-    let startState ← instantiateMVars goalArgs[0]!
     let stateType := mkConst ``MachineState
-    let byHolder ← scope.history.loadedByHolder
-    let isAnchor (st : Expr) : MetaM Bool := do
-      if st == startState || byHolder.contains st then return true
-      return !(← ReadBack.isStepState st)
-    let back := held.filter (·.1.isAppOf ``MachineState.code)
-    let (before, kept) := (← back.findM? (fun (c, _) => isAnchor c.appArg!)).getD back.back!
+    let code (state : Expr) := mkApp (mkConst ``MachineState.code) state
     withLocalDeclD `rivet_next stateType fun successor => do
       withLocalDeclD `rivet_kept (mkApp3 (mkConst ``MachineState.Except) successor old change) fun stepped => do
       withLocalDeclD `rivet_step_equation (intermediate.beta #[successor]) fun equation => do
@@ -425,9 +414,8 @@ open Step in
         let continuation ← mkLambdaFVars #[successor, stepped, equation] goal
         mainGoal.assign (← mkAppM ``Block.then #[contract, continuation])
         let (_, goal) ← goal.mvarId!.assertHypotheses #[{
-          userName := `rivet_fact_code, type := mkApp2 (mkConst ``MachineState.Holds) successor before,
-          value := mkApp5 (mkConst ``MachineState.Holds.trans) successor old before
-            (mkApp4 (mkConst ``MachineState.Except.sameCode) successor old change stepped) kept }]
+          userName := `rivet_fact_code, type := ← mkEq (code successor) (code old),
+          value := mkApp4 (mkConst ``MachineState.Except.sameCode) successor old change stepped }]
         return (← goal.clear stepped.fvarId!)
   setGoals [next]
   let equation := mkIdent `rivet_step_equation
@@ -483,7 +471,7 @@ open Step in
   let mut finished := #[]
   for (branch, index) in (← getGoals).zipIdx do
     setGoals [branch]
-    checkpoint scope old (internal.push `rivet_fact_path)
+    checkpoint scope old (internal ++ #[`rivet_fact_code, `rivet_fact_path])
     nameMemory pc operation
     let mut goal ← getMainGoal
     let lctx ← goal.withContext getLCtx

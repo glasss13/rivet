@@ -46,17 +46,17 @@ structure Block (start : MachineState) (changes : Changes) (post : MachineState 
   private allChoices : ∀ choices : FlagChoices, ∃ final,
     (∃ steps, execute steps current choices = final) ∧ final.Except start changes ∧ post final
 
--- `t.Except s c`, the code aside: what an instruction's writes leave alone. That `t` holds the code of `s`
--- is the step's to say, of every instruction at once.
+-- `t.Except s c`, the code aside: what an instruction's writes leave alone. That the code of `t` is the
+-- code of `s` is the step's to say, of every instruction at once.
 private abbrev MachineState.ExceptCode (t s : MachineState) (c : Changes) : Prop :=
-  t.Holds s.code → t.Except s c
+  t.code = s.code → t.Except s c
 
 private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
     (kept : ∀ final, post final → final.ExceptCode initial c)
     (transition : ∀ undefinedFlags, post (step initial undefinedFlags)) :
     Block initial c post :=
   ⟨fun choices => ⟨step initial (choices 0), ⟨1, by rw [execute_succ, execute_zero]⟩,
-    kept _ (transition (choices 0)) (.step _), transition (choices 0)⟩⟩
+    kept _ (transition (choices 0)) (initial.code_step _), transition (choices 0)⟩⟩
 
 -- `done` and `then` prove a block from a state `t` it has reached, so they also apply at its start.
 -- `done` proves `Q` and the change by reading `t` back to `s`, unless given proofs.

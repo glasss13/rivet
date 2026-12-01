@@ -16,9 +16,9 @@ open Rivet
 ## Blocks & Loops
 
 - `Block s c Q` (4th arg `t := s` is the current state while stepping): for all undefined flag values, execution from `s` reaches a state `t` with `Q t` and `t.Except s c`.
-- `s.Holds code`: every byte of `code` is an executable byte of `s`. State it at the block's start, `(loaded : s.Holds code)`.
+- `s.Holds code`: every byte of `code` is a byte of `s.code`, the executable bytes of `s`. State it at the block's start, `(loaded : s.Holds code)`.
 - `Changes`: `{ registers := [...], xmm := [...], memory := [...], kernel := true }` (`registers : List Reg`, `xmm : List Xmm`, all default `[]`; `kernel : Bool`, default `false`). `.all` permits every change. Multi-line fields must start in the same column, or Lean reports `expected '}'`.
-- `t.Except s c`: for a restricted change, every register not in `c.registers`, every `xmmRegisters` entry not in `c.xmm`, and every memory read disjoint from `c.memory` equals `s`; and `t.kernel = s.kernel` unless `c.kernel`. For every `c`, even `.all`, `sameCode : t.Holds s.code`: no instruction changes an executable byte. Does not cover flags or `status` (state those in `Q`). Saved-and-restored registers do not need to be listed.
+- `t.Except s c`: for a restricted change, every register not in `c.registers`, every `xmmRegisters` entry not in `c.xmm`, and every memory read disjoint from `c.memory` equals `s`; and `t.kernel = s.kernel` unless `c.kernel`. For every `c`, even `.all`, `sameCode : t.code = s.code`: no instruction changes the code. Does not cover flags or `status` (state those in `Q`). Saved-and-restored registers do not need to be listed.
 
 Closing and composing blocks:
 
@@ -68,7 +68,7 @@ Executes instructions at the current PC:
 
 Details:
 - Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout stack s`.
-- `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.Holds s.code` (anonymous without `as`). Unused prior states are auto-cleared.
+- `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
 - Every store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes p n (littleEndianAt v p)`.
 - Conditional jumps (`jcc`) require `if h` (and only `jcc` allows `if h`). Produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch.
 - `ret` sets `status = .running (readBytes m rsp 8)`.
@@ -92,7 +92,7 @@ Closes goals with no arithmetic and no search. Splits `∧`, `∀`, and `Prop` `
 - matches a hypothesis (or a `∀` hypothesis whose premises are in scope),
 - is reflexive (`x = x`, `x ≤ x`) or a closed literal,
 - resolves via region rules (`Has`, `Apart`, `Reads`, `Writes`, `Same`),
-- or is `t.Holds code` for code a hypothesis says the block's start holds.
+- or is `t.Holds code` for code a hypothesis says a state of the same code holds (`u.Holds code`, where `u.code` traces back to what `t.code` does).
 
 ### `rivet_arith [h₁, h₂, ...]`
 
@@ -110,7 +110,7 @@ Traces the goal and listed hypotheses back to start, then runs `lia +ac` using *
 
 ## Automatic Value Tracing
 
-Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `readBytes m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
+Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.code`, `readBytes m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
 
 Any hypothesis (or public field of a `Prop` `structure` hypothesis) of the form `loc = expr` at the start state—or at the end of a nested block that modified `loc`—is substituted automatically:
 
