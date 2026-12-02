@@ -4,7 +4,7 @@ public import Rivet.Laws.SimpSet
 public import Rivet.Loader.Starts
 public meta import Lean
 -- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `Except`, and
--- the states and hypotheses they make; and the read-back of registers, the kernel, the output and the code.
+-- the states and hypotheses they make; and the read-back of registers, the kernel, the files and the code.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -169,8 +169,8 @@ meta def unchangedField (field flag law : Name) (history : History) : Simp.Simpr
 meta def unchangedKernel : History → Simp.Simproc :=
   unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.Except.sameKernel
 
-meta def unchangedOutput : History → Simp.Simproc :=
-  unchangedField ``MachineState.output ``Changes.output ``MachineState.Except.sameOutput
+meta def unchangedFiles : History → Simp.Simproc :=
+  unchangedField ``MachineState.files ``Changes.files ``MachineState.Except.sameFiles
 
 -- The code read back across a nested block: whatever its change, it keeps the code.
 meta def unchangedCode (history : History) : Simp.Simproc := fun e => do

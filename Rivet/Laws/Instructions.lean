@@ -54,13 +54,13 @@ private theorem one {initial : MachineState} (fetched : InstructionAt initial.co
 private theorem except_congr {t u s : MachineState} {c : Changes} (same : u.ExceptCode s c)
     (registers : t.registers = u.registers := by rfl) (xmm : t.xmmRegisters = u.xmmRegisters := by rfl)
     (memory : t.memory = u.memory := by rfl) (kernel : t.kernel = u.kernel := by rfl)
-    (output : t.output = u.output := by rfl) :
+    (files : t.files = u.files := by rfl) :
     t.ExceptCode s c := fun code =>
   have same := same (by unfold MachineState.code at *; rwa [← memory, ← kernel])
   ⟨fun h register out => registers ▸ same.sameRegisters h register out,
     fun h register out => xmm ▸ same.sameXmm h register out,
     fun h address size away fits => memory ▸ same.sameMemory h address size away fits,
-    fun h out => kernel ▸ same.sameKernel h out, fun h out => output ▸ same.sameOutput h out, code⟩
+    fun h out => kernel ▸ same.sameKernel h out, fun h out => files ▸ same.sameFiles h out, code⟩
 
 private theorem write_except (state : MachineState) (register : Reg) (value : BitVec 64) :
     (state.write register value).ExceptCode state { registers := [register] } := fun code =>
@@ -815,13 +815,13 @@ theorem Contract.write (address : BitVec 64) (descriptor : BitVec 32) (initial :
     (readable : permits initial.kernel.readable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
     let buffer := initial.registers .rsi
     let count := initial.registers .rdx
-    Block initial { registers := [.rax, .rcx, .r11], output := true } (fun final =>
+    Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ (count = 0#64 ∨ returned ≠ 0#64)) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
-          output := fun other =>
-            if other = descriptor then initial.output descriptor ++ readSlice initial.memory buffer returned.toNat
-            else initial.output other
+          files := fun other =>
+            if other = descriptor then initial.files descriptor ++ readSlice initial.memory buffer returned.toNat
+            else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with

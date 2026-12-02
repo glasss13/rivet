@@ -109,7 +109,7 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
   let type ← whnfR (← instantiateMVars (← goal.getType))
   if type.isForall then return ← leaves scope (← goal.intro1P).2
   -- `t.Except s c`: each register and vector register outside `c` is as it was, each store is into a
-  -- region `c` lists, and the kernel and the output are as they were unless `c` lists them. Whatever `c`
+  -- region `c` lists, and the kernel and the files are as they were unless `c` lists them. Whatever `c`
   -- is, the code of `t` is the code of `s`.
   if let some (t, s, c) := type.app3? ``MachineState.Except then
     if t == s then
@@ -133,7 +133,7 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
         sameMemory scope c (mkApp (mkConst ``MachineState.memory) t) (mkApp (mkConst ``MachineState.memory) s)
       catch error =>
         throwError "the change{indentExpr c}\ndoes not cover what the block wrote: {error.toMessageData}"
-    -- The kernel or the output: as it was, unless the change lists it.
+    -- The kernel or the files: as they were, unless the change lists them.
     let untouched (flag field : Name) (what : String) : MetaM (Expr × Option (MVarId × Option MessageData)) := do
       let listed := mkApp (mkConst flag) c
       let out ← mkEq listed (mkConst ``Bool.false)
@@ -145,11 +145,11 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
       return (mkLambda `out .default out kept, some (kept.mvarId!, some m!"the {what} is not in the \
         change{indentExpr c}\nso it must end as it started. If it does change, list it: `{flag.getString!} := true`."))
     let (kernel, kernelLeaf) ← untouched ``Changes.kernel ``MachineState.kernel "kernel"
-    let (output, outputLeaf) ← untouched ``Changes.output ``MachineState.output "output"
+    let (files, filesLeaf) ← untouched ``Changes.files ``MachineState.files "files"
     let guard := mkLambda `limited .default registersType.bindingDomain!
     goal.assign (← mkAppOptM ``MachineState.Except.mk
-      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, guard output, code])
-    return found ++ kernelLeaf.toArray ++ outputLeaf.toArray |>.push (code.mvarId!, none)
+      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, guard files, code])
+    return found ++ kernelLeaf.toArray ++ filesLeaf.toArray |>.push (code.mvarId!, none)
   -- A place is one part: a lookup first, and its two bounds only when that finds nothing.
   if !type.isAppOf ``Region.Has && (← splits type) then
     return ← (← goal.constructor).toArray.flatMapM (leaves scope)
@@ -179,11 +179,11 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
         why := why ++ m!"\nThe kernel was read back to the nested block that ended in {← describe state}: its change \
           lists the kernel, and its postcondition does not say what the kernel is."
       continue
-    if read.isAppOfArity ``MachineState.output 2 then continue
-    if let some state := read.app1? ``MachineState.output then
+    if read.isAppOfArity ``MachineState.files 2 then continue
+    if let some state := read.app1? ``MachineState.files then
       unless (history.keptBy state).isEmpty do
-        why := why ++ m!"\nThe output was read back to the nested block that ended in {← describe state}: its change \
-          lists the output, and its postcondition does not say what the output is."
+        why := why ++ m!"\nThe files were read back to the nested block that ended in {← describe state}: its change \
+          lists the files, and its postcondition does not say what the files are."
       continue
     let bytes := read.isAppOf ``readBytes
     if let some (memory, address, size) := read.app3? ``readBytes <|> read.app3? ``readSlice then

@@ -12,7 +12,7 @@ structure Changes where
   xmm : List Xmm := []
   memory : List (Nat × Nat) := []
   kernel : Bool := false
-  output : Bool := false
+  files : Bool := false
   unrestricted : Bool := false
 
 abbrev Changes.all : Changes := { unrestricted := true }
@@ -42,7 +42,7 @@ structure MachineState.Except (t s : MachineState) (c : Changes) : Prop where
   sameMemory : c.unrestricted = false → ∀ (address : BitVec 64) (size : Nat), c.Misses address.toNat (address.toNat + size) →
     address.toNat + size ≤ 2^64 → readBytes t.memory address size = readBytes s.memory address size
   sameKernel : c.unrestricted = false → c.kernel = false → t.kernel = s.kernel
-  sameOutput : c.unrestricted = false → c.output = false → t.output = s.output
+  sameFiles : c.unrestricted = false → c.files = false → t.files = s.files
   sameCode : t.code = s.code
 
 -- Laws Rivet's tactics build proofs with. Proofs never name them.

@@ -19,7 +19,7 @@ structure MachineState where
   overflowFlag : Bool
   memory : Memory
   kernel : Kernel
-  output : BitVec 32 → List (Fin 256)
+  files : BitVec 32 → List (Fin 256)
   status : ExecutionStatus
 
 -- What a step does not determine: the flags an instruction leaves undefined, and what a system call
@@ -325,9 +325,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let returned := if writeReturns count choice.returned then choice.returned else 0xfffffffffffffffb#64
         let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
-          output := fun other =>
-            if other = descriptor then state.output descriptor ++ readSlice state.memory buffer accepted
-            else state.output other }
+          files := fun other =>
+            if other = descriptor then state.files descriptor ++ readSlice state.memory buffer accepted
+            else state.files other }
       else { state with status := .fault }
     else { state with status := .fault }
 

@@ -85,7 +85,7 @@ meta structure Walk where
 
 private meta def bucket (lhs : Expr) :=
   if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
-  else if lhs.isAppOfArity ``MachineState.output 2 then lhs.appFn!
+  else if lhs.isAppOfArity ``MachineState.files 2 then lhs.appFn!
   else lhs
 
 meta def rangeType : MetaM Expr := mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]
@@ -111,16 +111,16 @@ meta def moves (history : History) (memory : Expr) : Bool :=
     | none => memory.isAppOfArity ``Memory.storeBytes 4
 
 -- What a location is of: the state of a register or a vector register, its low bits as an instruction
--- reads them, its status, a flag, its kernel or its output, all of it or one descriptor's; or the memory
+-- reads them, its status, a flag, its kernel or its files, all of them or one descriptor's; or the memory
 -- of a read.
 meta def location? (e : Expr) : Option Expr :=
   let register (e : Expr) := (registerFile? e).isSome && (e.getArg! 1).isConst
   if register e then some (e.getArg! 0)
   else if e.isAppOfArity ``BitVec.setWidth 3 && register (e.getArg! 2) then some ((e.getArg! 2).getArg! 0)
   else if e.isAppOfArity ``readBytes 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
-  else if e.isAppOfArity ``MachineState.output 2 then some (e.getArg! 0)
+  else if e.isAppOfArity ``MachineState.files 2 then some (e.getArg! 0)
   else if [``MachineState.status, ``MachineState.zeroFlag, ``MachineState.carryFlag, ``MachineState.signFlag,
-      ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.output].any (e.isAppOfArity · 1) then some e.appArg!
+      ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
   else none
 
 private meta def Walk.select (w : Walk) (e : Expr) : MetaM (Option Simp.Result) := do
@@ -253,13 +253,13 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some result ← w.select sub then return .visit result
       return ← unchangedRegister w.history sub
     if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
-    -- One descriptor's output: what the state's whole output holds there.
-    if sub.isAppOfArity ``MachineState.output 2 then
+    -- One descriptor's file: what the state's files hold there.
+    if sub.isAppOfArity ``MachineState.files 2 then
       let file ← w.walk sub.appFn! limit
       let some proof := file.proof? | return .continue
       let descriptor := sub.appArg!
       return .visit { expr := file.expr.beta #[descriptor], proof? := some (← mkCongrFun proof descriptor) }
-    if sub.isAppOf ``MachineState.output then return ← unchangedOutput w.history sub
+    if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
     return ← unchangedKernel w.history sub))
   let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetValue true (.inl fun sub => do
     let some _ := location? sub | return .continue
@@ -292,14 +292,14 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
           let eq ← mkCongr (← mkCongrArg (mkApp lhs.getAppFn memory) (← pointer.getProof' addr))
             (← length.getProof' size)
           proof ← mkEqTrans (← mkEqSymm eq) proof
-      else if lhs.isAppOfArity ``MachineState.output 2 then
-        unless sub.isAppOfArity ``MachineState.output 2 do continue
+      else if lhs.isAppOfArity ``MachineState.files 2 then
+        unless sub.isAppOfArity ``MachineState.files 2 do continue
         let desc := lhs.appArg!
         let descriptor ← w.walk desc rank
         unless ← Places.same descriptor.expr sub.appArg! do continue
         if let some equal := descriptor.proof? then
           proof ← mkEqTrans (← mkEqSymm (← mkCongrArg lhs.appFn! equal)) proof
-      else if sub.isAppOfArity ``MachineState.output 2 then
+      else if sub.isAppOfArity ``MachineState.files 2 then
         continue
       let right ← w.walk rhs rank
       if (right.expr.find? (· == sub)).isSome then
@@ -402,7 +402,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
         continue
       let candidate := (source, lhs, rhs)
       if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 ||
-          lhs.isAppOfArity ``MachineState.output 2 then reads := reads.push candidate
+          lhs.isAppOfArity ``MachineState.files 2 then reads := reads.push candidate
       else if lhs.isAppOfArity ``BitVec.setWidth 3 then low := low.push candidate
       else plain := plain.push candidate
   let mut candidates := {}

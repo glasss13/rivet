@@ -83,7 +83,7 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | none => throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
           Rivet models only `exit_group` and `write`: `rax` must be 231 or 1 here."
     | _ => throwError "rivet_step: unsupported operation {operation}"
-  -- `write`'s descriptor is passed read back, so its output is stated without the state before it.
+  -- `write`'s descriptor is passed read back, so its files update is stated without the state before it.
   if name == ``Rivet.Contract.write then
     let rdi := mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rdi)
     return (name, #[(← scope.walk (← mkAppM ``BitVec.setWidth #[toExpr (32 : Nat), rdi])).expr])
@@ -142,7 +142,7 @@ private meta def currentPc (state : Expr) : TacticM (Option (Expr × Nat × Expr
   return some (address, pc, ← result.getProof' status)
 
 private meta def fields : List Name :=
-  [`registers, `xmmRegisters, `signFlag, `zeroFlag, `carryFlag, `overflowFlag, `memory, `kernel, `output, `status]
+  [`registers, `xmmRegisters, `signFlag, `zeroFlag, `carryFlag, `overflowFlag, `memory, `kernel, `files, `status]
 
 private meta partial def dedupe (e : Expr) (excluded : List (Expr × Expr) := []) : MetaM Simp.Result := do
   let_expr ite _ test _ yes no := e | return { expr := e }

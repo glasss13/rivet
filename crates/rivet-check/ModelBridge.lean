@@ -118,7 +118,7 @@ def machine (mappings : Array Mapping) (observed : Snapshot) : MachineState wher
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
     if mapping.holds address then mapping.access else access⟩
-  output _ := []
+  files _ := []
   status := observed.status.toExecution
 
 inductive DecodeOutcome where
