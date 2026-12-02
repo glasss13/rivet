@@ -9,6 +9,7 @@ use clap::Parser;
 use native::{Mapping, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::Duration,
@@ -20,6 +21,9 @@ use subprocess::{Exec, Redirection};
 struct Arguments {
     /// Static x86-64 ELF executable to check.
     program: PathBuf,
+    /// Arguments passed to the program.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<OsString>,
     #[arg(long, default_value_t = 10_000)]
     max_steps: usize,
 }
@@ -81,7 +85,7 @@ fn run(args: Arguments) -> Result<u8> {
     );
 
     Ok(
-        match process::check(&model, &args.program, args.max_steps)? {
+        match process::check(&model, &args.program, &args.args, args.max_steps)? {
             Ok(outcome) => {
                 println!("PASS: {outcome}");
                 0

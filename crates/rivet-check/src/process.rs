@@ -8,7 +8,7 @@ use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{sys::ptrace, unistd::Pid};
 use serde::Deserialize;
 use std::{
-    ffi::CString,
+    ffi::{CString, OsString},
     fs::{self, File},
     os::unix::{ffi::OsStrExt, fs::FileExt},
     path::Path,
@@ -42,7 +42,12 @@ macro_rules! require {
 
 /// Every field of `Rivet.Starts` against the child stopped at its entry. Returns the memory
 /// `Starts` describes: each segment's pages and the stack.
-fn starts(layout: &Layout, file: &[u8], pid: Pid) -> Result<Result<Vec<Mapping>, String>> {
+fn starts(
+    layout: &Layout,
+    file: &[u8],
+    args: &[&[u8]],
+    pid: Pid,
+) -> Result<Result<Vec<Mapping>, String>> {
     let registers = ptrace::getregs(pid)?;
     let memory = File::open(format!("/proc/{pid}/mem"))?;
     let read = |base: u64, length: u64| {
@@ -123,7 +128,7 @@ fn starts(layout: &Layout, file: &[u8], pid: Pid) -> Result<Result<Vec<Mapping>,
 
     let rsp = registers.rsp;
     let Some((stack, permissions)) = maps.iter().find(|(range, _)| range.contains(&rsp)) else {
-        return Ok(Err(format!("rsp: nothing is mapped at rsp, {rsp:#x}")));
+        return Ok(Err(format!("argvFits: nothing is mapped at rsp, {rsp:#x}")));
     };
     require!(
         mappings.iter().all(|segment| stack.end <= segment.base
@@ -138,17 +143,59 @@ fn starts(layout: &Layout, file: &[u8], pid: Pid) -> Result<Result<Vec<Mapping>,
         stack.start % 4096 == 0 && stack.end % 4096 == 0,
         "stackPages: the stack is {stack:#x?}"
     );
+    let bytes = read(stack.start, stack.end - stack.start)?;
+    let argc = args.len() as u64;
+    let Some(table_end) = rsp
+        .checked_add(8 * (argc + 2))
+        .filter(|&end| end <= stack.end)
+    else {
+        return Ok(Err(format!(
+            "argvFits: argc, {argc} pointers and NULL at rsp {rsp:#x} pass the stack's end, {:#x}",
+            stack.end
+        )));
+    };
+    let offset = |address: u64| (address - stack.start) as usize;
+    let word = |address: u64| u64::from_le_bytes(bytes[offset(address)..][..8].try_into().unwrap());
+    require!(
+        word(rsp) == argc,
+        "argc: [rsp] is {}, expected {argc}",
+        word(rsp)
+    );
+    let null = word(rsp + 8 * (argc + 1));
+    require!(null == 0, "argvNull: argv[{argc}] is {null:#x}");
+    for (i, arg) in args.iter().enumerate() {
+        let ptr = word(rsp + 8 * (i as u64 + 1));
+        require!(
+            ptr >= table_end
+                && ptr
+                    .checked_add(arg.len() as u64 + 1)
+                    .is_some_and(|end| end <= stack.end),
+            "argv: argv[{i}] is {ptr:#x}, not on the stack above the argv table"
+        );
+        let string = &bytes[offset(ptr)..][..arg.len() + 1];
+        require!(
+            string[..arg.len()] == **arg && string[arg.len()] == 0,
+            "argv: argv[{i}] at {ptr:#x} is {:?}, expected {:?} and a NUL",
+            String::from_utf8_lossy(string),
+            String::from_utf8_lossy(arg)
+        );
+    }
     require!(rsp % 16 == 0, "aligned: rsp is {rsp:#x}");
     mappings.push(Mapping {
         base: stack.start,
         access: Access::ReadWrite,
-        bytes: read(stack.start, stack.end - stack.start)?,
+        bytes,
     });
     Ok(Ok(mappings))
 }
 
 /// `Ok` says what agreed; `Err` is the first thing that did not.
-pub fn check(model: &Path, path: &Path, max_steps: usize) -> Result<Result<String, String>> {
+pub fn check(
+    model: &Path,
+    path: &Path,
+    args: &[OsString],
+    max_steps: usize,
+) -> Result<Result<String, String>> {
     let file = fs::read(path)?;
     let layout = Command::new(model)
         .arg(path)
@@ -162,8 +209,16 @@ pub fn check(model: &Path, path: &Path, max_steps: usize) -> Result<Result<Strin
             path.display()
         )));
     };
-    let mut child = TracedChild::start(&CString::new(path.as_os_str().as_bytes())?)?;
-    let mappings = match starts(&layout, &file, child.pid)? {
+    let program = CString::new(path.as_os_str().as_bytes())?;
+    let args = args
+        .iter()
+        .map(|arg| CString::new(arg.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let expected_args: Vec<_> = std::iter::once(program.as_bytes())
+        .chain(args.iter().map(|arg| arg.as_bytes()))
+        .collect();
+    let mut child = TracedChild::start(&program, &args)?;
+    let mappings = match starts(&layout, &file, &expected_args, child.pid)? {
         Ok(mappings) => mappings,
         Err(reason) => return Ok(Err(format!("MISMATCH: Starts.{reason}"))),
     };
