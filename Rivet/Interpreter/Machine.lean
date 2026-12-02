@@ -24,7 +24,7 @@ structure MachineState where
 
 -- What a step does not determine: the flags an instruction leaves undefined, and what a system call
 -- leaves in `rcx`, `r11` and, when Linux allows it, `rax`.
-structure Choice where
+structure ArbitraryValues where
   signFlag : Bool
   zeroFlag : Bool
   overflowFlag : Bool
@@ -32,9 +32,9 @@ structure Choice where
   r11 : BitVec 64
   returned : BitVec 64
 
-abbrev Choices := Nat → Choice
+abbrev ArbitraryChoices := Nat → ArbitraryValues
 
-def Choices.drop (choices : Choices) (count : Nat) : Choices :=
+def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : ArbitraryChoices :=
   fun index => choices (count + index)
 
 -- What a returning `write` of `count` bytes may return under Rivet's environment assumptions (no
@@ -151,7 +151,7 @@ def Condition.holds (condition : Condition) (state : MachineState) : Bool :=
   | .lessOrEqual => state.signFlag != state.overflowFlag || state.zeroFlag
   | .greater => state.signFlag == state.overflowFlag && !state.zeroFlag
 
-private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineState) (choice : Choice) : MachineState :=
+private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineState) (choice : ArbitraryValues) : MachineState :=
   match operation with
   | .nop => next nextAddress state
   | .movd destination source =>
@@ -334,14 +334,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
 def MachineState.code (state : MachineState) : Code := fun address =>
   if state.kernel.executable address then some (state.memory address) else none
 
-@[no_expose] def step (state : MachineState) (choice : Choice) : MachineState :=
+@[no_expose] def step (state : MachineState) (choice : ArbitraryValues) : MachineState :=
   match state.status with
   | .running address => match state.code.fetch address with
     | some (length, operation) => stepOp operation (address + BitVec.ofNat 64 length) state choice
     | none => { state with status := .fault }
   | _ => state
 
-@[no_expose, irreducible] def execute (steps : Nat) (state : MachineState) (choices : Choices) : MachineState :=
+@[no_expose, irreducible] def execute (steps : Nat) (state : MachineState) (choices : ArbitraryChoices) : MachineState :=
   match steps with
   | 0 => state
   | remainingSteps+1 => execute remainingSteps (step state (choices 0)) (choices.drop 1)

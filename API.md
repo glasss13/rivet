@@ -211,7 +211,7 @@ Recipes:
 - `Code := BitVec 64 → Option (Fin 256)`. Handwritten bytes: `Code.ofBytes 0x1000 [0x53, 0xc3]`.
 - Instruction specs: `Rivet.Contract.<op>` (`Contract.mov`, `Contract.add`, `Contract.cmp`, etc.). Note: `not` is `-x - 1`; `movsxd` is a sum with `if`.
 - `Op.syscall` has one spec per system call (`Contract.exitGroup`, `Contract.write`).
-- `step`, `execute`, `Choices` define `Block` (proofs never call them).
+- `step`, `execute`, `ArbitraryChoices` define `Block` (proofs never call them).
 - Importer:
   ```sh
   cargo run -p rivet-import -- ./prog --namespace F --output F.lean

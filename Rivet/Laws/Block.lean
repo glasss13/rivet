@@ -9,26 +9,26 @@ import all Rivet.Interpreter.Machine
 @[expose] public section
 namespace Rivet
 
-@[simp] private theorem Choices.drop_zero (choices : Choices) : choices.drop 0 = choices := by
+@[simp] private theorem ArbitraryChoices.drop_zero (choices : ArbitraryChoices) : choices.drop 0 = choices := by
   funext index
   simp [drop]
 
-@[simp] private theorem Choices.drop_drop (choices : Choices) (first second : Nat) :
+@[simp] private theorem ArbitraryChoices.drop_drop (choices : ArbitraryChoices) (first second : Nat) :
     (choices.drop first).drop second = choices.drop (first + second) := by
   funext index
   simp [drop, Nat.add_assoc]
 
-private theorem execute_zero (state : MachineState) (choices : Choices) :
+private theorem execute_zero (state : MachineState) (choices : ArbitraryChoices) :
     execute 0 state choices = state := by
   rw [execute]
 
-private theorem execute_succ (steps : Nat) (state : MachineState) (choices : Choices) :
+private theorem execute_succ (steps : Nat) (state : MachineState) (choices : ArbitraryChoices) :
     execute (steps + 1) state choices =
       execute steps (step state (choices 0)) (choices.drop 1) := by
   rw [execute]
 
 private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState)
-    {choices : Choices} :
+    {choices : ArbitraryChoices} :
     execute (firstSteps + secondSteps) state choices =
       execute secondSteps (execute firstSteps state choices) (choices.drop firstSteps) := by
   induction firstSteps generalizing state choices with
@@ -43,7 +43,7 @@ private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState
 structure Block (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
   private mk ::
-  private allChoices : ∀ choices : Choices, ∃ final,
+  private allChoices : ∀ choices : ArbitraryChoices, ∃ final,
     (∃ steps, execute steps current choices = final) ∧ final.Except start changes ∧ post final
 
 -- `t.Except s c`, the code aside: what an instruction's writes leave alone. That the code of `t` is the

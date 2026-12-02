@@ -47,7 +47,7 @@ private theorem MachineState.writeOperand64_setWidth (state : MachineState) (ope
   all_goals simp [MachineState.writeOperand64]
 
 private theorem one {initial : MachineState} (fetched : InstructionAt initial.code address length instruction)
-    (location : initial.status = .running address) (choice : Choice) :
+    (location : initial.status = .running address) (choice : ArbitraryValues) :
     step initial choice = stepOp instruction (address + BitVec.ofNat 64 length) initial choice := by
   simp only [step, location, fetched]
 

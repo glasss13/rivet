@@ -82,7 +82,7 @@ private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   split <;> simp_all
 
 -- No step changes the code: none changes the kernel, and none writes an executable byte.
-theorem MachineState.code_step (s : MachineState) (flags : Choice) : (step s flags).code = s.code := by
+theorem MachineState.code_step (s : MachineState) (choice : ArbitraryValues) : (step s choice).code = s.code := by
   unfold Rivet.step
   split <;> try rfl
   split <;> first | exact stepOp_code | rfl
