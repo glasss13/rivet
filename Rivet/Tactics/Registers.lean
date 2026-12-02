@@ -4,7 +4,7 @@ public import Rivet.Laws.SimpSet
 public import Rivet.Loader.Starts
 public meta import Lean
 -- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `Except`, and
--- the states and hypotheses they make; and the read-back of registers, the kernel and the code.
+-- the states and hypotheses they make; and the read-back of registers, the kernel, the output and the code.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -163,6 +163,16 @@ meta def unchangedKernel (history : History) : Simp.Simproc := fun e => do
     if (← whnfD (mkApp (mkConst ``Changes.kernel) c)).isConstOf ``Bool.false then
       return .visit { expr := mkApp e.appFn! earlier,
                       proof? := mkApp6 (mkConst ``MachineState.Except.sameKernel) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
+                        (← mkEqRefl (mkConst ``Bool.false)) }
+  return .continue
+
+-- What the process wrote to its descriptors, read back across a nested block whose change does not list it.
+meta def unchangedOutput (history : History) : Simp.Simproc := fun e => do
+  let some state := e.app1? ``MachineState.output | return .continue
+  for (earlier, c, kept) in history.keptBy state do
+    if (← whnfD (mkApp (mkConst ``Changes.output) c)).isConstOf ``Bool.false then
+      return .visit { expr := mkApp e.appFn! earlier,
+                      proof? := mkApp6 (mkConst ``MachineState.Except.sameOutput) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
                         (← mkEqRefl (mkConst ``Bool.false)) }
   return .continue
 

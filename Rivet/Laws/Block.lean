@@ -9,26 +9,26 @@ import all Rivet.Interpreter.Machine
 @[expose] public section
 namespace Rivet
 
-@[simp] private theorem FlagChoices.drop_zero (choices : FlagChoices) : choices.drop 0 = choices := by
+@[simp] private theorem Choices.drop_zero (choices : Choices) : choices.drop 0 = choices := by
   funext index
   simp [drop]
 
-@[simp] private theorem FlagChoices.drop_drop (choices : FlagChoices) (first second : Nat) :
+@[simp] private theorem Choices.drop_drop (choices : Choices) (first second : Nat) :
     (choices.drop first).drop second = choices.drop (first + second) := by
   funext index
   simp [drop, Nat.add_assoc]
 
-private theorem execute_zero (state : MachineState) (choices : FlagChoices) :
+private theorem execute_zero (state : MachineState) (choices : Choices) :
     execute 0 state choices = state := by
   rw [execute]
 
-private theorem execute_succ (steps : Nat) (state : MachineState) (choices : FlagChoices) :
+private theorem execute_succ (steps : Nat) (state : MachineState) (choices : Choices) :
     execute (steps + 1) state choices =
       execute steps (step state (choices 0)) (choices.drop 1) := by
   rw [execute]
 
 private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState)
-    {choices : FlagChoices} :
+    {choices : Choices} :
     execute (firstSteps + secondSteps) state choices =
       execute secondSteps (execute firstSteps state choices) (choices.drop firstSteps) := by
   induction firstSteps generalizing state choices with
@@ -37,13 +37,13 @@ private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState
     simpa [Nat.succ_add, execute_succ, Nat.add_comm] using
       inductionHypothesis (step state (choices 0)) (choices := choices.drop 1)
 
--- From `current`, for every value of the undefined flags, execution reaches in finitely many steps a
+-- From `current`, for every choice of what a step does not determine, execution reaches in finitely many steps a
 -- state that is `start` except for `changes` and satisfies `post`. A contract is stated from its start
 -- (`current` is `start`); while stepping through it, `current` is the state reached so far.
 structure Block (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
   private mk ::
-  private allChoices : ∀ choices : FlagChoices, ∃ final,
+  private allChoices : ∀ choices : Choices, ∃ final,
     (∃ steps, execute steps current choices = final) ∧ final.Except start changes ∧ post final
 
 -- `t.Except s c`, the code aside: what an instruction's writes leave alone. That the code of `t` is the
@@ -53,7 +53,7 @@ private abbrev MachineState.ExceptCode (t s : MachineState) (c : Changes) : Prop
 
 private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
     (kept : ∀ final, post final → final.ExceptCode initial c)
-    (transition : ∀ undefinedFlags, post (step initial undefinedFlags)) :
+    (transition : ∀ choice, post (step initial choice)) :
     Block initial c post :=
   ⟨fun choices => ⟨step initial (choices 0), ⟨1, by rw [execute_succ, execute_zero]⟩,
     kept _ (transition (choices 0)) (initial.code_step _), transition (choices 0)⟩⟩

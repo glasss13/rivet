@@ -17,6 +17,9 @@ def Memory.storeBytes (memory : Memory) (base : BitVec 64) (length : Nat) (bytes
   BitVec.ofNat (8 * size) ((List.range size).foldr
     (fun offset value => (memory (address + BitVec.ofNat 64 offset)).val + 256 * value) 0)
 
+def readSlice (memory : Memory) (base : BitVec 64) (length : Nat) : List (Fin 256) :=
+  (List.range length).map fun offset => memory (base + BitVec.ofNat 64 offset)
+
 -- An access that would wrap past 2^64 is never permitted.
 @[no_expose, irreducible] def permits (permission : BitVec 64 → Bool) (base : BitVec 64) (length : Nat) : Bool :=
   base.toNat + length ≤ 2^64 &&

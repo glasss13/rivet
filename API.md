@@ -15,10 +15,10 @@ open Rivet
 
 ## Blocks & Loops
 
-- `Block s c Q` (4th arg `t := s` is the current state while stepping): for all undefined flag values, execution from `s` reaches a state `t` with `Q t` and `t.Except s c`.
+- `Block s c Q` (4th arg `t := s` is the current state while stepping): for all undefined flag values and system call results, execution from `s` reaches a state `t` with `Q t` and `t.Except s c`.
 - `s.Holds code`: every byte of `code` is a byte of `s.code`, the executable bytes of `s`. State it at the block's start, `(loaded : s.Holds code)`.
-- `Changes`: `{ registers := [...], xmm := [...], memory := [...], kernel := true }` (`registers : List Reg`, `xmm : List Xmm`, all default `[]`; `kernel : Bool`, default `false`). `.all` permits every change. Multi-line fields must start in the same column, or Lean reports `expected '}'`.
-- `t.Except s c`: for a restricted change, every register not in `c.registers`, every `xmmRegisters` entry not in `c.xmm`, and every memory read disjoint from `c.memory` equals `s`; and `t.kernel = s.kernel` unless `c.kernel`. For every `c`, even `.all`, `sameCode : t.code = s.code`: no instruction changes the code. Does not cover flags or `status` (state those in `Q`). Saved-and-restored registers do not need to be listed.
+- `Changes`: `{ registers := [...], xmm := [...], memory := [...], kernel := true, output := true }` (`registers : List Reg`, `xmm : List Xmm`, all default `[]`; `kernel`, `output : Bool`, default `false`). `.all` permits every change. Multi-line fields must start in the same column, or Lean reports `expected '}'`.
+- `t.Except s c`: for a restricted change, every register not in `c.registers`, every `xmmRegisters` entry not in `c.xmm`, and every memory read disjoint from `c.memory` equals `s`; `t.kernel = s.kernel` unless `c.kernel`; and `sameOutput : t.output = s.output` unless `c.output`. For every `c`, even `.all`, `sameCode : t.code = s.code`: no instruction changes the code. Does not cover flags or `status` (state those in `Q`). Saved-and-restored registers do not need to be listed.
 
 Closing and composing blocks:
 
@@ -68,11 +68,12 @@ Executes instructions at the current PC:
 
 Details:
 - Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout args stack s`.
-- `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
+- `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_output`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
 - Every store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes p n (littleEndianAt v p)`.
-- Conditional jumps (`jcc`) require `if h` (and only `jcc` allows `if h`). Produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch.
+- Conditional jumps (`jcc`) and `write` require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch or a `write`.
 - `ret` sets `status = .running (readBytes m rsp 8)`.
 - `syscall` dispatches on `rax`, which must trace back to a literal (e.g. `mov eax, 231` or `s.registers .rax = 231#64`). `exit_group` (231) sets `status = .exited ((t.registers .rdi).setWidth 8)` and ends execution (`exact Block.done`).
+- `write` (1) needs `r.Has rsi rdx.toNat` and `Reads`; the descriptor is `d := (rdi).setWidth 32`. It sets `rax` to a fresh `ret` (name it with `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `t.output d = s.output d ++ readSlice s.memory rsi ret.toNat`, and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the output unchanged. The block's change must list `.rax, .rcx, .r11` and `output := true` (`Contract.write`).
 - Memory accesses require an in-bounds `r.Has p n` and a `s.kernel.Reads r` / `s.kernel.Writes r` hypothesis (errors otherwise). State it at the block's start `s`: no instruction changes the kernel, so it holds at every step. Other side conditions try `rfl`/`decide`/`assumption`; any remainder becomes a subgoal.
 
 ### `rivet_call`
@@ -110,7 +111,7 @@ Traces the goal and listed hypotheses back to start, then runs `lia +ac` using *
 
 ## Automatic Value Tracing
 
-Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.code`, `readBytes m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
+Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.output`, `t.output d`, `t.code`, `readBytes m p n`, `readSlice m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
 
 Any hypothesis (or public field of a `Prop` `structure` hypothesis) of the form `loc = expr` at the start state—or at the end of a nested block that modified `loc`—is substituted automatically:
 
@@ -134,7 +135,7 @@ Rules:
 
 ## Memory & Regions
 
-`Memory := BitVec 64 → Fin 256`. `m.storeBytes p n bytes` overwrites `[p.toNat, p.toNat + n)`. `readBytes m p n : BitVec (8 * n)` is little-endian. Both `readBytes` and `littleEndianAt` are opaque — use the lemmas below.
+`Memory := BitVec 64 → Fin 256`. `m.storeBytes p n bytes` overwrites `[p.toNat, p.toNat + n)`. `readBytes m p n : BitVec (8 * n)` is little-endian. Both `readBytes` and `littleEndianAt` are opaque — use the lemmas below. `readSlice m p n : List (Fin 256)` is the `n` bytes at `p` in order (not opaque).
 
 ### Regions
 
@@ -180,6 +181,9 @@ Kernel.Writes.reads (w : k.Writes r) : k.Reads r
 
 -- same : r.Same m₁ m₂
 same.read (h : r.Has p n) : readBytes m₁ p n = readBytes m₂ p n
+same.readSlice (h : r.Has p n) : readSlice m₁ p n = readSlice m₂ p n
+
+readSlice_append m p a b : readSlice m p (a + b) = readSlice m p a ++ readSlice m (p + BitVec.ofNat 64 a) b
 
 Memory.readBytes_storeBytes_outside m bytes
   (outside : addr.toNat + sz ≤ base.toNat ∨ base.toNat + len ≤ addr.toNat)
@@ -200,14 +204,14 @@ Recipes:
 
 ## Machine, Contracts & Importer
 
-- `MachineState`: `registers`, `xmmRegisters`, `signFlag`, `zeroFlag`, `carryFlag`, `overflowFlag`, `memory`, `kernel`, `status` (`ExecutionStatus.running addr | .exited code | .fault`; `code : BitVec 8` is the process's exit code). `s.returnAddress := readBytes s.memory (s.registers .rsp) 8`.
+- `MachineState`: `registers`, `xmmRegisters`, `signFlag`, `zeroFlag`, `carryFlag`, `overflowFlag`, `memory`, `kernel`, `output` (`BitVec 32 → List (Fin 256)`: the bytes written to each descriptor), `status` (`ExecutionStatus.running addr | .exited code | .fault`; `code : BitVec 8` is the process's exit code). `s.returnAddress := readBytes s.memory (s.registers .rsp) 8`.
 - `Access`: `.unmapped | .protNone | .readOnly | .readExec | .readWrite`.
 - `Kernel`: `{ access : BitVec 64 → Access }`, with projections `mapped`, `readable`, `writable`, `executable`. An instruction faults on an access `readable` / `writable` does not allow, and none changes the kernel. `Kernel.Writes` implies `Kernel.Reads`.
 - Syntax types: `Reg`, `Reg32`, `Reg16`, `Reg8`, `Xmm`, `Width`, `Address`, `Operand`, `Op`.
 - `Code := BitVec 64 → Option (Fin 256)`. Handwritten bytes: `Code.ofBytes 0x1000 [0x53, 0xc3]`.
 - Instruction specs: `Rivet.Contract.<op>` (`Contract.mov`, `Contract.add`, `Contract.cmp`, etc.). Note: `not` is `-x - 1`; `movsxd` is a sum with `if`.
-- `Op.syscall` has one spec per system call (e.g. `Contract.exitGroup`).
-- `step`, `execute`, `FlagChoices` define `Block` (proofs never call them).
+- `Op.syscall` has one spec per system call (`Contract.exitGroup`, `Contract.write`).
+- `step`, `execute`, `Choices` define `Block` (proofs never call them).
 - Importer:
   ```sh
   cargo run -p rivet-import -- ./prog --namespace F --output F.lean

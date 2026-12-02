@@ -108,14 +108,16 @@ meta def moves (history : History) (memory : Expr) : Bool :=
     | none => memory.isAppOfArity ``Memory.storeBytes 4
 
 -- What a location is of: the state of a register or a vector register, its low bits as an instruction
--- reads them, its status, a flag or its kernel; or the memory of a read.
+-- reads them, its status, a flag, its kernel or its output, all of it or one descriptor's; or the memory
+-- of a read.
 meta def location? (e : Expr) : Option Expr :=
   let register (e : Expr) := (registerFile? e).isSome && (e.getArg! 1).isConst
   if register e then some (e.getArg! 0)
   else if e.isAppOfArity ``BitVec.setWidth 3 && register (e.getArg! 2) then some ((e.getArg! 2).getArg! 0)
-  else if e.isAppOfArity ``readBytes 3 then some (e.getArg! 0)
+  else if e.isAppOfArity ``readBytes 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
+  else if e.isAppOfArity ``MachineState.output 2 then some (e.getArg! 0)
   else if [``MachineState.status, ``MachineState.zeroFlag, ``MachineState.carryFlag, ``MachineState.signFlag,
-      ``MachineState.overflowFlag, ``MachineState.kernel].any (e.isAppOfArity · 1) then some e.appArg!
+      ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.output].any (e.isAppOfArity · 1) then some e.appArg!
   else none
 
 private meta def Walk.select (w : Walk) (e : Expr) : MetaM (Option Simp.Result) := do
@@ -248,6 +250,18 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some result ← w.select sub then return .visit result
       return ← unchangedRegister w.history sub
     if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
+    -- One descriptor's output: what the state's whole output holds there.
+    if sub.isAppOfArity ``MachineState.output 2 then
+      let file ← w.walk sub.appFn! limit
+      let some proof := file.proof? | return .continue
+      let descriptor := sub.appArg!
+      let result : Simp.Result := { expr := file.expr.beta #[descriptor], proof? := some (← mkCongrFun proof descriptor) }
+      let_expr ite α test decision yes no := result.expr | return .visit result
+      let_expr Eq _ left right := test | return .visit result
+      unless left == right do return .visit result
+      return .visit (← result.mkEqTrans
+        { expr := yes, proof? := some (← mkAppOptM ``if_pos #[test, decision, ← mkEqRefl left, α, yes, no]) })
+    if sub.isAppOf ``MachineState.output then return ← unchangedOutput w.history sub
     return ← unchangedKernel w.history sub))
   let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetValue true (.inl fun sub => do
     let some _ := location? sub | return .continue
@@ -259,6 +273,11 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
             return .visit { expr := mkApp3 (mkConst ``readBytes) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Region.Same.read #[same, placed])) }
           if let some (value, proof) ← w.atStore placed memory address size then
             return .visit { expr := value, proof? := some proof }
+    if let some (memory, address, size) := sub.app3? ``readSlice then
+      if moves w.history memory then
+        for (r, placed) in ← w.placements address size do
+          if let (earlier, some same) ← w.region r memory then
+            return .visit { expr := mkApp3 (mkConst ``readSlice) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Region.Same.readSlice #[same, placed])) }
     for (rank, source, lhs, rhs) in w.candidates[bucket sub]?.getD #[] do
       if rank ≥ limit then break
       let mut proof := source

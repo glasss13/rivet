@@ -83,6 +83,11 @@ theorem readBytes_succ (memory : Memory) (address : BitVec 64) (size : Nat) :
     ← Nat.shiftLeft_add_eq_or_of_lt (by omega), Nat.shiftLeft_eq]
   omega
 
+theorem readSlice_append (memory : Memory) (base : BitVec 64) (first second : Nat) :
+    readSlice memory base (first + second) =
+      readSlice memory base first ++ readSlice memory (base + BitVec.ofNat 64 first) second := by
+  simp [readSlice, List.range_add, BitVec.ofNat_add, BitVec.add_assoc]
+
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 

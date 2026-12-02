@@ -95,6 +95,13 @@ theorem Region.Same.read {r : Region} {earlier later : Memory} (same : r.Same ea
   have := placed.finish
   exact Internal.readBytes_congr (fun other low high => same other ⟨by omega, by omega⟩) (by omega)
 
+theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Same earlier later) {pointer : BitVec 64}
+    {size : Nat} (placed : r.Has pointer size) : Rivet.readSlice earlier pointer size = Rivet.readSlice later pointer size := by
+  have := r.fits
+  have := placed.start
+  have := placed.finish
+  refine List.map_congr_left fun offset member => same _ ⟨?_, ?_⟩ <;> rw [List.mem_range] at member <;> bv_omega
+
 -- A read inside a store reads those bytes of the value stored.
 theorem Region.Has.readBytes_stored {r : Region} {pointer stored : BitVec 64} {size length : Nat}
     (placed : r.Has stored length) (offset : Nat) (start : pointer.toNat = stored.toNat + offset)

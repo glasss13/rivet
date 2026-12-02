@@ -118,6 +118,7 @@ def machine (mappings : Array Mapping) (observed : Snapshot) : MachineState wher
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
     if mapping.holds address then mapping.access else access⟩
+  output _ := []
   status := observed.status.toExecution
 
 inductive DecodeOutcome where
@@ -163,8 +164,10 @@ def evaluate (request : Request) : Option Mismatch := Id.run do
     let outcome := match current.status with
       | .running address => decodeOutcome current.code address
       | _ => .ok
-    -- Linux's values stand in for the flags the instruction leaves undefined.
-    let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.overflowFlag⟩
+    -- Linux's values stand in for what the instruction leaves undefined.
+    let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
+    let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.overflowFlag,
+      linux .rcx, linux .r11, linux .rax⟩
     let (settled, writes) := settle mappings next.memory
     let model := snapshot next writes
     if outcome == .rejected || model != observed then

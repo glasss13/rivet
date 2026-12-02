@@ -109,8 +109,8 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
   let type ← whnfR (← instantiateMVars (← goal.getType))
   if type.isForall then return ← leaves scope (← goal.intro1P).2
   -- `t.Except s c`: each register and vector register outside `c` is as it was, each store is into a
-  -- region `c` lists, and the kernel is as it was unless `c` lists it. Whatever `c` is, the code of `t`
-  -- is the code of `s`.
+  -- region `c` lists, and the kernel and the output are as they were unless `c` lists them. Whatever `c`
+  -- is, the code of `t` is the code of `s`.
   if let some (t, s, c) := type.app3? ``MachineState.Except then
     if t == s then
       goal.assign (← mkAppOptM ``MachineState.Except.refl #[s, c])
@@ -133,20 +133,23 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
         sameMemory scope c (mkApp (mkConst ``MachineState.memory) t) (mkApp (mkConst ``MachineState.memory) s)
       catch error =>
         throwError "the change{indentExpr c}\ndoes not cover what the block wrote: {error.toMessageData}"
-    let listed := mkApp (mkConst ``Changes.kernel) c
-    let out ← mkEq listed (mkConst ``Bool.false)
-    let same ← mkEq (mkApp (mkConst ``MachineState.kernel) t) (mkApp (mkConst ``MachineState.kernel) s)
-    let (kernel, found) ← if (← whnfD listed).isConstOf ``Bool.true then
-        pure (← withLocalDeclD `out out fun h => do
-          mkLambdaFVars #[h] (← mkAbsurd same h (← mkDecideProof (mkNot out))), found)
-      else do
-        let kept ← mkFreshExprSyntheticOpaqueMVar same
-        pure (mkLambda `out .default out kept, found.push (kept.mvarId!, some m!"the kernel is not in the \
-          change{indentExpr c}\nso it must end as it started. If it does change, list it: `kernel := true`."))
+    -- The kernel or the output: as it was, unless the change lists it.
+    let untouched (flag field : Name) (what : String) : MetaM (Expr × Option (MVarId × Option MessageData)) := do
+      let listed := mkApp (mkConst flag) c
+      let out ← mkEq listed (mkConst ``Bool.false)
+      let same ← mkEq (mkApp (mkConst field) t) (mkApp (mkConst field) s)
+      if (← whnfD listed).isConstOf ``Bool.true then
+        return (← withLocalDeclD `out out fun h => do
+          mkLambdaFVars #[h] (← mkAbsurd same h (← mkDecideProof (mkNot out))), none)
+      let kept ← mkFreshExprSyntheticOpaqueMVar same
+      return (mkLambda `out .default out kept, some (kept.mvarId!, some m!"the {what} is not in the \
+        change{indentExpr c}\nso it must end as it started. If it does change, list it: `{flag.getString!} := true`."))
+    let (kernel, kernelLeaf) ← untouched ``Changes.kernel ``MachineState.kernel "kernel"
+    let (output, outputLeaf) ← untouched ``Changes.output ``MachineState.output "output"
     let guard := mkLambda `limited .default registersType.bindingDomain!
     goal.assign (← mkAppOptM ``MachineState.Except.mk
-      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, code])
-    return found.push (code.mvarId!, none)
+      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, guard output, code])
+    return found ++ kernelLeaf.toArray ++ outputLeaf.toArray |>.push (code.mvarId!, none)
   -- A place is one part: a lookup first, and its two bounds only when that finds nothing.
   if !type.isAppOf ``Region.Has && (← splits type) then
     return ← (← goal.constructor).toArray.flatMapM (leaves scope)
@@ -176,8 +179,14 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
         why := why ++ m!"\nThe kernel was read back to the nested block that ended in {← describe state}: its change \
           lists the kernel, and its postcondition does not say what the kernel is."
       continue
-    match_expr read with
-    | readBytes memory address size =>
+    if read.isAppOf ``MachineState.output then
+      let state := read.getArg! 0
+      unless (history.keptBy state).isEmpty do
+        why := why ++ m!"\nThe output was read back to the nested block that ended in {← describe state}: its change \
+          lists the output, and its postcondition does not say what the output is."
+      continue
+    let bytes := read.isAppOf ``readBytes
+    if let some (memory, address, size) := read.app3? ``readBytes <|> read.app3? ``readSlice then
       if moves history memory then
         match (← scope.placements address size)[0]? with
         | none =>
@@ -189,7 +198,7 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
           if let (final, _, some whyStopped) ← scope.regionStep r memory then
             let (reason, own) ← whyStopped
             why := why ++ m!"\nThe read{indentExpr read}\nplaced in `{r}`, {reason}"
-            if let (true, some (_, base, length, _, _)) := (own, ← store? history final) then
+            if let (true, true, some (_, base, length, _, _)) := (bytes, own, ← store? history final) then
               if (← Places.between? address base).isSome then
                 why := why ++ m!"\nThe store holds only some of the read's bytes. Rivet reads back a read wholly outside \
                   a store or wholly inside it: read the bytes as two such reads."
@@ -203,10 +212,9 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
                 for `Memory.readBytes_storeBytes_outside`, or\
                 {indentD m!"{← number address} = {← number base} + offset"}\n\
                 for `Region.Has.readBytes_stored`."
-    | _ =>
-      if !(history.keptBy read.appArg!).isEmpty then
-        why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
-          nested block. A change says nothing of them: only the block's postcondition does."
+    else if !(history.keptBy read.appArg!).isEmpty then
+      why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
+        nested block. A change says nothing of them: only the block's postcondition does."
   return why
 
 -- For an error only: what a statement is about: its variables, and the registers, reads and fields it
