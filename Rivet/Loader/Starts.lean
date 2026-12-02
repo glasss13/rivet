@@ -60,11 +60,11 @@ theorem Starts.holds {file : Exe} {layout : Layout} {args : List (List (Fin 256)
     have member := List.mem_of_find?_eq_some found
     have inside : segment.bytes.Contains address := by
       simp only [Segment.bytes, Segment.region, Region.Contains, Region.part_base,
-        Region.part_length, Region.root_base, Segment.mapStart_toNat]
+        Region.part_length, Region.root_base, Internal.Segment.mapStart_toNat]
       omega
     have mapped : segment.region.Contains address := by
       simp only [Segment.region, Segment.mapSize, Region.Contains, Region.root_base,
-        Region.root_length, Segment.mapStart_toNat]
+        Region.root_length, Internal.Segment.mapStart_toNat]
       omega
     have access := starts.access segment member address mapped
     simp only [exec, ro] at access

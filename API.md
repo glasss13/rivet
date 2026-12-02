@@ -140,11 +140,11 @@ Rules:
 ### Regions
 
 Name every region with `abbrev` (not `def`):
-- `Region.root start len readable writable fits` — root region (`start.toNat + len ≤ 2^64`).
+- `Region.root start len fits` — root region (`start.toNat + len ≤ 2^64`).
 - `r.part offset len inside` — sub-region at `[r.base + offset, r.base + offset + len)`.
 - Predicates: `r.Has p n` (`n` bytes at `p` are in `r`), `r.Apart r'` (disjoint), `r.Same m₁ m₂` (byte-equal on `r`), `k.Reads r`, `k.Writes r` (the kernel `k`, usually `s.kernel`, lets the process read or write all of `r`).
 
-`Region.root` and `Region.part` are opaque: `rfl`/`dsimp`/`decide`/`omega` do not unfold `.base`, `.length`, `.readable`, or `.writable` — rewrite with the accessor lemmas below. (`rivet_arith` auto-applies `Region.root_base` and length laws, but not `Region.part_base`.)
+`Region.root` and `Region.part` are opaque: `rfl`/`dsimp`/`decide`/`omega` do not unfold `.base` or `.length` — rewrite with the accessor lemmas below. (`rivet_arith` auto-applies `Region.root_base` and length laws, but not `Region.part_base`.)
 
 ### What Rivet resolves automatically (literal offsets/sizes only)
 
@@ -167,29 +167,29 @@ Region.fits r : r.base + r.length ≤ 2^64
 h.start  : r.base ≤ p.toNat
 h.finish : p.toNat + n ≤ r.base + r.length
 h.part (start : p.toNat ≤ q.toNat) (finish : q.toNat + k ≤ p.toNat + n) : r.Has q k
-h.part_at (fills : r.length ≤ n) offset len (inside : offset + len ≤ r.length) (pos : 0 < len) :
-  (r.part offset len inside).Has (p + BitVec.ofNat 64 offset) len
 
-Region.root_has start len r w fits : (Region.root start len r w fits).Has start len
+Region.root_has start len fits : (Region.root start len fits).Has start len
+-- Place an access in a root with `(Region.root_has ..).part lo hi`.
 -- Accessors (Region.root and Region.part are opaque):
--- Region.root_base (= start.toNat), Region.root_length (= len), Region.root_readable, Region.root_writable
+-- Region.root_base (= start.toNat), Region.root_length (= len)
 -- Region.part_base (= r.base + off), Region.part_length (= len)
-Region.part_apart r inside inside' (apart : off + len ≤ off' ∨ off' + len' ≤ off) :
-  (r.part off len inside).Apart (r.part off' len' inside')
 
 Kernel.Writes.reads (w : k.Writes r) : k.Reads r
 
 -- same : r.Same m₁ m₂
-same.read (h : r.Has p n) : readBytes m₁ p n = readBytes m₂ p n
 same.readSlice (h : r.Has p n) : readSlice m₁ p n = readSlice m₂ p n
+
+readBytes_congr (same : readSlice m₁ p n = readSlice m₂ q n) :
+  readBytes m₁ p n = readBytes m₂ q n
 
 Memory.readBytes_storeBytes_outside m bytes
   (outside : addr.toNat + sz ≤ base.toNat ∨ base.toNat + len ≤ addr.toNat)
   (fits : addr.toNat + sz ≤ 2^64) :
   readBytes (m.storeBytes base len bytes) addr sz = readBytes m addr sz
 
--- h : r.Has stored len
-h.readBytes_stored offset (start : p.toNat = stored.toNat + offset) (inside : offset + sz ≤ len) m val :
+Memory.readBytes_stored m val offset
+  (start : p.toNat = stored.toNat + offset) (inside : offset + sz ≤ len)
+  (fits : p.toNat + sz ≤ 2^64) :
   readBytes (m.storeBytes stored len (littleEndianAt val stored)) p sz = val.extractLsb' (8 * offset) (8 * sz)
 
 readBytes_one  m p   : readBytes m p 1 = BitVec.ofNat 8 (m p).val

@@ -227,7 +227,7 @@ meta partial def Walk.atStore (w : Walk) (read memory address size : Expr) :
   let within ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit distance, length])
   let inside ← mkDecideProof (← le (← sum (mkNatLit distance) size) length)
   let start ← mkAppM ``Region.Has.toNat_past #[placed, ← place, within]
-  let proof ← mkAppM ``Region.Has.readBytes_stored #[placed, mkNatLit distance, start, inside, earlier, value]
+  let proof ← mkAppM ``Memory.readBytes_stored #[earlier, value, mkNatLit distance, start, inside, ← mkAppM ``Region.Has.fits #[read]]
   return some ((← inferType proof).eq?.get!.2.2, ← renamed proof)
 
 private meta partial def Walk.region (w : Walk) (r memory : Expr) : MetaM (Expr × Option Expr) := do
@@ -268,7 +268,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if moves w.history memory then
         for (r, placed) in ← w.placements address size do
           if let (earlier, some same) ← w.region r memory then
-            return .visit { expr := mkApp3 (mkConst ``readBytes) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Region.Same.read #[same, placed])) }
+            return .visit { expr := mkApp3 (mkConst ``readBytes) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Rivet.readBytes_congr #[← mkAppM ``Region.Same.readSlice #[same, placed]])) }
           if let some (value, proof) ← w.atStore placed memory address size then
             return .visit { expr := value, proof? := some proof }
     if let some (memory, address, size) := sub.app3? ``readSlice then
@@ -420,7 +420,7 @@ meta def Walk.held (w : Walk) (state : Expr) : MetaM (Array (Expr × Expr)) := d
     let theirs ← w.walk (code holder)
     unless theirs.expr == mine.expr do return none
     let same ← mkEqTrans (← mine.getProof' (code state)) (← mkEqSymm (← theirs.getProof' (code holder)))
-    return some (held, ← mkAppM ``MachineState.Holds.of_eq #[same, holds])
+    return some (held, ← mkAppM ``Internal.MachineState.Holds.of_eq #[same, holds])
 
 meta def Walk.parts (w : Walk) : MetaM (Array (Expr × Expr)) :=
   w.fields.flatMapM fun (source, part) => do

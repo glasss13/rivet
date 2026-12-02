@@ -44,10 +44,9 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
         )?;
         writeln!(
             source,
-            "abbrev region_{suffix} : Rivet.Region := Rivet.Region.root {:#x}#64 {} true {}",
+            "abbrev region_{suffix} : Rivet.Region := Rivet.Region.root {:#x}#64 {}",
             map_start,
-            s.map_size(),
-            s.writable
+            s.map_size()
         )?;
         writeln!(
             source,

@@ -36,14 +36,18 @@ abbrev Segment.mapStart (segment : Segment) : BitVec 64 :=
 abbrev Segment.mapSize (segment : Segment) : Nat :=
   (segment.vaddr.toNat % 4096 + segment.memsz + 4095) / 4096 * 4096
 
+namespace Internal
+
 theorem Segment.mapStart_toNat (segment : Segment) : segment.mapStart.toNat = segment.vaddr.toNat / 4096 * 4096 := by
   have := segment.vaddr.isLt
   simp only [Segment.mapStart, BitVec.toNat_ofNat]
   exact Nat.mod_eq_of_lt (by omega)
 
+end Internal
+
 abbrev Segment.region (segment : Segment) : Region :=
-  Region.root segment.mapStart segment.mapSize true segment.writable (by
-    rw [Segment.mapStart_toNat]; exact segment.fits)
+  Region.root segment.mapStart segment.mapSize (by
+    rw [Internal.Segment.mapStart_toNat]; exact segment.fits)
 
 abbrev Segment.bytes (segment : Segment) : Region :=
   segment.region.part (segment.vaddr.toNat % 4096) segment.memsz (by rw [Region.root_length, Segment.mapSize]; omega)

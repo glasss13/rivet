@@ -16,17 +16,17 @@ structure Region.Has (r : Region) (pointer : BitVec 64) (size : Nat) : Prop wher
 def Region.Apart (first second : Region) : Prop :=
   first.base + first.length ≤ second.base ∨ second.base + second.length ≤ first.base
 
-theorem Region.root_base (start : BitVec 64) (length : Nat) (readable writable : Bool)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length readable writable fits).base = start.toNat := by
+theorem Region.root_base (start : BitVec 64) (length : Nat)
+    (fits : start.toNat + length ≤ 2^64) : (Region.root start length fits).base = start.toNat := by
   unfold Region.root; rfl
 
-@[rivet] theorem Region.root_length (start : BitVec 64) (length : Nat) (readable writable : Bool)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length readable writable fits).length = length := by
+@[rivet] theorem Region.root_length (start : BitVec 64) (length : Nat)
+    (fits : start.toNat + length ≤ 2^64) : (Region.root start length fits).length = length := by
   unfold Region.root; rfl
 
 -- A root is placed where it starts.
-theorem Region.root_has (start : BitVec 64) (length : Nat) (readable writable : Bool)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length readable writable fits).Has start length :=
+theorem Region.root_has (start : BitVec 64) (length : Nat)
+    (fits : start.toNat + length ≤ 2^64) : (Region.root start length fits).Has start length :=
   ⟨Nat.le_of_eq (Region.root_base ..), Nat.le_of_eq (by rw [Region.root_base, Region.root_length])⟩
 
 -- A part's base as a sum, when a proof needs the number.
@@ -37,14 +37,6 @@ theorem Region.part_base (r : Region) (offset length : Nat) (inside : offset + l
 @[rivet] theorem Region.part_length (r : Region) (offset length : Nat) (inside : offset + length ≤ r.length) :
     (r.part offset length inside).length = length := by
   unfold Region.part; rfl
-
-@[rivet] theorem Region.root_readable (start : BitVec 64) (length : Nat) (readable writable : Bool)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length readable writable fits).readable = readable := by
-  unfold Region.root; rfl
-
-@[rivet] theorem Region.root_writable (start : BitVec 64) (length : Nat) (readable writable : Bool)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length readable writable fits).writable = writable := by
-  unfold Region.root; rfl
 
 -- A change lists a region as its range.
 abbrev Region.range (r : Region) : Nat × Nat := (r.base, r.base + r.length)
@@ -71,6 +63,16 @@ theorem Region.Has.part {r : Region} {pointer : BitVec 64} {size : Nat} (placed 
     (finish : inner.toNat + less ≤ pointer.toNat + size) : r.Has inner less :=
   ⟨by have := placed.start; omega, by have := placed.finish; omega⟩
 
+theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Same earlier later) {pointer : BitVec 64}
+    {size : Nat} (placed : r.Has pointer size) : Rivet.readSlice earlier pointer size = Rivet.readSlice later pointer size := by
+  have := r.fits
+  have := placed.start
+  have := placed.finish
+  refine List.map_congr_left fun offset member => same _ ⟨?_, ?_⟩ <;> rw [List.mem_range] at member <;> bv_omega
+
+-- Laws Rivet's tactics build proofs with. Proofs never name them.
+namespace Internal
+
 -- A place that fills its region places each part of it: the part's bytes are at its offset from that
 -- pointer.
 theorem Region.Has.part_at {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
@@ -80,41 +82,6 @@ theorem Region.Has.part_at {r : Region} {pointer : BitVec 64} {size : Nat} (plac
   have := placed.start
   have := placed.finish
   constructor <;> simp only [Region.part_base, Region.part_length] <;> bv_omega
-
--- Two parts of one region are apart when their offsets say so.
-theorem Region.part_apart (r : Region) {offset length offset' length' : Nat} (inside : offset + length ≤ r.length)
-    (inside' : offset' + length' ≤ r.length) (apart : offset + length ≤ offset' ∨ offset' + length' ≤ offset) :
-    (r.part offset length inside).Apart (r.part offset' length' inside') := by
-  simp only [Region.Apart, Region.part_base, Region.part_length]; omega
-
--- A read placed in the region is the same in both.
-theorem Region.Same.read {r : Region} {earlier later : Memory} (same : r.Same earlier later) {pointer : BitVec 64} {size : Nat}
-    (placed : r.Has pointer size) : readBytes earlier pointer size = readBytes later pointer size := by
-  have := r.fits
-  have := placed.start
-  have := placed.finish
-  exact Internal.readBytes_congr (fun other low high => same other ⟨by omega, by omega⟩) (by omega)
-
-theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Same earlier later) {pointer : BitVec 64}
-    {size : Nat} (placed : r.Has pointer size) : Rivet.readSlice earlier pointer size = Rivet.readSlice later pointer size := by
-  have := r.fits
-  have := placed.start
-  have := placed.finish
-  refine List.map_congr_left fun offset member => same _ ⟨?_, ?_⟩ <;> rw [List.mem_range] at member <;> bv_omega
-
--- A read inside a store reads those bytes of the value stored.
-theorem Region.Has.readBytes_stored {r : Region} {pointer stored : BitVec 64} {size length : Nat}
-    (placed : r.Has stored length) (offset : Nat) (start : pointer.toNat = stored.toNat + offset)
-    (inside : offset + size ≤ length) (memory : Memory) (value : BitVec n) :
-    readBytes (memory.storeBytes stored length (littleEndianAt value stored)) pointer size =
-      value.extractLsb' (8 * offset) (8 * size) := by
-  have := r.fits
-  have := placed.finish
-  rw [Internal.Memory.readBytes_storeBytes_inside _ _ (by omega) (by omega) (by omega),
-    Internal.readBytes_littleEndianAt value offset start (by omega)]
-
--- Laws Rivet's tactics build proofs with. Proofs never name them.
-namespace Internal
 
 theorem Region.Apart.symm {first second : Region} (apart : first.Apart second) : second.Apart first :=
   Or.symm apart
@@ -189,7 +156,7 @@ theorem Kernel.Writes.inside {kernel : Kernel} {a b : Region} (writes : kernel.W
 theorem Region.Has.exact {r : Region} {pointer inner : BitVec 64} {size distance less : Nat}
     (placed : r.Has pointer size) (fills : r.length ≤ size) (place : inner = pointer + BitVec.ofNat 64 distance)
     (inside : distance + less ≤ r.length) (positive : 0 < less) : (r.part distance less inside).Has inner less :=
-  place ▸ placed.part_at fills distance less inside positive
+  place ▸ Region.Has.part_at placed fills distance less inside positive
 
 theorem Kernel.Reads.permits {kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat}
     (reads : kernel.Reads r) (placed : r.Has pointer size) : permits kernel.readable pointer size = true := by

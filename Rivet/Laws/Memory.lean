@@ -29,6 +29,15 @@ private theorem readBytes_offsets_congr {first second : Memory} {address : BitVe
   unfold readBytes
   rw [foldr_bytes (fun offset bound => congrArg Fin.val (same offset bound))]
 
+theorem readBytes_congr {first second : Memory} {firstAddress secondAddress : BitVec 64} {size : Nat}
+    (same : readSlice first firstAddress size = readSlice second secondAddress size) :
+    readBytes first firstAddress size = readBytes second secondAddress size := by
+  unfold readBytes
+  rw [foldr_bytes fun offset bound => by
+    have := congrArg (·[offset]?) same
+    simp [readSlice, List.getElem?_range bound] at this
+    exact congrArg Fin.val this]
+
 private theorem Memory.read_storeBytes_outside {memory : Memory} {base : BitVec 64} {length : Nat} {bytes : Memory}
     {address : BitVec 64}
     (outside : address.toNat < base.toNat ∨ base.toNat + length ≤ address.toNat) :
@@ -44,6 +53,58 @@ theorem Memory.readBytes_storeBytes_outside (memory : Memory) (bytes : Memory)
   apply readBytes_offsets_congr
   intro offset bound
   exact Memory.read_storeBytes_outside (by bv_omega)
+
+private theorem readBytes_storeBytes_inside (memory : Memory) (bytes : Memory)
+    {base address : BitVec 64} {length size : Nat}
+    (start : base.toNat ≤ address.toNat)
+    (finish : address.toNat + size ≤ base.toNat + length)
+    (fits : address.toNat + size ≤ 2^64) :
+    readBytes (memory.storeBytes base length bytes) address size = readBytes bytes address size := by
+  apply readBytes_offsets_congr
+  intro offset bound
+  have stored : base.toNat ≤ (address + BitVec.ofNat 64 offset).toNat ∧
+      (address + BitVec.ofNat 64 offset).toNat < base.toNat + length := by bv_omega
+  simp only [Memory.storeBytes, stored, and_self, ↓reduceIte]
+
+private theorem foldr_littleEndian (value offset size : Nat) :
+    (List.range size).foldr (fun index rest => value / 256^(offset + index) % 256 + 256 * rest) 0 =
+      value / 256^offset % 256^size := by
+  induction size generalizing offset with
+  | zero => simp [Nat.mod_one]
+  | succ size inductionHypothesis =>
+    rw [List.range_succ_eq_map, List.foldr_cons, List.foldr_map]
+    have shifted : (fun index rest => value / 256^(offset + (index + 1)) % 256 + 256 * rest) =
+        (fun index rest => value / 256^((offset + 1) + index) % 256 + 256 * rest) := by
+      funext index rest
+      rw [show offset + (index + 1) = (offset + 1) + index by omega]
+    simp only [Nat.succ_eq_add_one, Nat.add_zero]
+    rw [shifted, inductionHypothesis (offset + 1), Nat.pow_succ 256 size, Nat.mul_comm _ 256,
+      Nat.mod_mul, Nat.pow_succ 256 offset, ← Nat.div_div_eq_div_mul]
+
+private theorem readBytes_littleEndianAt_add (value : BitVec n) (address : BitVec 64) (offset size : Nat)
+    (fits : offset + size ≤ 2^64) :
+    readBytes (littleEndianAt value address) (address + BitVec.ofNat 64 offset) size =
+      value.extractLsb' (8 * offset) (8 * size) := by
+  apply BitVec.eq_of_toNat_eq
+  simp only [readBytes, BitVec.toNat_ofNat, BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  rw [foldr_bytes (second := fun index => value.toNat / 256^(offset + index) % 256) (fun index bound => by
+    simp only [littleEndianAt]
+    congr 3
+    bv_omega)]
+  rw [foldr_littleEndian, Nat.pow_mul, Nat.pow_mul]
+  simp only [Nat.reducePow, Nat.mod_mod]
+
+-- A read inside a store reads those bytes of the value stored.
+theorem Memory.readBytes_stored (memory : Memory) (value : BitVec n)
+    {stored pointer : BitVec 64} {length size : Nat} (offset : Nat)
+    (start : pointer.toNat = stored.toNat + offset)
+    (inside : offset + size ≤ length)
+    (fits : pointer.toNat + size ≤ 2^64) :
+    readBytes (memory.storeBytes stored length (littleEndianAt value stored)) pointer size =
+      value.extractLsb' (8 * offset) (8 * size) := by
+  rw [readBytes_storeBytes_inside _ _ (by omega) (by omega) fits,
+    show pointer = stored + BitVec.ofNat 64 offset by bv_omega]
+  exact readBytes_littleEndianAt_add value stored offset size (by omega)
 
 private theorem foldr_bytes_lt {byte : Nat → Nat} (offsets : List Nat) (small : ∀ offset, byte offset < 256) :
     offsets.foldr (fun offset value => byte offset + 256 * value) 0 < 256 ^ offsets.length := by
@@ -116,53 +177,6 @@ theorem readBytes_congr {first second : Memory} {address : BitVec 64} {size : Na
   apply readBytes_offsets_congr
   intro offset bound
   exact agree _ (by bv_omega) (by bv_omega)
-
-theorem Memory.readBytes_storeBytes_inside (memory : Memory) (bytes : Memory)
-    {base address : BitVec 64} {length size : Nat}
-    (start : base.toNat ≤ address.toNat)
-    (finish : address.toNat + size ≤ base.toNat + length)
-    (fits : address.toNat + size ≤ 2^64) :
-    readBytes (memory.storeBytes base length bytes) address size = readBytes bytes address size := by
-  apply readBytes_offsets_congr
-  intro offset bound
-  have stored : base.toNat ≤ (address + BitVec.ofNat 64 offset).toNat ∧
-      (address + BitVec.ofNat 64 offset).toNat < base.toNat + length := by bv_omega
-  simp only [Memory.storeBytes, stored, and_self, ↓reduceIte]
-
-private theorem foldr_littleEndian (value offset size : Nat) :
-    (List.range size).foldr (fun index rest => value / 256^(offset + index) % 256 + 256 * rest) 0 =
-      value / 256^offset % 256^size := by
-  induction size generalizing offset with
-  | zero => simp [Nat.mod_one]
-  | succ size inductionHypothesis =>
-    rw [List.range_succ_eq_map, List.foldr_cons, List.foldr_map]
-    have shifted : (fun index rest => value / 256^(offset + (index + 1)) % 256 + 256 * rest) =
-        (fun index rest => value / 256^((offset + 1) + index) % 256 + 256 * rest) := by
-      funext index rest
-      rw [show offset + (index + 1) = (offset + 1) + index by omega]
-    simp only [Nat.succ_eq_add_one, Nat.add_zero]
-    rw [shifted, inductionHypothesis (offset + 1), Nat.pow_succ 256 size, Nat.mul_comm _ 256,
-      Nat.mod_mul, Nat.pow_succ 256 offset, ← Nat.div_div_eq_div_mul]
-
-private theorem readBytes_littleEndianAt_add (value : BitVec n) (address : BitVec 64) (offset size : Nat)
-    (fits : offset + size ≤ 2^64) :
-    readBytes (littleEndianAt value address) (address + BitVec.ofNat 64 offset) size =
-      value.extractLsb' (8 * offset) (8 * size) := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [readBytes, BitVec.toNat_ofNat, BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
-  rw [foldr_bytes (second := fun index => value.toNat / 256^(offset + index) % 256) (fun index bound => by
-    simp only [littleEndianAt]
-    congr 3
-    bv_omega)]
-  rw [foldr_littleEndian, Nat.pow_mul, Nat.pow_mul]
-  simp only [Nat.reducePow, Nat.mod_mod]
-
-theorem readBytes_littleEndianAt (value : BitVec n) {base address : BitVec 64} {size : Nat} (offset : Nat)
-    (start : address.toNat = base.toNat + offset)
-    (fits : address.toNat + size ≤ 2^64) :
-    readBytes (littleEndianAt value base) address size = value.extractLsb' (8 * offset) (8 * size) := by
-  rw [show address = base + BitVec.ofNat 64 offset by bv_omega]
-  exact readBytes_littleEndianAt_add value base offset size (by omega)
 
 end Internal
 

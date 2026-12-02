@@ -211,7 +211,7 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
                 Place the two in regions that are apart, or prove how they lie and rewrite the read with the law:{indentExpr misses}\n\
                 for `Memory.readBytes_storeBytes_outside`, or\
                 {indentD m!"{← number address} = {← number base} + offset"}\n\
-                for `Region.Has.readBytes_stored`."
+                for `Memory.readBytes_stored`."
     else if !(history.keptBy read.appArg!).isEmpty then
       why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
         nested block. A change says nothing of them: only the block's postcondition does."

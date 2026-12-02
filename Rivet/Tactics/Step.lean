@@ -36,7 +36,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   let mut failures := #[]
   for (code, holds) in ← scope.held state do
     match ← Fetch.prove code address pc with
-    | .ok (operation, fetched) => return (operation, ← mkAppM ``MachineState.Holds.fetch #[holds, fetched])
+    | .ok (operation, fetched) => return (operation, ← mkAppM ``Internal.MachineState.Holds.fetch #[holds, fetched])
     | .error message => failures := failures.push (code, message)
   match failures with
   | #[] =>
