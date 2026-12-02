@@ -45,13 +45,13 @@ private theorem Memory.read_storeBytes_outside {memory : Memory} {base : BitVec 
   have away : ¬ (base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length) := by omega
   simp only [Memory.storeBytes, away, ↓reduceIte]
 
-theorem Memory.readBytes_storeBytes_outside (memory : Memory) (bytes : Memory)
+theorem Memory.readSlice_storeBytes_outside (memory : Memory) (bytes : Memory)
     {base address : BitVec 64} {length size : Nat}
     (outside : address.toNat + size ≤ base.toNat ∨ base.toNat + length ≤ address.toNat)
     (fits : address.toNat + size ≤ 2^64) :
-    readBytes (memory.storeBytes base length bytes) address size = readBytes memory address size := by
-  apply readBytes_offsets_congr
-  intro offset bound
+    readSlice (memory.storeBytes base length bytes) address size = readSlice memory address size := by
+  refine List.map_congr_left fun offset member => ?_
+  rw [List.mem_range] at member
   exact Memory.read_storeBytes_outside (by bv_omega)
 
 private theorem readBytes_storeBytes_inside (memory : Memory) (bytes : Memory)

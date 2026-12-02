@@ -72,7 +72,8 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
   -- The goal and the facts it may use, read back and in the `rivet` set's form, as every value Rivet
   -- writes is.
   let rootBase ← `(Lean.Parser.Tactic.simpLemma| Rivet.Region.root_base)
-  let scope ← Walk.make goal (except := given) (extra := #[rootBase])
+  let msb ← `(Lean.Parser.Tactic.simpLemma| BitVec.msb_eq_decide)
+  let scope ← Walk.make goal (except := given) (extra := #[rootBase, msb])
   let some read ← scope.readBack goal given | close; setGoals others; return
   goal := read
   let readType ← goal.withContext do instantiateMVars (← goal.getType)

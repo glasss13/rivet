@@ -145,6 +145,10 @@ fn starts(
     );
     let bytes = read(stack.start, stack.end - stack.start)?;
     let argc = args.len() as u64;
+    require!(
+        argc < (1 << 31),
+        "argcBound: argc is {argc}, expected < 2^31"
+    );
     let Some(table_end) = rsp
         .checked_add(8 * (argc + 2))
         .filter(|&end| end <= stack.end)

@@ -18,6 +18,7 @@ structure Starts (file : Exe) (layout : Layout) (args : List (List (Fin 256)))
   stackWrites : s.kernel.Writes stack
   stackPages : stack.base % 4096 = 0 ∧ stack.length % 4096 = 0
   argvFits : stack.Has (s.registers .rsp) (8 * (args.length + 2))
+  argcBound : args.length < 2^31
   argc : readBytes s.memory (s.registers .rsp) 8 = BitVec.ofNat 64 args.length
   argvNull : readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 1))) 8 = 0#64
   argv : ∀ i (h : i < args.length),
@@ -26,8 +27,7 @@ structure Starts (file : Exe) (layout : Layout) (args : List (List (Fin 256)))
     (∀ b ∈ arg, b ≠ 0) ∧
     (s.registers .rsp).toNat + 8 * (args.length + 2) ≤ ptr.toNat ∧
     stack.Has ptr (arg.length + 1) ∧
-    (∀ j (hj : j < arg.length), s.memory (ptr + BitVec.ofNat 64 j) = arg[j]) ∧
-    s.memory (ptr + BitVec.ofNat 64 arg.length) = 0
+    readSlice s.memory ptr (arg.length + 1) = arg ++ [0]
   aligned : (s.registers .rsp).toNat % 16 = 0
 
 theorem Starts.reads {file : Exe} {layout : Layout} {args : List (List (Fin 256))}

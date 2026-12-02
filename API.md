@@ -73,7 +73,7 @@ Details:
 - Conditional jumps (`jcc`) and `write` require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch or a `write`.
 - `ret` sets `status = .running (readBytes m rsp 8)`.
 - `syscall` dispatches on `rax`, which must trace back to a literal (e.g. `mov eax, 231` or `s.registers .rax = 231#64`). `exit_group` (231) sets `status = .exited ((t.registers .rdi).setWidth 8)` and ends execution (`exact Block.done`).
-- `write` (1) assumes a returning call (no `SIGPIPE`/indefinite blocking, and no 0-byte return when `rdx > 0`). It needs `r.Has rsi rdx.toNat` and `Reads` (0-length writes need none); the descriptor is `d := (rdi).setWidth 32` (write literals as `1#32`). It sets `rax` to a fresh `ret` (name it with `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `t.files d = s.files d ++ readSlice s.memory rsi ret.toNat`, and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the files unchanged. To carry `readSlice m rsi ret.toNat` across later stores, state `have : r.Has rsi ret.toNat := has.part (Nat.le_refl _) (by rivet_arith [h])`; unequal symbolic descriptors close with `rivet_arith [ne]`. The block's change must list `.rax, .rcx, .r11` and `files := true` (`Contract.sysWrite`).
+- `write` (1) assumes a returning call (no `SIGPIPE`/indefinite blocking, and no 0-byte return when `rdx > 0`). It needs `r.Has rsi rdx.toNat` and `Reads` (0-length writes need none); the descriptor is `d := (rdi).setWidth 32` (write literals as `1#32`). It sets `rax` to a fresh `ret` (use `rivet_step as u if h`, then `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `t.files d = s.files d ++ readSlice s.memory rsi ret.toNat`, and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the files unchanged. To carry `readSlice m rsi ret.toNat` across later stores, state `have : r.Has rsi ret.toNat := has.part (Nat.le_refl _) (by rivet_arith [h])`; unequal symbolic descriptors close with `rivet_arith [ne]`. The block's change must list `.rax, .rcx, .r11` and `files := true` (`Contract.sysWrite`).
 - Memory accesses require an in-bounds `r.Has p n` and a `s.kernel.Reads r` / `s.kernel.Writes r` hypothesis (errors otherwise). State it at the block's start `s`: no instruction changes the kernel, so it holds at every step. Other side conditions try `rfl`/`decide`/`assumption`; any remainder becomes a subgoal.
 
 ### `rivet_call`
@@ -101,11 +101,11 @@ Traces the goal and listed hypotheses back to start, then runs `lia +ac` using *
 
 - Splits `Prop` `structure` goals (e.g. `r.Has p n`) and `Prop` `structure` hypotheses (e.g. `inv`) into fields automatically.
 - Never pass a `∀` lemma directly — instantiate it (`lemma x`).
-- Supported: `+`, `-`, `* literal`, `<`/`≤`/`=`, `toNat`, literals, `if`, `>>>`, `<<<`, `setWidth`, literal bitmasks (`x &&& 15#64`), `BitVec.ofNat w n` (when `n < 2^w`).
+- Supported: `+`, `-`, `* literal`, `<`/`≤`/`=`, `toNat`, `msb`, literals, `if`, `>>>`, `<<<`, `setWidth`, literal bitmasks (`x &&& 15#64`), `BitVec.ofNat w n` (when `n < 2^w`).
 - Fixed 20,000-heartbeat budget (unchanged by `maxHeartbeats`). List only needed facts (extra `%`, `/`, or big `∨` can block `lia`). For nonlinear products `x * y`, run `generalize x * y = p at *` first.
-- For unsupported ops (e.g. `toInt`, `msb`, `signExtend`), tag rewrite lemmas `@[rivet]` (prove via `toNat`, not `bv_decide`). Built-in signed laws:
+- For unsupported ops (e.g. `toInt`, `signExtend`), tag rewrite lemmas `@[rivet]` (prove via `toNat`, not `bv_decide`). Built-in signed laws:
   ```lean
-  attribute [rivet] BitVec.toInt_eq_toNat_cond BitVec.msb_eq_decide BitVec.toNat_signExtend
+  attribute [rivet] BitVec.toInt_eq_toNat_cond BitVec.toNat_signExtend
   ```
 - Avoid `bv_omega` inside `Block` proofs (rewrites the whole context, can hang, ignores `maxHeartbeats`). Fine in small standalone lemmas.
 
@@ -182,10 +182,10 @@ same.readSlice (h : r.Has p n) : readSlice m₁ p n = readSlice m₂ p n
 readBytes_congr (same : readSlice m₁ p n = readSlice m₂ q n) :
   readBytes m₁ p n = readBytes m₂ q n
 
-Memory.readBytes_storeBytes_outside m bytes
+Memory.readSlice_storeBytes_outside m bytes
   (outside : addr.toNat + sz ≤ base.toNat ∨ base.toNat + len ≤ addr.toNat)
   (fits : addr.toNat + sz ≤ 2^64) :
-  readBytes (m.storeBytes base len bytes) addr sz = readBytes m addr sz
+  readSlice (m.storeBytes base len bytes) addr sz = readSlice m addr sz
 
 Memory.readBytes_stored m val offset
   (start : p.toNat = stored.toNat + offset) (inside : offset + sz ≤ len)
@@ -221,7 +221,7 @@ Recipes:
 - `Exe` (`{ size, pages }`): ELF bytes in 4096-byte little-endian base-256 `Nat` pages (`file.u8`/`.u16`/`.u32`/`.u64`).
 - `file.layout : Option Layout` (`{ entry : BitVec 64, segments : List Segment }`): checks static non-PIE x86-64 ELF64 (`-z noexecstack`, W^X, ascending non-overlapping pages, `e_entry` in executable bytes). Check once: `theorem layout_ok : file.layout = some layout := by decide +kernel`.
 - `Segment` (`vaddr`, `memsz`, `offset`, `filesz`, `writable`, `executable`): `segment.region` (mapped 4 KiB pages), `segment.bytes` (`[vaddr, vaddr + memsz)`), `segment.memory file` (file bytes + zero BSS).
-- `Starts file layout args stack s`: start-state hypothesis (`args` is full `argv`, including `argv[0]`; fields: `status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `argvFits`, `argc`, `argvNull`, `argv`, `aligned`), plus `starts.reads`, `starts.writes` and `starts.holds : s.Holds (file.code layout)`.
+- `Starts file layout args stack s`: start-state hypothesis (`args` is full `argv`, including `argv[0]`; fields: `status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `argvFits`, `argcBound`, `argc`, `argvNull`, `argv`, `aligned`), plus `starts.reads`, `starts.writes` and `starts.holds : s.Holds (file.code layout)`.
 - Pull `starts.reads`/`starts.writes`/`starts.same` onto the importer's `F.region_<a>` / `F.bytes_<a>` aliases:
   ```lean
   have writes : s.kernel.Writes F.region_403000 := starts.writes F.segment_403000 (by decide) rfl
