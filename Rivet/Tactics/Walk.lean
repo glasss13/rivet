@@ -219,7 +219,8 @@ meta partial def Walk.atStore (w : Walk) (read memory address size : Expr) :
     let after ← mkDecideProof (← le length (mkNatLit distance))
     let before ← mkDecideProof (← le (← sum (mkNatLit distance) size) (mkNatLit (2^64)))
     let outside ← mkAppM ``Region.Has.apart #[read, placed, ← place, after, before]
-    let proof ← mkAppM ``Memory.readBytes_storeBytes_outside #[earlier, bytes, outside, ← mkAppM ``Region.Has.fits #[read]]
+    let slice ← mkAppM ``Memory.readSlice_storeBytes_outside #[earlier, bytes, outside, ← mkAppM ``Region.Has.fits #[read]]
+    let proof ← mkAppM ``Rivet.readBytes_congr #[slice]
     return some (mkApp3 (mkConst ``readBytes) earlier address size, ← renamed proof)
   unless 0 < bytesRead && distance + bytesRead ≤ bytesStored do return none
   let_expr littleEndianAt _ value anchor := bytes | return none

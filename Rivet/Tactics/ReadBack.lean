@@ -209,7 +209,7 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
                 (← mkAppM ``LE.le #[← ends base length, ← number address])
               why := why ++ m!"\nRivet compares two pointers into one region only when they are a literal number of bytes apart. \
                 Place the two in regions that are apart, or prove how they lie and rewrite the read with the law:{indentExpr misses}\n\
-                for `Memory.readBytes_storeBytes_outside`, or\
+                for `Memory.readSlice_storeBytes_outside`, or\
                 {indentD m!"{← number address} = {← number base} + offset"}\n\
                 for `Memory.readBytes_stored`."
     else if !(history.keptBy read.appArg!).isEmpty then
@@ -353,7 +353,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
     return some (← addMessageContext m!"{indentExpr (← leaf.getType)}\nFollowing `{r}` back from{indentExpr memory}\n\
       {match stop? with
         | some (reason, true) => m!"{reason} So `{r}` is not the same across it. Say instead what the store left alone: \
-            a read that misses it, by `Memory.readBytes_storeBytes_outside`."
+            a read that misses it, by `Memory.readSlice_storeBytes_outside`."
         | some (reason, false) => reason
         | none => m!"ended at{indentExpr final}\nwhich is not the memory asked for."}")
   if let some (left, right) := type.app2? ``Or then

@@ -243,7 +243,7 @@ theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointe
     have := misses _ member; simp only at low high; omega
   have := placed.start
   have := placed.finish
-  rw [Memory.readBytes_storeBytes_outside _ _ (by omega) fits]
+  rw [Rivet.readBytes_congr (Memory.readSlice_storeBytes_outside _ _ (by omega) fits)]
   exact rest address length misses fits
 
 -- A nested block whose change this one covers.
@@ -307,7 +307,7 @@ theorem Region.Has.toNat_past {r : Region} {pointer inner : BitVec 64} {size dis
   bv_omega
 
 -- Two places a literal number of bytes apart, as words, with room for both: their bytes do not meet.
--- It is what `Memory.readBytes_storeBytes_outside` asks, proved by evaluation.
+-- It is what `Memory.readSlice_storeBytes_outside` asks, proved by evaluation.
 theorem Region.Has.apart {r other : Region} {pointer stored : BitVec 64} {size length distance : Nat}
     (read : r.Has pointer size) (store : other.Has stored length)
     (place : pointer = stored + BitVec.ofNat 64 distance) (after : length ≤ distance) (before : distance + size ≤ 2^64) :
