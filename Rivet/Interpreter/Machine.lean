@@ -19,17 +19,30 @@ structure MachineState where
   overflowFlag : Bool
   memory : Memory
   kernel : Kernel
+  files : BitVec 32 → List (Fin 256)
   status : ExecutionStatus
 
-structure FlagValues where
+-- What a step does not determine: the flags an instruction leaves undefined, and what a system call
+-- leaves in `rcx`, `r11` and, when Linux allows it, `rax`.
+structure ArbitraryValues where
   signFlag : Bool
   zeroFlag : Bool
   overflowFlag : Bool
+  rcx : BitVec 64
+  r11 : BitVec 64
+  returned : BitVec 64
 
-abbrev FlagChoices := Nat → FlagValues
+abbrev ArbitraryChoices := Nat → ArbitraryValues
 
-def FlagChoices.drop (choices : FlagChoices) (count : Nat) : FlagChoices :=
+def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : ArbitraryChoices :=
   fun index => choices (count + index)
+
+-- What a returning `write` of `count` bytes may return under Rivet's environment assumptions (no
+-- blocking forever, no `SIGPIPE`/`SIGXFSZ`, and no 0-byte return for `count > 0`): at most `count`
+-- and at most 0x7ffff000 bytes, nonzero unless `count` is zero; or an error, `-4095` to `-1`.
+def writeReturns (count returned : BitVec 64) : Bool :=
+  (returned ≤ count && returned ≤ 0x7ffff000#64 && (count == 0#64 || returned != 0#64)) ||
+    0xfffffffffffff001#64 ≤ returned
 
 def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
@@ -138,7 +151,7 @@ def Condition.holds (condition : Condition) (state : MachineState) : Bool :=
   | .lessOrEqual => state.signFlag != state.overflowFlag || state.zeroFlag
   | .greater => state.signFlag == state.overflowFlag && !state.zeroFlag
 
-private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineState) (undefinedFlags : FlagValues) : MachineState :=
+private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineState) (choice : ArbitraryValues) : MachineState :=
   match operation with
   | .nop => next nextAddress state
   | .movd destination source =>
@@ -186,7 +199,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           signFlag := result.msb
           overflowFlag := if count == 1 then
               match operation with | .shl => result.msb != value.msb | .shr => value.msb
-            else undefinedFlags.overflowFlag }
+            else choice.overflowFlag }
     else { state with status := .fault }
   | .imul destination source immediate =>
     if validImul destination source immediate && state.canRead source then
@@ -200,8 +213,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       next nextAddress { state.writeOperand64 destination (result.setWidth 64) with
         carryFlag := result.toInt != product
         overflowFlag := result.toInt != product
-        signFlag := undefinedFlags.signFlag
-        zeroFlag := undefinedFlags.zeroFlag }
+        signFlag := choice.signFlag
+        zeroFlag := choice.zeroFlag }
     else { state with status := .fault }
   | .mul source =>
     let product := (state.registers .rax).setWidth 128 * (state.registers source).setWidth 128
@@ -209,8 +222,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     next nextAddress { (state.write .rax (state.registers .rax * state.registers source)).write .rdx high with
       carryFlag := high != 0
       overflowFlag := high != 0
-      signFlag := undefinedFlags.signFlag
-      zeroFlag := undefinedFlags.zeroFlag }
+      signFlag := choice.signFlag
+      zeroFlag := choice.zeroFlag }
   | .tzcnt destination source =>
     if validConditionalMove destination source && state.canRead source then
       let width := (destination.width.getD .qword).bits
@@ -219,8 +232,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       next nextAddress { state.writeOperand64 destination (result.setWidth 64) with
         carryFlag := value.toNat == 0
         zeroFlag := result.toNat == 0
-        signFlag := undefinedFlags.signFlag
-        overflowFlag := undefinedFlags.overflowFlag }
+        signFlag := choice.signFlag
+        overflowFlag := choice.overflowFlag }
     else { state with status := .fault }
   | .lea destination address =>
     if validLea destination then next nextAddress (state.writeOperand64 destination (address.evaluate state.registers))
@@ -299,22 +312,36 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         status := .running (readBytes state.memory address 8) }
     else { state with status := .fault }
   | .syscall =>
-    -- Linux `exit_group`, number 231, is the one system call modeled: the process ends with the low
-    -- byte of `rdi` as its exit code.
+    -- Linux `exit_group`, number 231: the process ends with the low byte of `rdi` as its exit code.
     if state.registers .rax == 231#64 then { state with status := .exited ((state.registers .rdi).setWidth 8) }
+    -- Linux `write`, number 1: the bytes it accepted from `rsi` go to the descriptor in `edi`. An
+    -- unreadable buffer faults (conservative vs Linux `-EFAULT`/short count); a disallowed return is
+    -- taken as `-EIO`.
+    else if state.registers .rax == 1#64 then
+      let descriptor := (state.registers .rdi).setWidth 32
+      let buffer := state.registers .rsi
+      let count := state.registers .rdx
+      if permits state.kernel.readable buffer count.toNat then
+        let returned := if writeReturns count choice.returned then choice.returned else 0xfffffffffffffffb#64
+        let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
+        next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+          files := fun other =>
+            if other = descriptor then state.files descriptor ++ readSlice state.memory buffer accepted
+            else state.files other }
+      else { state with status := .fault }
     else { state with status := .fault }
 
 def MachineState.code (state : MachineState) : Code := fun address =>
   if state.kernel.executable address then some (state.memory address) else none
 
-@[no_expose] def step (state : MachineState) (undefinedFlags : FlagValues) : MachineState :=
+@[no_expose] def step (state : MachineState) (choice : ArbitraryValues) : MachineState :=
   match state.status with
   | .running address => match state.code.fetch address with
-    | some (length, operation) => stepOp operation (address + BitVec.ofNat 64 length) state undefinedFlags
+    | some (length, operation) => stepOp operation (address + BitVec.ofNat 64 length) state choice
     | none => { state with status := .fault }
   | _ => state
 
-@[no_expose, irreducible] def execute (steps : Nat) (state : MachineState) (choices : FlagChoices) : MachineState :=
+@[no_expose, irreducible] def execute (steps : Nat) (state : MachineState) (choices : ArbitraryChoices) : MachineState :=
   match steps with
   | 0 => state
   | remainingSteps+1 => execute remainingSteps (step state (choices 0)) (choices.drop 1)

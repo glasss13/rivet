@@ -14,6 +14,9 @@ abbrev InstructionAt (code : Code) (address : BitVec 64) (length : Nat) (operati
 def MachineState.Holds (s : MachineState) (code : Code) : Prop :=
   ∀ address byte, code address = some byte → s.code address = some byte
 
+-- Laws Rivet's tactics build proofs with. Proofs never name them.
+namespace Internal
+
 theorem MachineState.Holds.of_eq {t u : MachineState} {code : Code} (same : t.code = u.code)
     (holds : u.Holds code) : t.Holds code :=
   fun address byte fetched => same ▸ holds address byte fetched
@@ -82,9 +85,11 @@ private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   split <;> simp_all
 
 -- No step changes the code: none changes the kernel, and none writes an executable byte.
-theorem MachineState.code_step (s : MachineState) (flags : FlagValues) : (step s flags).code = s.code := by
+theorem MachineState.code_step (s : MachineState) (choice : ArbitraryValues) : (step s choice).code = s.code := by
   unfold Rivet.step
   split <;> try rfl
   split <;> first | exact stepOp_code | rfl
+
+end Internal
 
 end Rivet

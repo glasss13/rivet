@@ -76,10 +76,10 @@ meta partial def part? (region : Expr) : MetaM (Option (Expr × Expr × Expr × 
   let some unfolded ← unfoldDefinition? region | return none
   part? unfolded
 
--- A region as a root, `Region.root start length readable writable fits`, through `abbrev`s.
+-- A region as a root, `Region.root start length fits`, through `abbrev`s.
 meta partial def root? (region : Expr) : MetaM (Option (Array Expr)) := do
   let region := (← instantiateMVars region).headBeta
-  if region.isAppOfArity ``Region.root 5 then return some region.getAppArgs
+  if region.isAppOfArity ``Region.root 3 then return some region.getAppArgs
   let some name := region.getAppFn.constName? | return none
   unless ← isReducible name do return none
   let some unfolded ← unfoldDefinition? region | return none
@@ -165,7 +165,7 @@ meta def rootPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
   for r in regions do
     let root := (← stem r).1
     let some args ← root? root | continue
-    let key := mkAppN (mkConst ``Region.root) (args.extract 0 4)
+    let key := mkAppN (mkConst ``Region.root) (args.extract 0 2)
     if roots.contains key then continue
     roots := roots.insert key
     let place := mkApp3 (mkConst ``Region.Has) root args[0]! args[1]!

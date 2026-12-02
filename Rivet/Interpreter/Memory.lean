@@ -17,6 +17,9 @@ def Memory.storeBytes (memory : Memory) (base : BitVec 64) (length : Nat) (bytes
   BitVec.ofNat (8 * size) ((List.range size).foldr
     (fun offset value => (memory (address + BitVec.ofNat 64 offset)).val + 256 * value) 0)
 
+def readSlice (memory : Memory) (base : BitVec 64) (length : Nat) : List (Fin 256) :=
+  (List.range length).map fun offset => memory (base + BitVec.ofNat 64 offset)
+
 -- An access that would wrap past 2^64 is never permitted.
 @[no_expose, irreducible] def permits (permission : BitVec 64 → Bool) (base : BitVec 64) (length : Nat) : Bool :=
   base.toNat + length ≤ 2^64 &&
@@ -28,8 +31,6 @@ structure Region where
   private mk ::
   base : Nat
   length : Nat
-  readable : Bool
-  writable : Bool
   fits : base + length ≤ 2^64 := by decide
 
 def Region.Contains (region : Region) (address : BitVec 64) : Prop :=
@@ -38,17 +39,16 @@ def Region.Contains (region : Region) (address : BitVec 64) : Prop :=
 instance (region : Region) (address : BitVec 64) : Decidable (region.Contains address) :=
   inferInstanceAs (Decidable (_ ∧ _))
 
--- `length` bytes from `start`, with their permissions. Closed, as `Region.part` is: what it is, is
--- only its laws (`Region.root_base` and the others), so nothing computes a region's base.
-@[no_expose] def Region.root (start : BitVec 64) (length : Nat) (readable writable : Bool)
+-- `length` bytes from `start`. Closed, as `Region.part` is: what it is, is only its laws
+-- (`Region.root_base` and the others), so nothing computes a region's base.
+@[no_expose] def Region.root (start : BitVec 64) (length : Nat)
     (fits : start.toNat + length ≤ 2^64 := by decide) : Region :=
-  { base := start.toNat, length, readable, writable, fits }
+  { base := start.toNat, length, fits }
 
--- `length` bytes of the region from `offset`, with its permissions.
+-- `length` bytes of the region from `offset`.
 @[no_expose] def Region.part (r : Region) (offset length : Nat)
     (inside : offset + length ≤ r.length := by simp only [rivet]) : Region :=
-  { base := r.base + offset, length, readable := r.readable, writable := r.writable,
-    fits := by have := r.fits; omega }
+  { base := r.base + offset, length, fits := by have := r.fits; omega }
 
 inductive Access where
   | unmapped

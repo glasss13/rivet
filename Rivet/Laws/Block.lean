@@ -9,26 +9,26 @@ import all Rivet.Interpreter.Machine
 @[expose] public section
 namespace Rivet
 
-@[simp] private theorem FlagChoices.drop_zero (choices : FlagChoices) : choices.drop 0 = choices := by
+@[simp] private theorem ArbitraryChoices.drop_zero (choices : ArbitraryChoices) : choices.drop 0 = choices := by
   funext index
   simp [drop]
 
-@[simp] private theorem FlagChoices.drop_drop (choices : FlagChoices) (first second : Nat) :
+@[simp] private theorem ArbitraryChoices.drop_drop (choices : ArbitraryChoices) (first second : Nat) :
     (choices.drop first).drop second = choices.drop (first + second) := by
   funext index
   simp [drop, Nat.add_assoc]
 
-private theorem execute_zero (state : MachineState) (choices : FlagChoices) :
+private theorem execute_zero (state : MachineState) (choices : ArbitraryChoices) :
     execute 0 state choices = state := by
   rw [execute]
 
-private theorem execute_succ (steps : Nat) (state : MachineState) (choices : FlagChoices) :
+private theorem execute_succ (steps : Nat) (state : MachineState) (choices : ArbitraryChoices) :
     execute (steps + 1) state choices =
       execute steps (step state (choices 0)) (choices.drop 1) := by
   rw [execute]
 
 private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState)
-    {choices : FlagChoices} :
+    {choices : ArbitraryChoices} :
     execute (firstSteps + secondSteps) state choices =
       execute secondSteps (execute firstSteps state choices) (choices.drop firstSteps) := by
   induction firstSteps generalizing state choices with
@@ -37,13 +37,13 @@ private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState
     simpa [Nat.succ_add, execute_succ, Nat.add_comm] using
       inductionHypothesis (step state (choices 0)) (choices := choices.drop 1)
 
--- From `current`, for every value of the undefined flags, execution reaches in finitely many steps a
+-- From `current`, for every choice of what a step does not determine, execution reaches in finitely many steps a
 -- state that is `start` except for `changes` and satisfies `post`. A contract is stated from its start
 -- (`current` is `start`); while stepping through it, `current` is the state reached so far.
 structure Block (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
   private mk ::
-  private allChoices : ∀ choices : FlagChoices, ∃ final,
+  private allChoices : ∀ choices : ArbitraryChoices, ∃ final,
     (∃ steps, execute steps current choices = final) ∧ final.Except start changes ∧ post final
 
 -- `t.Except s c`, the code aside: what an instruction's writes leave alone. That the code of `t` is the
@@ -53,10 +53,10 @@ private abbrev MachineState.ExceptCode (t s : MachineState) (c : Changes) : Prop
 
 private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
     (kept : ∀ final, post final → final.ExceptCode initial c)
-    (transition : ∀ undefinedFlags, post (step initial undefinedFlags)) :
+    (transition : ∀ choice, post (step initial choice)) :
     Block initial c post :=
   ⟨fun choices => ⟨step initial (choices 0), ⟨1, by rw [execute_succ, execute_zero]⟩,
-    kept _ (transition (choices 0)) (initial.code_step _), transition (choices 0)⟩⟩
+    kept _ (transition (choices 0)) (Internal.MachineState.code_step initial _), transition (choices 0)⟩⟩
 
 -- `done` and `then` prove a block from a state `t` it has reached, so they also apply at its start.
 -- `done` proves `Q` and the change by reading `t` back to `s`, unless given proofs.
@@ -65,11 +65,11 @@ theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop
     (holds : Q t := by rivet_known) (kept : t.Except s c := by rivet_known) : Block s c Q t :=
   ⟨fun choices => ⟨t, ⟨0, execute_zero t choices⟩, kept, holds⟩⟩
 
--- A nested block from `t`, then the rest of this block from every state it can end in, knowing what
--- the nested block left alone. The nested block may change anything on the way: only this block's
--- end is compared with its start.
-theorem Block.then {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
-    (inner : Block t c₁ P) (rest : ∀ next, next.Except t c₁ → P next → Block s c Q next) :
+-- A nested block from `t` (whose own start is `t₀`, usually `t`), then the rest of this block from
+-- every state it can end in, knowing what the nested block left alone. The nested block may change
+-- anything on the way: only this block's end is compared with its start.
+theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
+    (inner : Block t₀ c₁ P t) (rest : ∀ next, next.Except t₀ c₁ → P next → Block s c Q next) :
     Block s c Q t := by
   constructor
   intro choices
@@ -84,17 +84,16 @@ theorem Block.loop {t : MachineState} {c : Changes} {exit : MachineState → Pro
     (body : ∀ current, current.Except t c → invariant current →
       Block t c (fun next => invariant next ∧ measure next < measure current ∨ exit next) current) :
     Block t c exit := by
-  suffices loop : ∀ current, current.Except t c → invariant current → Block t c exit current from
-    loop t Internal.MachineState.Except.refl holds
-  intro current same inv
-  constructor
-  intro choices
-  induction bound : measure current using Nat.strongRecOn generalizing current choices with
-  | ind bound inductionHypothesis =>
-    obtain ⟨middle, ⟨earlier, rfl⟩, kept, ⟨again, smaller⟩ | out⟩ := (body current same inv).allChoices choices
-    · obtain ⟨final, ⟨later, reached⟩, result⟩ :=
-        inductionHypothesis _ (by omega) _ kept again (choices.drop earlier) rfl
-      exact ⟨final, ⟨earlier + later, by simpa [execute_add] using reached⟩, result⟩
-    · exact ⟨_, ⟨earlier, rfl⟩, kept, out⟩
+  suffices loop : ∀ bound current, measure current = bound → current.Except t c → invariant current →
+      Block t c exit current from
+    loop (measure t) t rfl Internal.MachineState.Except.refl holds
+  intro bound
+  induction bound using Nat.strongRecOn with
+  | ind bound ih =>
+    intro current eq same inv
+    exact Block.then (body current same inv) fun next kept outcome =>
+      match outcome with
+      | .inl ⟨again, smaller⟩ => ih (measure next) (eq ▸ smaller) next rfl kept again
+      | .inr out => Block.done out kept
 
 end Rivet

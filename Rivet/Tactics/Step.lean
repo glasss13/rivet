@@ -36,7 +36,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   let mut failures := #[]
   for (code, holds) in ← scope.held state do
     match ← Fetch.prove code address pc with
-    | .ok (operation, fetched) => return (operation, ← mkAppM ``MachineState.Holds.fetch #[holds, fetched])
+    | .ok (operation, fetched) => return (operation, ← mkAppM ``Internal.MachineState.Holds.fetch #[holds, fetched])
     | .error message => failures := failures.push (code, message)
   match failures with
   | #[] =>
@@ -76,12 +76,17 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       let number ← scope.walk (mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rax))
       match ← getBitVecValue? number.expr with
       | some ⟨_, value⟩ =>
-        if value.toNat == 231 then pure ``Rivet.Contract.exitGroup else
-          throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. \
-            It models only `exit_group`, 231."
+        if value.toNat == 231 then pure ``Rivet.Contract.sysExitGroup
+        else if value.toNat == 1 then pure ``Rivet.Contract.sysWrite
+        else throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. \
+            It models only `exit_group`, 231, and `write`, 1."
       | none => throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
-          Rivet models only `exit_group`: `rax` must be 231 here."
+          Rivet models only `exit_group` and `write`: `rax` must be 231 or 1 here."
     | _ => throwError "rivet_step: unsupported operation {operation}"
+  -- `write`'s descriptor is passed read back, so its files update is stated without the state before it.
+  if name == ``Rivet.Contract.sysWrite then
+    let rdi := mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rdi)
+    return (name, #[(← scope.walk (← mkAppM ``BitVec.setWidth #[toExpr (32 : Nat), rdi])).expr])
   return (name, if ctor == ``Op.binary then args.extract 1 3 else args)
 
 private meta def instantiate (name : Name) (explicit : Array Expr) : MetaM (Expr × Array MVarId) := do
@@ -137,7 +142,7 @@ private meta def currentPc (state : Expr) : TacticM (Option (Expr × Nat × Expr
   return some (address, pc, ← result.getProof' status)
 
 private meta def fields : List Name :=
-  [`registers, `xmmRegisters, `signFlag, `zeroFlag, `carryFlag, `overflowFlag, `memory, `kernel, `status]
+  [`registers, `xmmRegisters, `signFlag, `zeroFlag, `carryFlag, `overflowFlag, `memory, `kernel, `files, `status]
 
 private meta partial def dedupe (e : Expr) (excluded : List (Expr × Expr) := []) : MetaM Simp.Result := do
   let_expr ite _ test _ yes no := e | return { expr := e }
@@ -278,21 +283,31 @@ private meta def place (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : M
   let at_ := m!"the instruction at 0x{Fetch.hex pc}"
   let result ← scope.walk pointer
   let address := result.expr
+  let bytes ← scope.walk size
+  if (← getNatValue? bytes.expr) == some 0 then
+    let permission := mkApp (mkConst (if writes then ``Kernel.writable else ``Kernel.readable)) kernel
+    let mut granted ← mkAppM ``Internal.permits_zero #[permission, pointer]
+    if let some equal := bytes.proof? then
+      let f ← withLocalDeclD `n (mkConst ``Nat) fun n => do
+        mkLambdaFVars #[n] (← mkEq (mkApp3 (mkConst ``permits) permission pointer n) (mkConst ``Bool.true))
+      granted ← mkEqMPR (← mkCongrArg f equal) granted
+    goal.assign granted
+    return
   let held ← scope.walk kernel
   let known ← scope.places
-  let places ← scope.placements address size
+  let places ← scope.placements address bytes.expr
   let some (first, _) := places[0]?
     | throwError "rivet_step: the access `{tag}` of {at_} is not placed. State its place before this step, \
         from one you have (`placed.part`) or from its two bounds:\
-        {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) address size)}\nfor the region `r` it lies in; \
+        {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) address bytes.expr)}\nfor the region `r` it lies in; \
         `r.Has p r.length` places every part of `r`. {← Places.named known}{← scope.notes pointer address}"
   for (region, placed) in places do
     let some grant ← Places.grant? known writes held.expr region | continue
     let mut proof := placed
-    if let some equal := result.proof? then
-      let f ← withLocalDeclD `p (← inferType pointer) fun p =>
-        mkLambdaFVars #[p] (mkApp3 (mkConst ``Region.Has) region p size)
-      proof ← mkEqMPR (← mkCongrArg f equal) placed
+    if result.proof?.isSome || bytes.proof?.isSome then
+      let same ← mkCongr (← mkCongrArg (mkApp (mkConst ``Region.Has) region) (← result.getProof' pointer))
+        (← bytes.getProof' size)
+      proof ← mkEqMPR same placed
     let mut granted ← mkAppM (if writes then ``Kernel.Writes.permits else ``Kernel.Reads.permits) #[grant, proof]
     if let some equal := held.proof? then
       let f ← withLocalDeclD `k (mkConst ``Kernel) fun k => do
@@ -365,22 +380,27 @@ open Step in
   let (operation, instructionProof) ← fetch scope old address pc
   let named? : Option Name := if stx[1].getNumArgs > 0 then some stx[1][1].getId else none
   let condition? : Option Name := if stx[2].getNumArgs > 0 then some stx[2][1].getId else none
+  let (name, operands) ← contractFor scope old pc operation
   -- A step that splits the proof in two says so.
   let isBranch := operation.isAppOfArity ``Op.jcc 2
+  let isWrite := name == ``Rivet.Contract.sysWrite
   if isBranch && condition?.isNone then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is a conditional jump. \
       Step it with `rivet_step if h`: it splits the proof in two, `taken` and `fallthrough`, with its \
       condition as `h` in each."
+  if isWrite && condition?.isNone then
+    throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `write`. \
+      Step it with `rivet_step if h`: it splits the proof in two, `written` and `failed`, with what bounds \
+      its return value as `h` in each."
   if let some condition := condition? then
-    unless isBranch do
+    unless isBranch || isWrite do
       throwError "rivet_step: `if {condition}` names a branch condition, and the instruction at \
-        0x{Fetch.hex pc} is not a conditional jump"
+        0x{Fetch.hex pc} is neither a conditional jump nor a `write`"
   -- 1. The contract, with side conditions as goals; discharge what we can.
   let mut unsolved : Array MVarId := #[]
   -- Goals left open by earlier steps (unproved side conditions) stay open, after ours.
   let pending := (← getGoals).filter (· != mainGoal)
   let contract : Expr ← do
-    let (name, operands) ← contractFor scope old pc operation
     let (proof, sides) ← instantiate name (#[address] ++ operands ++ #[old])
     for side in sides do
       -- Location and instruction evidence are known; no context search is needed.
@@ -419,46 +439,54 @@ open Step in
         return (← goal.clear stepped.fvarId!)
   setGoals [next]
   let equation := mkIdent `rivet_step_equation
-  -- Unpack existential results (the flags an instruction leaves undefined) down to the equation.
-  repeat
-    let isExists ← withMainContext do
-      let some decl := (← getLCtx).findFromUserName? equation.getId | return false
-      return (← whnfR (← instantiateMVars decl.type)).isAppOfArity ``Exists 2
-    unless isExists do break
-    evalTactic (← `(tactic| obtain ⟨_, $equation⟩ := $equation))
-  -- 3. One fact per field, normalized.
+  let path := mkIdent `rivet_fact_path
+  -- A `write` that Linux may fail: two goals, `written` and `failed`.
+  if isWrite then evalTactic (← `(tactic| rcases $equation:ident with $equation:ident | $equation:ident))
   let internal := fields.toArray.map fun field => Name.mkSimple s!"rivet_fact_{field}"
-  withMainContext do
-    let goal ← getMainGoal
-    let eqn ← getFVarFromUserName equation.getId
-    let mut projections := #[]
-    for (field, name) in fields.toArray.zip internal do
-      let value ← mkCongrArg (mkConst (`Rivet.MachineState ++ field)) eqn
-      projections := projections.push { userName := name, type := ← inferType value, value }
-    let (_, goal) ← goal.assertHypotheses projections
-    replaceMainGoal [← goal.clear eqn.fvarId!]
   let locations : Array (TSyntax `term) := internal.map (⟨mkIdent ·⟩)
-  -- Operand reads and writes go through the `rivet` set's proved equations, never by
-  -- unfolding: unfolding computes shift arithmetic on symbolic registers in unary.
-  -- They run first, so a register alias is already its parent (`.rax`) when
-  -- `MachineState.write` becomes an `if`: its decidability instance keeps whatever
-  -- register it was built with, and simp does not rewrite instances.
-  evalTactic (← `(tactic| try simp only [rivet] at $locations*))
-  -- Then the model's own writes, and the `rivet` set again on what they leave.
-  let pendingWrites ← withMainContext do
-    locations.filterM fun name => do
-      let decl ← (← getFVarFromUserName name.raw.getId).fvarId!.getDecl
-      return (decl.type.find? fun e => e.isConstOf ``MachineState.write ||
-        e.isConstOf ``MachineState.writeMemory || e.isConstOf ``Width.bits).isSome
-  unless pendingWrites.isEmpty do
-    evalTactic (← `(tactic| try simp only [MachineState.write, MachineState.writeMemory, Width.bits, rivet]
-      at $pendingWrites*))
+  let mut stepped := #[]
+  for goal in ← getGoals do
+    setGoals [goal]
+    -- Unpack existential results (the flags an instruction leaves undefined, what a system call
+    -- returns) down to the equation, and what bounds them as the path condition.
+    repeat
+      let type ← withMainContext do
+        whnfR (← instantiateMVars (← (← getFVarFromUserName equation.getId).fvarId!.getType))
+      if type.isAppOfArity ``Exists 2 then evalTactic (← `(tactic| obtain ⟨_, $equation⟩ := $equation))
+      else if type.isAppOfArity ``And 2 then evalTactic (← `(tactic| obtain ⟨$path, $equation⟩ := $equation))
+      else break
+    -- 3. One fact per field, normalized.
+    withMainContext do
+      let goal ← getMainGoal
+      let eqn ← getFVarFromUserName equation.getId
+      let mut projections := #[]
+      for (field, name) in fields.toArray.zip internal do
+        let value ← mkCongrArg (mkConst (`Rivet.MachineState ++ field)) eqn
+        projections := projections.push { userName := name, type := ← inferType value, value }
+      let (_, goal) ← goal.assertHypotheses projections
+      replaceMainGoal [← goal.clear eqn.fvarId!]
+    -- Operand reads and writes go through the `rivet` set's proved equations, never by
+    -- unfolding: unfolding computes shift arithmetic on symbolic registers in unary.
+    -- They run first, so a register alias is already its parent (`.rax`) when
+    -- `MachineState.write` becomes an `if`: its decidability instance keeps whatever
+    -- register it was built with, and simp does not rewrite instances.
+    evalTactic (← `(tactic| try simp only [rivet] at $locations*))
+    -- Then the model's own writes, and the `rivet` set again on what they leave.
+    let pendingWrites ← withMainContext do
+      locations.filterM fun name => do
+        let decl ← (← getFVarFromUserName name.raw.getId).fvarId!.getDecl
+        return (decl.type.find? fun e => e.isConstOf ``MachineState.write ||
+          e.isConstOf ``MachineState.writeMemory || e.isConstOf ``Width.bits).isSome
+    unless pendingWrites.isEmpty do
+      evalTactic (← `(tactic| try simp only [MachineState.write, MachineState.writeMemory, Width.bits, rivet]
+        at $pendingWrites*))
+    stepped := stepped ++ (← getGoals)
+  setGoals stepped.toList
   -- 4. Conditional jump: two tagged goals, each with its path condition.
   if isBranch then
     let condition ← Term.exprToSyntax operation.getAppArgs[0]!
     let oldStx ← Term.exprToSyntax old
     let status := mkIdent `rivet_fact_status
-    let path := mkIdent `rivet_fact_path
     -- The status fact already tests the flags, spelled by the `rivet` set; spell the path
     -- condition the same way to match it.
     evalTactic (← `(tactic| by_cases $path : Condition.holds $condition $oldStx = true <;>
@@ -487,6 +515,7 @@ open Step in
     if let (some condition, some decl) := (condition?, lctx.findFromUserName? `rivet_fact_path) then
       goal ← goal.rename decl.fvarId condition
     if isBranch then goal.setTag (if index == 0 then `taken else `fallthrough)
+    if isWrite then goal.setTag (if index == 0 then `written else `failed)
     goal.modifyLCtx fun ctx => ctx.foldl (init := { auxDeclToFullName := ctx.auxDeclToFullName }) LocalContext.addDecl
     finished := finished.push goal
   closeStep mainGoal (finished ++ unsolved)

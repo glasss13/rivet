@@ -83,7 +83,10 @@ meta structure Walk where
   used : IO.Ref (Array (Expr × Expr × Expr))
   skipped : IO.Ref (Array (Expr × Expr × MessageData))
 
-private meta def bucket (lhs : Expr) := if lhs.isAppOfArity ``readBytes 3 then lhs.getArg! 0 else lhs
+private meta def bucket (lhs : Expr) :=
+  if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
+  else if lhs.isAppOfArity ``MachineState.files 2 then lhs.appFn!
+  else lhs
 
 meta def rangeType : MetaM Expr := mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]
 
@@ -108,14 +111,16 @@ meta def moves (history : History) (memory : Expr) : Bool :=
     | none => memory.isAppOfArity ``Memory.storeBytes 4
 
 -- What a location is of: the state of a register or a vector register, its low bits as an instruction
--- reads them, its status, a flag or its kernel; or the memory of a read.
+-- reads them, its status, a flag, its kernel or its files, all of them or one descriptor's; or the memory
+-- of a read.
 meta def location? (e : Expr) : Option Expr :=
   let register (e : Expr) := (registerFile? e).isSome && (e.getArg! 1).isConst
   if register e then some (e.getArg! 0)
   else if e.isAppOfArity ``BitVec.setWidth 3 && register (e.getArg! 2) then some ((e.getArg! 2).getArg! 0)
-  else if e.isAppOfArity ``readBytes 3 then some (e.getArg! 0)
+  else if e.isAppOfArity ``readBytes 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
+  else if e.isAppOfArity ``MachineState.files 2 then some (e.getArg! 0)
   else if [``MachineState.status, ``MachineState.zeroFlag, ``MachineState.carryFlag, ``MachineState.signFlag,
-      ``MachineState.overflowFlag, ``MachineState.kernel].any (e.isAppOfArity · 1) then some e.appArg!
+      ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
   else none
 
 private meta def Walk.select (w : Walk) (e : Expr) : MetaM (Option Simp.Result) := do
@@ -222,7 +227,7 @@ meta partial def Walk.atStore (w : Walk) (read memory address size : Expr) :
   let within ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit distance, length])
   let inside ← mkDecideProof (← le (← sum (mkNatLit distance) size) length)
   let start ← mkAppM ``Region.Has.toNat_past #[placed, ← place, within]
-  let proof ← mkAppM ``Region.Has.readBytes_stored #[placed, mkNatLit distance, start, inside, earlier, value]
+  let proof ← mkAppM ``Memory.readBytes_stored #[earlier, value, mkNatLit distance, start, inside, ← mkAppM ``Region.Has.fits #[read]]
   return some ((← inferType proof).eq?.get!.2.2, ← renamed proof)
 
 private meta partial def Walk.region (w : Walk) (r memory : Expr) : MetaM (Expr × Option Expr) := do
@@ -248,6 +253,13 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some result ← w.select sub then return .visit result
       return ← unchangedRegister w.history sub
     if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
+    -- One descriptor's file: what the state's files hold there.
+    if sub.isAppOfArity ``MachineState.files 2 then
+      let file ← w.walk sub.appFn! limit
+      let some proof := file.proof? | return .continue
+      let descriptor := sub.appArg!
+      return .visit { expr := file.expr.beta #[descriptor], proof? := some (← mkCongrFun proof descriptor) }
+    if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
     return ← unchangedKernel w.history sub))
   let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetValue true (.inl fun sub => do
     let some _ := location? sub | return .continue
@@ -256,20 +268,39 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if moves w.history memory then
         for (r, placed) in ← w.placements address size do
           if let (earlier, some same) ← w.region r memory then
-            return .visit { expr := mkApp3 (mkConst ``readBytes) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Region.Same.read #[same, placed])) }
+            return .visit { expr := mkApp3 (mkConst ``readBytes) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Rivet.readBytes_congr #[← mkAppM ``Region.Same.readSlice #[same, placed]])) }
           if let some (value, proof) ← w.atStore placed memory address size then
             return .visit { expr := value, proof? := some proof }
+    if let some (memory, address, size) := sub.app3? ``readSlice then
+      if moves w.history memory then
+        for (r, placed) in ← w.placements address size do
+          if let (earlier, some same) ← w.region r memory then
+            return .visit { expr := mkApp3 (mkConst ``readSlice) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Region.Same.readSlice #[same, placed])) }
     for (rank, source, lhs, rhs) in w.candidates[bucket sub]?.getD #[] do
       if rank ≥ limit then break
       let mut proof := source
-      if let some (memory, addr, size) := lhs.app3? ``readBytes then
-        unless ← Places.same (sub.getArg! 2) size do continue
+      if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then
+        unless sub.isAppOfArity lhs.getAppFn.constName! 3 do continue
+        let memory := lhs.getArg! 0
+        let addr := lhs.getArg! 1
+        let size := lhs.getArg! 2
         let pointer ← w.walk addr rank
         unless ← Places.same pointer.expr (sub.getArg! 1) do continue
-        if let some equal := pointer.proof? then
-          let f ← withLocalDeclD `p (← inferType addr) fun p =>
-            mkLambdaFVars #[p] (mkApp3 (mkConst ``readBytes) memory p size)
-          proof ← mkEqTrans (← mkEqSymm (← mkCongrArg f equal)) proof
+        let length ← w.walk size rank
+        unless ← Places.same length.expr (sub.getArg! 2) do continue
+        if pointer.proof?.isSome || length.proof?.isSome then
+          let eq ← mkCongr (← mkCongrArg (mkApp lhs.getAppFn memory) (← pointer.getProof' addr))
+            (← length.getProof' size)
+          proof ← mkEqTrans (← mkEqSymm eq) proof
+      else if lhs.isAppOfArity ``MachineState.files 2 then
+        unless sub.isAppOfArity ``MachineState.files 2 do continue
+        let desc := lhs.appArg!
+        let descriptor ← w.walk desc rank
+        unless ← Places.same descriptor.expr sub.appArg! do continue
+        if let some equal := descriptor.proof? then
+          proof ← mkEqTrans (← mkEqSymm (← mkCongrArg lhs.appFn! equal)) proof
+      else if sub.isAppOfArity ``MachineState.files 2 then
+        continue
       let right ← w.walk rhs rank
       if (right.expr.find? (· == sub)).isSome then
         w.skipped.modify (·.push (source, sub, m!"its value reads it again"))
@@ -370,7 +401,8 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
           else m!"the walk stops only at a state: the block's start, or a nested block's end")
         continue
       let candidate := (source, lhs, rhs)
-      if lhs.isAppOfArity ``readBytes 3 then reads := reads.push candidate
+      if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 ||
+          lhs.isAppOfArity ``MachineState.files 2 then reads := reads.push candidate
       else if lhs.isAppOfArity ``BitVec.setWidth 3 then low := low.push candidate
       else plain := plain.push candidate
   let mut candidates := {}
@@ -388,7 +420,7 @@ meta def Walk.held (w : Walk) (state : Expr) : MetaM (Array (Expr × Expr)) := d
     let theirs ← w.walk (code holder)
     unless theirs.expr == mine.expr do return none
     let same ← mkEqTrans (← mine.getProof' (code state)) (← mkEqSymm (← theirs.getProof' (code holder)))
-    return some (held, ← mkAppM ``MachineState.Holds.of_eq #[same, holds])
+    return some (held, ← mkAppM ``Internal.MachineState.Holds.of_eq #[same, holds])
 
 meta def Walk.parts (w : Walk) : MetaM (Array (Expr × Expr)) :=
   w.fields.flatMapM fun (source, part) => do

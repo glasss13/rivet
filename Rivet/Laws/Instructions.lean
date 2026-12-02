@@ -6,7 +6,7 @@ import all Rivet.Interpreter.Memory
 import all Rivet.Laws.Block
 -- Instruction contracts: one `Block` per modeled operation, proved against `step`. The contract for
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
--- call's, `Contract.exitGroup`.
+-- call's, `Contract.sysExitGroup` or `Contract.sysWrite`.
 @[expose] public section
 namespace Rivet
 
@@ -47,27 +47,28 @@ private theorem MachineState.writeOperand64_setWidth (state : MachineState) (ope
   all_goals simp [MachineState.writeOperand64]
 
 private theorem one {initial : MachineState} (fetched : InstructionAt initial.code address length instruction)
-    (location : initial.status = .running address) (undefinedFlags : FlagValues) :
-    step initial undefinedFlags = stepOp instruction (address + BitVec.ofNat 64 length) initial undefinedFlags := by
+    (location : initial.status = .running address) (choice : ArbitraryValues) :
+    step initial choice = stepOp instruction (address + BitVec.ofNat 64 length) initial choice := by
   simp only [step, location, fetched]
 
 private theorem except_congr {t u s : MachineState} {c : Changes} (same : u.ExceptCode s c)
     (registers : t.registers = u.registers := by rfl) (xmm : t.xmmRegisters = u.xmmRegisters := by rfl)
-    (memory : t.memory = u.memory := by rfl) (kernel : t.kernel = u.kernel := by rfl) :
+    (memory : t.memory = u.memory := by rfl) (kernel : t.kernel = u.kernel := by rfl)
+    (files : t.files = u.files := by rfl) :
     t.ExceptCode s c := fun code =>
   have same := same (by unfold MachineState.code at *; rwa [← memory, ← kernel])
   ⟨fun h register out => registers ▸ same.sameRegisters h register out,
     fun h register out => xmm ▸ same.sameXmm h register out,
     fun h address size away fits => memory ▸ same.sameMemory h address size away fits,
-    fun h out => kernel ▸ same.sameKernel h out, code⟩
+    fun h out => kernel ▸ same.sameKernel h out, fun h out => files ▸ same.sameFiles h out, code⟩
 
 private theorem write_except (state : MachineState) (register : Reg) (value : BitVec 64) :
     (state.write register value).ExceptCode state { registers := [register] } := fun code =>
-  ⟨fun _ other out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl, code⟩
+  ⟨fun _ other out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem write_write_except (state : MachineState) (first second : Reg) (one two : BitVec 64) :
     ((state.write first one).write second two).ExceptCode state { registers := [first, second] } := fun code =>
-  ⟨fun _ other out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl, code⟩
+  ⟨fun _ other out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem store_except (state : MachineState) (base : BitVec 64) (length : Nat) (bytes : Memory) :
     ({ state with memory := state.memory.storeBytes base length bytes } : MachineState).ExceptCode state
@@ -75,13 +76,13 @@ private theorem store_except (state : MachineState) (base : BitVec 64) (length :
   ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ address size away fits => Internal.readBytes_congr (fits := fits) fun other low high => by
     have := away _ List.mem_cons_self
     simp only [Memory.storeBytes]
-    split <;> first | omega | rfl, fun _ _ => rfl, code⟩
+    split <;> first | omega | rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem writeXmm_except (state : MachineState) (destination : Xmm) (value : BitVec 128) :
     ({ state with xmmRegisters := fun register =>
         if register = destination then value else state.xmmRegisters register } : MachineState).ExceptCode state
       { xmm := [destination] } := fun code =>
-  ⟨fun _ _ _ => rfl, fun _ other out => by simp_all, fun _ _ _ _ _ => rfl, fun _ _ => rfl, code⟩
+  ⟨fun _ _ _ => rfl, fun _ other out => by simp_all, fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem push_except (state : MachineState) (value : BitVec 64) :
     ((state.writeMemory (state.registers .rsp - 8#64) .qword value).write .rsp
@@ -92,7 +93,7 @@ private theorem push_except (state : MachineState) (value : BitVec 64) :
     fun _ address size away fits => Internal.readBytes_congr (fits := fits) fun other low high => by
     have := away _ List.mem_cons_self
     simp only [MachineState.write, MachineState.writeMemory, Memory.storeBytes, Width.bytes]
-    split <;> first | omega | rfl, fun _ _ => rfl, code⟩
+    split <;> first | omega | rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem writeOperand_except (state : MachineState) (width : Width) (destination : Operand)
     (value : BitVec width.bits) :
@@ -135,8 +136,8 @@ theorem Contract.movd (address : BitVec 64) (destination : Xmm) (source : Reg32)
       xmmRegisters := fun register => if register = destination then value else initial.xmmRegisters register
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, next]
 
 theorem Contract.pshufd (address : BitVec 64) (destination source : Xmm) (order : Nat)
@@ -152,8 +153,8 @@ theorem Contract.pshufd (address : BitVec 64) (destination source : Xmm) (order 
       xmmRegisters := fun register => if register = destination then value else initial.xmmRegisters register
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, encoded, ite_true]
   rw [shuffle_value]
   simp [next]
@@ -170,8 +171,8 @@ theorem Contract.loadXmm (address : BitVec 64) (operation : XmmMove)
       xmmRegisters := fun register => if register = destination then value else initial.xmmRegisters register
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, readable, next]
 
 theorem Contract.storeXmm (address : BitVec 64) (operation : XmmMove)
@@ -185,8 +186,8 @@ theorem Contract.storeXmm (address : BitVec 64) (operation : XmmMove)
       memory := initial.memory.storeBytes pointer 16 (littleEndianAt (initial.xmmRegisters source) pointer)
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (store_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, writable, ite_true, next]
 
 theorem Contract.lea (address : BitVec 64) (destination : Operand) (source : Address)
@@ -203,8 +204,8 @@ theorem Contract.lea (address : BitVec 64) (destination : Operand) (source : Add
         ((source.evaluate initial.registers).setWidth width.bits) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, next, valid, MachineState.writeOperand,
     MachineState.writeOperand64_setWidth initial destination _ hasWidth]
 
@@ -222,8 +223,8 @@ theorem Contract.movzx (address : BitVec 64) (destination : Reg32) (source : Ope
     Block initial { registers := [destination.parent] } (· = { initial.write destination.parent ((initial.readOperand width source).setWidth 64) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   have encoded : (source.width == some .byte || source.width == some .word) = true := by
     rcases valid with rfl | rfl <;> simp [hasWidth]
   have extended : ((initial.readOperand64 source).setWidth width.bits).setWidth 64 = initial.readOperand64 source := by
@@ -252,8 +253,8 @@ theorem Contract.movsxd (address : BitVec 64) (destination : Reg) (source : Oper
   intro value
   rw [← signExtend_eq_add]
   apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, valid, readable, next, MachineState.write, MachineState.readOperand, value]
 
 -- Interpreter plumbing is shared privately; public rules expose opcode semantics.
@@ -277,8 +278,8 @@ private theorem binary (operation : BinaryOp) (address : BitVec 64)
       overflowFlag := operation.overflow left right result initial.carryFlag, signFlag := result.msb }) := by
   apply Block.of_step (by rintro _ rfl; by_cases writes : operation.writes = true <;> simp only [writes, ↓reduceIte] <;>
     first | exact except_congr (writeOperand_except _ _ _ _) | exact except_congr fun _ => Internal.MachineState.Except.refl)
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, MachineState.binary, valid, leftReadable, rightReadable, writable,
     Bool.true_and, ite_true]
   rw [hasWidth]
@@ -495,9 +496,9 @@ theorem Contract.imul (address : BitVec 64) (destination source : Operand)
         carryFlag := result.toInt != product, overflowFlag := result.toInt != product,
         signFlag := sign, zeroFlag := zero }) := by
   apply Block.of_step (by rintro _ ⟨_, _, rfl⟩; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  refine ⟨undefinedFlags.signFlag, undefinedFlags.zeroFlag, ?_⟩
-  rw [one fetched location undefinedFlags]
+  intro choice
+  refine ⟨choice.signFlag, choice.zeroFlag, ?_⟩
+  rw [one fetched location choice]
   simp only [stepOp, valid, readable, Bool.true_and, ite_true]
   rw [hasWidth]
   simp only [Option.getD_some, next, MachineState.readOperand,
@@ -522,9 +523,9 @@ theorem Contract.mul (address : BitVec 64) (source : Reg) (initial : MachineStat
         status := .running (address + BitVec.ofNat 64 length)
         carryFlag := high != 0#64, overflowFlag := high != 0#64, signFlag := sign, zeroFlag := zero }) := by
   apply Block.of_step (by rintro _ ⟨_, _, rfl⟩; exact except_congr (write_write_except _ _ _ _ _))
-  intro undefinedFlags
-  refine ⟨undefinedFlags.signFlag, undefinedFlags.zeroFlag, ?_⟩
-  rw [one fetched location undefinedFlags]
+  intro choice
+  refine ⟨choice.signFlag, choice.zeroFlag, ?_⟩
+  rw [one fetched location choice]
   simp [stepOp, next, MachineState.write]
 
 theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
@@ -546,9 +547,9 @@ theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
         carryFlag := value == 0#width.bits, zeroFlag := result == 0#width.bits,
         signFlag := sign, overflowFlag := overflow }) := by
   apply Block.of_step (by rintro _ ⟨_, _, rfl⟩; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  refine ⟨undefinedFlags.signFlag, undefinedFlags.overflowFlag, ?_⟩
-  rw [one fetched location undefinedFlags]
+  intro choice
+  refine ⟨choice.signFlag, choice.overflowFlag, ?_⟩
+  rw [one fetched location choice]
   simp only [stepOp, valid, readable, Bool.true_and, ite_true]
   rw [hasWidth]
   simp only [Option.getD_some, next, MachineState.readOperand,
@@ -581,9 +582,9 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp)
             (match operation with | .shl => result.msb != value.msb | .shr => value.msb)
           else overflow }) := by
   apply Block.of_step (by rintro _ ⟨_, rfl⟩; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  refine ⟨undefinedFlags.overflowFlag, ?_⟩
-  rw [one fetched location undefinedFlags]
+  intro choice
+  refine ⟨choice.overflowFlag, ?_⟩
+  rw [one fetched location choice]
   simp only [stepOp, valid, ite_true]
   rw [hasWidth]
   simp only [Option.getD_some, MachineState.readOperand, MachineState.writeOperand]
@@ -605,8 +606,8 @@ theorem Contract.not (address : BitVec 64) (destination : Operand)
       status := .running (address + BitVec.ofNat 64 length) }) := by
   rw [← BitVec.not_eq_neg_add]
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   have narrow : width.bits ≤ 64 := by cases width <;> decide
   simp [stepOp, readable, writable, next, MachineState.readOperand, MachineState.writeOperand,
     ← BitVec.setWidth_not narrow, MachineState.writeOperand64_setWidth initial destination _ hasWidth]
@@ -621,8 +622,8 @@ theorem Contract.setcc (address : BitVec 64) (condition : Condition) (destinatio
     Block initial (destination.changes initial) (· = { initial.writeOperand .byte destination (if condition.holds initial then 1#8 else 0#8) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   have narrowed : ((if condition.holds initial then 1 else 0 : BitVec 64).setWidth 8) =
       if condition.holds initial then 1#8 else 0#8 := by split <;> rfl
   simp only [stepOp, valid, writable, MachineState.writeOperand, ← narrowed,
@@ -645,8 +646,8 @@ theorem Contract.cmovcc (address : BitVec 64) (condition : Condition) (destinati
     Block initial (destination.changes initial) (· = { initial.writeOperand width destination value with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, valid, readable, Bool.and_self, ite_true, MachineState.readOperand,
     MachineState.writeOperand, ← apply_ite (BitVec.setWidth width.bits),
     MachineState.writeOperand64_setWidth initial destination _ hasWidth]
@@ -668,8 +669,8 @@ theorem Contract.inc (address : BitVec 64) (destination : Operand) (initial : Ma
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       signFlag := result.msb, overflowFlag := value.saddOverflow 1#width.bits }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
   simp only [Option.getD_some, next, MachineState.readOperand,
@@ -692,8 +693,8 @@ theorem Contract.dec (address : BitVec 64) (destination : Operand) (initial : Ma
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       signFlag := result.msb, overflowFlag := value.ssubOverflow 1#width.bits }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
   simp only [Option.getD_some, next, MachineState.readOperand,
@@ -707,8 +708,8 @@ theorem Contract.nop (address : BitVec 64) (initial : MachineState)
     Block initial {} (· = { initial with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, next]
 
 theorem Contract.jmp (address target : BitVec 64) (initial : MachineState)
@@ -717,8 +718,8 @@ theorem Contract.jmp (address target : BitVec 64) (initial : MachineState)
     (fetched : InstructionAt initial.code address length (.jmp target)) :
     Block initial {} (· = { initial with status := .running target }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   rfl
 
 theorem Contract.jcc (address : BitVec 64) (condition : Condition) (target : BitVec 64)
@@ -729,8 +730,8 @@ theorem Contract.jcc (address : BitVec 64) (condition : Condition) (target : Bit
     Block initial {} (· = { initial with
       status := .running (if condition.holds initial then target else (address + BitVec.ofNat 64 length)) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, next]
   split <;> rfl
 
@@ -744,8 +745,8 @@ theorem Contract.push (address : BitVec 64) (source : Reg) (initial : MachineSta
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword (initial.registers source)).write
         .rsp (initial.registers .rsp - 8#64) with status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (push_except _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp, writable, ite_true]
   simp [next, MachineState.write, MachineState.writeMemory]
 
@@ -759,8 +760,8 @@ theorem Contract.pop (address : BitVec 64) (destination : Reg) (initial : Machin
         (readBytes initial.memory (initial.registers .rsp) 8) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (write_write_except _ _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, readable, next, MachineState.write]
 
 theorem Contract.call (address target : BitVec 64) (initial : MachineState)
@@ -774,8 +775,8 @@ theorem Contract.call (address target : BitVec 64) (initial : MachineState)
         (address + BitVec.ofNat 64 length)).write .rsp (initial.registers .rsp - 8#64) with
       status := .running target }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (push_except _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp only [stepOp]
   rw [ite_eq_left writable]
 
@@ -787,11 +788,11 @@ theorem Contract.ret (address : BitVec 64) (initial : MachineState)
     Block initial { registers := [.rsp] } (· = { initial.write .rsp (initial.registers .rsp + 8#64) with
       status := .running (readBytes initial.memory (initial.registers .rsp) 8) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp_all [MachineState.write, stepOp]
 
-theorem Contract.exitGroup (address : BitVec 64) (initial : MachineState)
+theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
@@ -799,9 +800,54 @@ theorem Contract.exitGroup (address : BitVec 64) (initial : MachineState)
     Block initial {} (· = { initial with
       status := .exited ((initial.registers .rdi).setWidth 8) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, number]
+
+-- Linux writes some of the bytes, at most `count`, or none and returns an error. The descriptor is
+-- the low 32 bits of `rdi`.
+theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 1#64)
+    (named : (initial.registers .rdi).setWidth 32 = descriptor)
+    (readable : permits initial.kernel.readable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
+    let buffer := initial.registers .rsi
+    let count := initial.registers .rdx
+    Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+      (∃ rcx r11 returned,
+        (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ (count = 0#64 ∨ returned ≠ 0#64)) ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          files := fun other =>
+            if other = descriptor then initial.files descriptor ++ readSlice initial.memory buffer returned.toNat
+            else initial.files other
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
+      exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
+        fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  subst named
+  simp only [stepOp, number, readable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  have allowed : writeReturns (initial.registers .rdx)
+      (if writeReturns (initial.registers .rdx) choice.returned = true then choice.returned
+        else 0xfffffffffffffffb#64) = true := by
+    split <;> simp_all [writeReturns]
+  generalize (if writeReturns (initial.registers .rdx) choice.returned = true then choice.returned
+    else 0xfffffffffffffffb#64) = returned at allowed ⊢
+  by_cases failed : 0xfffffffffffff001#64 ≤ returned
+  · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
+    simp only [failed, ite_true, readSlice, List.range_zero, List.map_nil, List.append_nil, MachineState.write]
+    congr 1
+    funext other
+    split <;> simp_all
+  · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
+    simp_all [writeReturns]
 
 theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initial : MachineState)
     {length : Nat}
@@ -817,8 +863,8 @@ theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initi
     Block initial (destination.changes initial) (· = { initial.writeOperand width destination (initial.readOperand width source) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
-  intro undefinedFlags
-  rw [one fetched location undefinedFlags]
+  intro choice
+  rw [one fetched location choice]
   simp [stepOp, next, valid, readable, writable, MachineState.readOperand, MachineState.writeOperand,
     MachineState.writeOperand64_setWidth initial destination _ hasWidth]
 

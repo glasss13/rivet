@@ -4,7 +4,7 @@ public import Rivet.Laws.SimpSet
 public import Rivet.Loader.Starts
 public meta import Lean
 -- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `Except`, and
--- the states and hypotheses they make; and the read-back of registers, the kernel and the code.
+-- the states and hypotheses they make; and the read-back of registers, the kernel, the files and the code.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -156,15 +156,21 @@ meta def unchangedRegister (history : History) : Simp.Simproc := fun e => do
   return .visit { expr := mkApp2 e.appFn!.appFn! earlier register,
                   proof? := mkApp7 (mkConst law) state earlier c kept (← mkEqRefl (mkConst ``Bool.false)) register out }
 
--- The kernel read back across a nested block whose change does not list it.
-meta def unchangedKernel (history : History) : Simp.Simproc := fun e => do
-  let some state := e.app1? ``MachineState.kernel | return .continue
+-- A whole-state field read back across a nested block whose change does not list it.
+meta def unchangedField (field flag law : Name) (history : History) : Simp.Simproc := fun e => do
+  let some state := e.app1? field | return .continue
   for (earlier, c, kept) in history.keptBy state do
-    if (← whnfD (mkApp (mkConst ``Changes.kernel) c)).isConstOf ``Bool.false then
+    if (← whnfD (mkApp (mkConst flag) c)).isConstOf ``Bool.false then
       return .visit { expr := mkApp e.appFn! earlier,
-                      proof? := mkApp6 (mkConst ``MachineState.Except.sameKernel) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
+                      proof? := mkApp6 (mkConst law) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
                         (← mkEqRefl (mkConst ``Bool.false)) }
   return .continue
+
+meta def unchangedKernel : History → Simp.Simproc :=
+  unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.Except.sameKernel
+
+meta def unchangedFiles : History → Simp.Simproc :=
+  unchangedField ``MachineState.files ``Changes.files ``MachineState.Except.sameFiles
 
 -- The code read back across a nested block: whatever its change, it keeps the code.
 meta def unchangedCode (history : History) : Simp.Simproc := fun e => do
