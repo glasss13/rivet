@@ -83,7 +83,10 @@ meta structure Walk where
   used : IO.Ref (Array (Expr × Expr × Expr))
   skipped : IO.Ref (Array (Expr × Expr × MessageData))
 
-private meta def bucket (lhs : Expr) := if lhs.isAppOfArity ``readBytes 3 then lhs.getArg! 0 else lhs
+private meta def bucket (lhs : Expr) :=
+  if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
+  else if lhs.isAppOfArity ``MachineState.output 2 then lhs.appFn!
+  else lhs
 
 meta def rangeType : MetaM Expr := mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]
 
@@ -255,12 +258,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       let file ← w.walk sub.appFn! limit
       let some proof := file.proof? | return .continue
       let descriptor := sub.appArg!
-      let result : Simp.Result := { expr := file.expr.beta #[descriptor], proof? := some (← mkCongrFun proof descriptor) }
-      let_expr ite α test decision yes no := result.expr | return .visit result
-      let_expr Eq _ left right := test | return .visit result
-      unless left == right do return .visit result
-      return .visit (← result.mkEqTrans
-        { expr := yes, proof? := some (← mkAppOptM ``if_pos #[test, decision, ← mkEqRefl left, α, yes, no]) })
+      return .visit { expr := file.expr.beta #[descriptor], proof? := some (← mkCongrFun proof descriptor) }
     if sub.isAppOf ``MachineState.output then return ← unchangedOutput w.history sub
     return ← unchangedKernel w.history sub))
   let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetValue true (.inl fun sub => do
@@ -281,14 +279,28 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     for (rank, source, lhs, rhs) in w.candidates[bucket sub]?.getD #[] do
       if rank ≥ limit then break
       let mut proof := source
-      if let some (memory, addr, size) := lhs.app3? ``readBytes then
-        unless ← Places.same (sub.getArg! 2) size do continue
+      if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then
+        unless sub.isAppOfArity lhs.getAppFn.constName! 3 do continue
+        let memory := lhs.getArg! 0
+        let addr := lhs.getArg! 1
+        let size := lhs.getArg! 2
         let pointer ← w.walk addr rank
         unless ← Places.same pointer.expr (sub.getArg! 1) do continue
-        if let some equal := pointer.proof? then
-          let f ← withLocalDeclD `p (← inferType addr) fun p =>
-            mkLambdaFVars #[p] (mkApp3 (mkConst ``readBytes) memory p size)
-          proof ← mkEqTrans (← mkEqSymm (← mkCongrArg f equal)) proof
+        let length ← w.walk size rank
+        unless ← Places.same length.expr (sub.getArg! 2) do continue
+        if pointer.proof?.isSome || length.proof?.isSome then
+          let eq ← mkCongr (← mkCongrArg (mkApp lhs.getAppFn memory) (← pointer.getProof' addr))
+            (← length.getProof' size)
+          proof ← mkEqTrans (← mkEqSymm eq) proof
+      else if lhs.isAppOfArity ``MachineState.output 2 then
+        unless sub.isAppOfArity ``MachineState.output 2 do continue
+        let desc := lhs.appArg!
+        let descriptor ← w.walk desc rank
+        unless ← Places.same descriptor.expr sub.appArg! do continue
+        if let some equal := descriptor.proof? then
+          proof ← mkEqTrans (← mkEqSymm (← mkCongrArg lhs.appFn! equal)) proof
+      else if sub.isAppOfArity ``MachineState.output 2 then
+        continue
       let right ← w.walk rhs rank
       if (right.expr.find? (· == sub)).isSome then
         w.skipped.modify (·.push (source, sub, m!"its value reads it again"))
@@ -389,7 +401,8 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
           else m!"the walk stops only at a state: the block's start, or a nested block's end")
         continue
       let candidate := (source, lhs, rhs)
-      if lhs.isAppOfArity ``readBytes 3 then reads := reads.push candidate
+      if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 ||
+          lhs.isAppOfArity ``MachineState.output 2 then reads := reads.push candidate
       else if lhs.isAppOfArity ``BitVec.setWidth 3 then low := low.push candidate
       else plain := plain.push candidate
   let mut candidates := {}

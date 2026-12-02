@@ -179,8 +179,8 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
         why := why ++ m!"\nThe kernel was read back to the nested block that ended in {← describe state}: its change \
           lists the kernel, and its postcondition does not say what the kernel is."
       continue
-    if read.isAppOf ``MachineState.output then
-      let state := read.getArg! 0
+    if read.isAppOfArity ``MachineState.output 2 then continue
+    if let some state := read.app1? ``MachineState.output then
       unless (history.keptBy state).isEmpty do
         why := why ++ m!"\nThe output was read back to the nested block that ended in {← describe state}: its change \
           lists the output, and its postcondition does not say what the output is."

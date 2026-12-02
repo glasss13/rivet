@@ -37,8 +37,9 @@ abbrev Choices := Nat → Choice
 def Choices.drop (choices : Choices) (count : Nat) : Choices :=
   fun index => choices (count + index)
 
--- What Linux may return from `write` of `count` bytes: at most `count` and at most 0x7ffff000 bytes,
--- some unless `count` is zero; or an error, `-4095` to `-1`.
+-- What a returning `write` of `count` bytes may return under Rivet's environment assumptions (no
+-- blocking forever, no `SIGPIPE`/`SIGXFSZ`, and no 0-byte return for `count > 0`): at most `count`
+-- and at most 0x7ffff000 bytes, nonzero unless `count` is zero; or an error, `-4095` to `-1`.
 def writeReturns (count returned : BitVec 64) : Bool :=
   (returned ≤ count && returned ≤ 0x7ffff000#64 && (count == 0#64 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
@@ -313,8 +314,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   | .syscall =>
     -- Linux `exit_group`, number 231: the process ends with the low byte of `rdi` as its exit code.
     if state.registers .rax == 231#64 then { state with status := .exited ((state.registers .rdi).setWidth 8) }
-    -- Linux `write`, number 1: the bytes it accepted from `rsi` go to the descriptor in `edi`. A
-    -- return Linux does not allow is taken as `-EIO`.
+    -- Linux `write`, number 1: the bytes it accepted from `rsi` go to the descriptor in `edi`. An
+    -- unreadable buffer faults (conservative vs Linux `-EFAULT`/short count); a disallowed return is
+    -- taken as `-EIO`.
     else if state.registers .rax == 1#64 then
       let descriptor := (state.registers .rdi).setWidth 32
       let buffer := state.registers .rsi

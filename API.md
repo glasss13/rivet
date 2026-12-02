@@ -15,7 +15,7 @@ open Rivet
 
 ## Blocks & Loops
 
-- `Block s c Q` (4th arg `t := s` is the current state while stepping): for all undefined flag values and system call results, execution from `s` reaches a state `t` with `Q t` and `t.Except s c`.
+- `Block s c Q` (4th arg `t := s` is the current state while stepping): for all undefined flag values and returning system call results under the model's environment assumptions, execution from `s` reaches a state `t` with `Q t` and `t.Except s c`.
 - `s.Holds code`: every byte of `code` is a byte of `s.code`, the executable bytes of `s`. State it at the block's start, `(loaded : s.Holds code)`.
 - `Changes`: `{ registers := [...], xmm := [...], memory := [...], kernel := true, output := true }` (`registers : List Reg`, `xmm : List Xmm`, all default `[]`; `kernel`, `output : Bool`, default `false`). `.all` permits every change. Multi-line fields must start in the same column, or Lean reports `expected '}'`.
 - `t.Except s c`: for a restricted change, every register not in `c.registers`, every `xmmRegisters` entry not in `c.xmm`, and every memory read disjoint from `c.memory` equals `s`; `t.kernel = s.kernel` unless `c.kernel`; and `sameOutput : t.output = s.output` unless `c.output`. For every `c`, even `.all`, `sameCode : t.code = s.code`: no instruction changes the code. Does not cover flags or `status` (state those in `Q`). Saved-and-restored registers do not need to be listed.
@@ -64,7 +64,7 @@ theorem fill (dst : Region) (s : MachineState) (loaded : s.Holds code) (writes :
 
 Executes instructions at the current PC:
 - `rivet_step` / `rivet_step as t` / `rivet_step if h` / `rivet_step as t if h`
-- `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches).
+- `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches and `write`).
 
 Details:
 - Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout args stack s`.
@@ -73,7 +73,7 @@ Details:
 - Conditional jumps (`jcc`) and `write` require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch or a `write`.
 - `ret` sets `status = .running (readBytes m rsp 8)`.
 - `syscall` dispatches on `rax`, which must trace back to a literal (e.g. `mov eax, 231` or `s.registers .rax = 231#64`). `exit_group` (231) sets `status = .exited ((t.registers .rdi).setWidth 8)` and ends execution (`exact Block.done`).
-- `write` (1) needs `r.Has rsi rdx.toNat` and `Reads`; the descriptor is `d := (rdi).setWidth 32`. It sets `rax` to a fresh `ret` (name it with `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `t.output d = s.output d ++ readSlice s.memory rsi ret.toNat`, and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the output unchanged. The block's change must list `.rax, .rcx, .r11` and `output := true` (`Contract.write`).
+- `write` (1) assumes a returning call (no `SIGPIPE`/indefinite blocking, and no 0-byte return when `rdx > 0`). It needs `r.Has rsi rdx.toNat` and `Reads` (0-length writes need none); the descriptor is `d := (rdi).setWidth 32` (write literals as `1#32`). It sets `rax` to a fresh `ret` (name it with `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `t.output d = s.output d ++ readSlice s.memory rsi ret.toNat`, and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the output unchanged. To carry `readSlice m rsi ret.toNat` across later stores, state `have : r.Has rsi ret.toNat := has.part (Nat.le_refl _) (by rivet_arith [h])`; unequal symbolic descriptors close with `rivet_arith [ne]`. The block's change must list `.rax, .rcx, .r11` and `output := true` (`Contract.write`).
 - Memory accesses require an in-bounds `r.Has p n` and a `s.kernel.Reads r` / `s.kernel.Writes r` hypothesis (errors otherwise). State it at the block's start `s`: no instruction changes the kernel, so it holds at every step. Other side conditions try `rfl`/`decide`/`assumption`; any remainder becomes a subgoal.
 
 ### `rivet_call`

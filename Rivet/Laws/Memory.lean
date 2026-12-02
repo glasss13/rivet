@@ -96,6 +96,10 @@ namespace Internal
 @[lia =] theorem toNat_ofNat_of_lt {w n : Nat} (small : n < 2^w) : (BitVec.ofNat w n).toNat = n := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
 
+theorem permits_zero (permission : BitVec 64 → Bool) (base : BitVec 64) :
+    permits permission base 0 = true := by
+  simp [permits, Nat.le_of_lt base.isLt]
+
 theorem permits_iff {permission : BitVec 64 → Bool} {base : BitVec 64} {length : Nat} :
     permits permission base length = true ↔
       base.toNat + length ≤ 2^64 ∧

@@ -284,6 +284,15 @@ private meta def place (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : M
   let result ← scope.walk pointer
   let address := result.expr
   let bytes ← scope.walk size
+  if (← getNatValue? bytes.expr) == some 0 then
+    let permission := mkApp (mkConst (if writes then ``Kernel.writable else ``Kernel.readable)) kernel
+    let mut granted ← mkAppM ``Internal.permits_zero #[permission, pointer]
+    if let some equal := bytes.proof? then
+      let f ← withLocalDeclD `n (mkConst ``Nat) fun n => do
+        mkLambdaFVars #[n] (← mkEq (mkApp3 (mkConst ``permits) permission pointer n) (mkConst ``Bool.true))
+      granted ← mkEqMPR (← mkCongrArg f equal) granted
+    goal.assign granted
+    return
   let held ← scope.walk kernel
   let known ← scope.places
   let places ← scope.placements address bytes.expr

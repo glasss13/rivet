@@ -156,25 +156,21 @@ meta def unchangedRegister (history : History) : Simp.Simproc := fun e => do
   return .visit { expr := mkApp2 e.appFn!.appFn! earlier register,
                   proof? := mkApp7 (mkConst law) state earlier c kept (← mkEqRefl (mkConst ``Bool.false)) register out }
 
--- The kernel read back across a nested block whose change does not list it.
-meta def unchangedKernel (history : History) : Simp.Simproc := fun e => do
-  let some state := e.app1? ``MachineState.kernel | return .continue
+-- A whole-state field read back across a nested block whose change does not list it.
+meta def unchangedField (field flag law : Name) (history : History) : Simp.Simproc := fun e => do
+  let some state := e.app1? field | return .continue
   for (earlier, c, kept) in history.keptBy state do
-    if (← whnfD (mkApp (mkConst ``Changes.kernel) c)).isConstOf ``Bool.false then
+    if (← whnfD (mkApp (mkConst flag) c)).isConstOf ``Bool.false then
       return .visit { expr := mkApp e.appFn! earlier,
-                      proof? := mkApp6 (mkConst ``MachineState.Except.sameKernel) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
+                      proof? := mkApp6 (mkConst law) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
                         (← mkEqRefl (mkConst ``Bool.false)) }
   return .continue
 
--- What the process wrote to its descriptors, read back across a nested block whose change does not list it.
-meta def unchangedOutput (history : History) : Simp.Simproc := fun e => do
-  let some state := e.app1? ``MachineState.output | return .continue
-  for (earlier, c, kept) in history.keptBy state do
-    if (← whnfD (mkApp (mkConst ``Changes.output) c)).isConstOf ``Bool.false then
-      return .visit { expr := mkApp e.appFn! earlier,
-                      proof? := mkApp6 (mkConst ``MachineState.Except.sameOutput) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
-                        (← mkEqRefl (mkConst ``Bool.false)) }
-  return .continue
+meta def unchangedKernel : History → Simp.Simproc :=
+  unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.Except.sameKernel
+
+meta def unchangedOutput : History → Simp.Simproc :=
+  unchangedField ``MachineState.output ``Changes.output ``MachineState.Except.sameOutput
 
 -- The code read back across a nested block: whatever its change, it keeps the code.
 meta def unchangedCode (history : History) : Simp.Simproc := fun e => do
