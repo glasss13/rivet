@@ -12,7 +12,7 @@ use nix::{
 };
 use serde::{Deserialize, Serialize, Serializer};
 use std::{
-    ffi::CStr,
+    ffi::{CStr, CString},
     fmt::Write,
     fs::File,
     os::unix::fs::FileExt,
@@ -102,9 +102,12 @@ pub struct TracedChild {
 }
 impl TracedChild {
     /// Stop at the ELF entry point after Linux loads the program.
-    pub fn start(program: &CStr) -> Result<Self> {
+    pub fn start(program: &CStr, args: &[CString]) -> Result<Self> {
         let parent = getpid();
-        let arguments = [program.as_ptr(), std::ptr::null()];
+        let arguments: Vec<_> = std::iter::once(program.as_ptr())
+            .chain(args.iter().map(|arg| arg.as_ptr()))
+            .chain([std::ptr::null()])
+            .collect();
         // SAFETY: the child only makes async-signal-safe syscalls, then stops/execs/exits.
         let pid = match unsafe { fork()? } {
             ForkResult::Parent { child } => child,

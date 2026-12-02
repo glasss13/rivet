@@ -67,7 +67,7 @@ Executes instructions at the current PC:
 - `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches).
 
 Details:
-- Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout stack s`.
+- Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout args stack s`.
 - `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
 - Every store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes p n (littleEndianAt v p)`.
 - Conditional jumps (`jcc`) require `if h` (and only `jcc` allows `if h`). Produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch.
@@ -219,7 +219,7 @@ Recipes:
 - `Exe` (`{ size, pages }`): ELF bytes in 4096-byte little-endian base-256 `Nat` pages (`file.u8`/`.u16`/`.u32`/`.u64`).
 - `file.layout : Option Layout` (`{ entry : BitVec 64, segments : List Segment }`): checks static non-PIE x86-64 ELF64 (`-z noexecstack`, W^X, ascending non-overlapping pages, `e_entry` in executable bytes). Check once: `theorem layout_ok : file.layout = some layout := by decide +kernel`.
 - `Segment` (`vaddr`, `memsz`, `offset`, `filesz`, `writable`, `executable`): `segment.region` (mapped 4 KiB pages), `segment.bytes` (`[vaddr, vaddr + memsz)`), `segment.memory file` (file bytes + zero BSS).
-- `Starts file layout stack s`: start-state hypothesis (`status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `rsp`, `aligned`), plus `starts.reads`, `starts.writes` and `starts.holds : s.Holds (file.code layout)`.
+- `Starts file layout args stack s`: start-state hypothesis (`args` is full `argv`, including `argv[0]`; fields: `status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `argvFits`, `argc`, `argvNull`, `argv`, `aligned`), plus `starts.reads`, `starts.writes` and `starts.holds : s.Holds (file.code layout)`.
 - Pull `starts.reads`/`starts.writes`/`starts.same` onto the importer's `F.region_<a>` / `F.bytes_<a>` aliases:
   ```lean
   have writes : s.kernel.Writes F.region_403000 := starts.writes F.segment_403000 (by decide) rfl
@@ -229,7 +229,8 @@ Recipes:
 - A whole-program theorem is `Block s .all Q` from `starts`: `rivet_step` reads the entry address and the code from it. Exit theorems pin `t.status = .exited _`.
 
 ```lean
-theorem exit42 (stack : Region) (s : MachineState) (starts : Starts Exit42.file Exit42.layout stack s) :
+theorem exit42 (args : List (List (Fin 256))) (stack : Region) (s : MachineState)
+    (starts : Starts Exit42.file Exit42.layout args stack s) :
     Block s .all (fun t => t.status = .exited 42#8) := by
   rivet_step
   rivet_step

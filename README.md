@@ -21,7 +21,7 @@ bytes of `code` are executable bytes of `s`.
 
 What a proof does not cover:
 
-- The CPU and Linux. `cargo run -p rivet-check -- ./prog` checks `Starts` against a real
+- The CPU and Linux. `cargo run -p rivet-check -- ./prog [args...]` checks `Starts` against a real
   launch of a static ELF and compares each modeled step with native execution.
 - Flags other than ZF, CF, SF and OF, instructions outside the supported subset, and concurrency.
 
@@ -99,7 +99,7 @@ cargo run -p rivet-import -- ./prog --namespace Sum --output Sum.lean
 
 The module contains the ELF pages, `Sum.file`, its checked `Sum.layout`, and `Sum.code`.
 Each loadable segment has aliases for its mapped pages and byte range. A theorem about the whole
-program is a block from a state Linux starts it in, `starts : Starts Sum.file Sum.layout stack s`,
+program is a block from a state Linux starts it in, `starts : Starts Sum.file Sum.layout args stack s`,
 with every change allowed: `Block s .all Q`. `Starts` says where the program is and that its code
 is in memory, so the proof begins with `rivet_step`.
 

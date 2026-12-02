@@ -9,7 +9,8 @@ use clap::Parser;
 use native::{Mapping, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::{
-    path::{Path, PathBuf},
+    ffi::OsString,
+    path::Path,
     process::{Command, ExitCode},
     time::Duration,
 };
@@ -18,10 +19,11 @@ use subprocess::{Exec, Redirection};
 #[derive(Parser)]
 #[command(about = "Compare Rivet's interpreter with native x86-64 execution")]
 struct Arguments {
-    /// Static x86-64 ELF executable to check.
-    program: PathBuf,
     #[arg(long, default_value_t = 10_000)]
     max_steps: usize,
+    /// Static x86-64 ELF executable to check, followed by any arguments for it.
+    #[arg(required = true, trailing_var_arg = true, value_name = "PROGRAM")]
+    command: Vec<OsString>,
 }
 
 #[derive(Serialize)]
@@ -80,8 +82,9 @@ fn run(args: Arguments) -> Result<u8> {
         "Lean model build failed"
     );
 
+    let (program, program_args) = args.command.split_first().unwrap();
     Ok(
-        match process::check(&model, &args.program, args.max_steps)? {
+        match process::check(&model, Path::new(program), program_args, args.max_steps)? {
             Ok(outcome) => {
                 println!("PASS: {outcome}");
                 0
@@ -103,4 +106,34 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn program_starts_trailing_args() {
+        let a = Arguments::try_parse_from(["rivet-check", "./prog", "--help"]).unwrap();
+        assert_eq!(a.command, ["./prog", "--help"]);
+
+        let a = Arguments::try_parse_from(["rivet-check", "./prog", "--max-steps", "x"]).unwrap();
+        assert_eq!(a.max_steps, 10_000);
+        assert_eq!(a.command, ["./prog", "--max-steps", "x"]);
+
+        let a = Arguments::try_parse_from(["rivet-check", "--max-steps", "5", "./prog", "--help"])
+            .unwrap();
+        assert_eq!(a.max_steps, 5);
+        assert_eq!(a.command, ["./prog", "--help"]);
+
+        let raw = std::ffi::OsStr::from_bytes(b"--\xff");
+        let a = Arguments::try_parse_from([
+            OsString::from("rivet-check"),
+            OsString::from("./prog"),
+            raw.to_os_string(),
+        ])
+        .unwrap();
+        assert_eq!(a.command[1], raw);
+    }
 }
