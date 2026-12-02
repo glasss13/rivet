@@ -15,9 +15,12 @@ use std::{
     ffi::{CStr, CString},
     fmt::Write,
     fs::File,
-    io::{self, Read},
-    os::{fd::AsRawFd, unix::fs::FileExt},
-    thread::{self, JoinHandle},
+    io::{self, Read, Seek},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::FileExt,
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -95,16 +98,22 @@ fn register_values(registers: &libc::user_regs_struct) -> [u64; 16] {
     ]
 }
 
-type Output = JoinHandle<io::Result<Vec<u8>>>;
+fn memfd(name: &CStr) -> io::Result<File> {
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a fresh owned file descriptor returned by `memfd_create`.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
 
 /// Owns the traced child, including cleanup on any early return.
 pub struct TracedChild {
     pub pid: Pid,
     // Whether waitpid has collected the child's exit status.
     reaped: bool,
-    // What the child writes to descriptors 1 and 2, read as it is written so a full pipe never
-    // blocks the child.
-    output: Option<(Output, Output)>,
+    stdout: File,
+    stderr: File,
 }
 impl TracedChild {
     /// Stop at the ELF entry point after Linux loads the program, reading from /dev/null and
@@ -116,8 +125,8 @@ impl TracedChild {
             .chain([std::ptr::null()])
             .collect();
         let null = File::open("/dev/null")?;
-        let (stdout, stdout_writer) = io::pipe()?;
-        let (stderr, stderr_writer) = io::pipe()?;
+        let stdout = memfd(c"stdout")?;
+        let stderr = memfd(c"stderr")?;
         // SAFETY: the child only makes async-signal-safe syscalls, then stops/execs/exits.
         let pid = match unsafe { fork()? } {
             ForkResult::Parent { child } => child,
@@ -132,8 +141,8 @@ impl TracedChild {
                 if nix::sys::prctl::set_pdeathsig(Signal::SIGKILL).is_err()
                     || getppid() != parent
                     || redirect(null.as_raw_fd(), 0)
-                    || redirect(stdout_writer.as_raw_fd(), 1)
-                    || redirect(stderr_writer.as_raw_fd(), 2)
+                    || redirect(stdout.as_raw_fd(), 1)
+                    || redirect(stderr.as_raw_fd(), 2)
                     || libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) < 0
                     || ptrace::traceme().is_err()
                 {
@@ -143,17 +152,12 @@ impl TracedChild {
                 libc::_exit(121);
             },
         };
-        drop((null, stdout_writer, stderr_writer));
-        let read = |mut pipe: io::PipeReader| {
-            thread::spawn(move || {
-                let mut bytes = vec![];
-                pipe.read_to_end(&mut bytes).map(|_| bytes)
-            })
-        };
+        drop(null);
         let mut child = Self {
             pid,
             reaped: false,
-            output: Some((read(stdout), read(stderr))),
+            stdout,
+            stderr,
         };
         ensure!(
             child.wait()? == WaitStatus::Stopped(pid, Signal::SIGTRAP),
@@ -277,13 +281,16 @@ impl TracedChild {
         Ok(snapshots)
     }
 
-    /// Everything the child wrote to descriptors 1 and 2, ending it first if it is still
-    /// running: until then it holds the pipes open.
+    /// Everything the child wrote to descriptors 1 and 2, ending it first if it is still running.
     pub fn finish(mut self) -> Result<(Vec<u8>, Vec<u8>)> {
         self.end();
-        let (stdout, stderr) = self.output.take().unwrap();
-        let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
-        Ok((stdout?, stderr?))
+        let read = |file: &mut File| -> io::Result<Vec<u8>> {
+            file.rewind()?;
+            let mut bytes = vec![];
+            file.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        Ok((read(&mut self.stdout)?, read(&mut self.stderr)?))
     }
 
     fn end(&mut self) {
@@ -298,9 +305,5 @@ impl TracedChild {
 impl Drop for TracedChild {
     fn drop(&mut self) {
         self.end();
-        if let Some((stdout, stderr)) = self.output.take() {
-            let _ = stdout.join();
-            let _ = stderr.join();
-        }
     }
 }
