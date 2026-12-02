@@ -152,15 +152,34 @@ namespace Internal
 @[lia =] theorem toNat_ofNat_of_lt {w n : Nat} (small : n < 2^w) : (BitVec.ofNat w n).toNat = n := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
 
+private theorem allPermitted_eq_true {permission : BitVec 64 → Bool} {base : BitVec 64} {start count : Nat} :
+    allPermitted permission base start count = true ↔
+      ∀ offset < count, permission (base + BitVec.ofNat 64 (start + offset)) = true := by
+  induction count generalizing start with
+  | zero => simp [allPermitted]
+  | succ count ih =>
+    simp only [allPermitted, Bool.and_eq_true, ih]
+    constructor
+    · rintro ⟨here, rest⟩ offset bound
+      cases offset with
+      | zero => simpa using here
+      | succ offset =>
+        have := rest offset (by omega)
+        rwa [show start + (offset + 1) = start + 1 + offset by omega]
+    · intro each
+      refine ⟨by simpa using each 0 (by omega), fun offset bound => ?_⟩
+      have := each (offset + 1) (by omega)
+      rwa [show start + 1 + offset = start + (offset + 1) by omega]
+
 theorem permits_zero (permission : BitVec 64 → Bool) (base : BitVec 64) :
     permits permission base 0 = true := by
-  simp [permits, Nat.le_of_lt base.isLt]
+  simp [permits, allPermitted, Nat.le_of_lt base.isLt]
 
 theorem permits_iff {permission : BitVec 64 → Bool} {base : BitVec 64} {length : Nat} :
     permits permission base length = true ↔
       base.toNat + length ≤ 2^64 ∧
         ∀ address, base.toNat ≤ address.toNat → address.toNat < base.toNat + length → permission address = true := by
-  simp only [permits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_range]
+  simp only [permits, Bool.and_eq_true, decide_eq_true_eq, allPermitted_eq_true, Nat.zero_add]
   constructor
   · intro ⟨fits, each⟩
     refine ⟨fits, fun address start finish => ?_⟩

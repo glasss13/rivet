@@ -15,7 +15,11 @@ use std::{
     ffi::{CStr, CString},
     fmt::Write,
     fs::File,
-    os::unix::fs::FileExt,
+    io::{self, Read, Seek},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::FileExt,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -94,26 +98,52 @@ fn register_values(registers: &libc::user_regs_struct) -> [u64; 16] {
     ]
 }
 
+fn memfd(name: &CStr) -> io::Result<File> {
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a fresh owned file descriptor returned by `memfd_create`.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
 /// Owns the traced child, including cleanup on any early return.
 pub struct TracedChild {
     pub pid: Pid,
     // Whether waitpid has collected the child's exit status.
     reaped: bool,
+    stdout: File,
+    stderr: File,
 }
 impl TracedChild {
-    /// Stop at the ELF entry point after Linux loads the program.
+    /// Stop at the ELF entry point after Linux loads the program, reading from /dev/null and
+    /// with no descriptors beyond 0, 1 and 2.
     pub fn start(program: &CStr, args: &[CString]) -> Result<Self> {
         let parent = getpid();
         let arguments: Vec<_> = std::iter::once(program.as_ptr())
             .chain(args.iter().map(|arg| arg.as_ptr()))
             .chain([std::ptr::null()])
             .collect();
+        let null = File::open("/dev/null")?;
+        let stdout = memfd(c"stdout")?;
+        let stderr = memfd(c"stderr")?;
         // SAFETY: the child only makes async-signal-safe syscalls, then stops/execs/exits.
         let pid = match unsafe { fork()? } {
             ForkResult::Parent { child } => child,
             ForkResult::Child => unsafe {
+                let redirect = |src: i32, dst: i32| {
+                    if src == dst {
+                        libc::fcntl(dst, libc::F_SETFD, 0) < 0
+                    } else {
+                        libc::dup2(src, dst) < 0
+                    }
+                };
                 if nix::sys::prctl::set_pdeathsig(Signal::SIGKILL).is_err()
                     || getppid() != parent
+                    || redirect(null.as_raw_fd(), 0)
+                    || redirect(stdout.as_raw_fd(), 1)
+                    || redirect(stderr.as_raw_fd(), 2)
+                    || libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) < 0
                     || ptrace::traceme().is_err()
                 {
                     libc::_exit(120);
@@ -122,7 +152,13 @@ impl TracedChild {
                 libc::_exit(121);
             },
         };
-        let mut child = Self { pid, reaped: false };
+        drop(null);
+        let mut child = Self {
+            pid,
+            reaped: false,
+            stdout,
+            stderr,
+        };
         ensure!(
             child.wait()? == WaitStatus::Stopped(pid, Signal::SIGTRAP),
             "child did not enter tracing stop; check the program and ptrace permissions"
@@ -244,13 +280,30 @@ impl TracedChild {
         }
         Ok(snapshots)
     }
+
+    /// Everything the child wrote to descriptors 1 and 2, ending it first if it is still running.
+    pub fn finish(mut self) -> Result<(Vec<u8>, Vec<u8>)> {
+        self.end();
+        let read = |file: &mut File| -> io::Result<Vec<u8>> {
+            file.rewind()?;
+            let mut bytes = vec![];
+            file.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        Ok((read(&mut self.stdout)?, read(&mut self.stderr)?))
+    }
+
+    fn end(&mut self) {
+        if !self.reaped {
+            let _ = kill(self.pid, Signal::SIGKILL);
+            while waitpid(self.pid, None) == Err(Errno::EINTR) {}
+            self.reaped = true;
+        }
+    }
 }
 
 impl Drop for TracedChild {
     fn drop(&mut self) {
-        if !self.reaped {
-            let _ = kill(self.pid, Signal::SIGKILL);
-            while waitpid(self.pid, None) == Err(Errno::EINTR) {}
-        }
+        self.end();
     }
 }

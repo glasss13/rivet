@@ -41,7 +41,15 @@ struct Mismatch {
     decoded: bool,
 }
 
-fn evaluate(model: &Path, mappings: &[Mapping], native: &[Snapshot]) -> Result<Option<Mismatch>> {
+// The first mismatch, if any, and what the model wrote to descriptors 1 and 2 in the steps before it.
+#[derive(Deserialize)]
+struct Outcome {
+    mismatch: Option<Mismatch>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn evaluate(model: &Path, mappings: &[Mapping], native: &[Snapshot]) -> Result<Outcome> {
     let request = Request {
         mappings,
         start: &native[0],
