@@ -239,11 +239,12 @@ pub fn check(
         let Status::Running { address } = snapshot.status else {
             return Ok(true);
         };
-        // Never execute an unmodeled syscall natively; only unprefixed `exit_group` (231) is modeled.
+        // Never execute an unmodeled syscall natively; only unprefixed `write` (1) and
+        // `exit_group` (231) are modeled.
         if let Some(bytes) = exec_bytes(address) {
             let decoded = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode();
             if decoded.mnemonic() == Mnemonic::Syscall
-                && !(bytes.starts_with(&[0x0f, 0x05]) && snapshot.registers[0] == 231)
+                && !(bytes.starts_with(&[0x0f, 0x05]) && matches!(snapshot.registers[0], 1 | 231))
             {
                 stopped_syscall = Some((step_index, snapshot.registers[0], address));
                 return Ok(true);
@@ -251,7 +252,21 @@ pub fn check(
         }
         Ok(false)
     })?;
-    let Some(mismatch) = evaluate(model, &mappings, &native)? else {
+    let (stdout, stderr) = child.finish()?;
+    let outcome = evaluate(model, &mappings, &native)?;
+    let Some(mismatch) = outcome.mismatch else {
+        for (descriptor, linux, model) in [
+            ("1 (stdout)", stdout, outcome.stdout),
+            ("2 (stderr)", stderr, outcome.stderr),
+        ] {
+            let same = linux.iter().zip(&model).take_while(|(a, b)| a == b).count();
+            require!(
+                linux == model,
+                "MISMATCH: files {descriptor}: Linux wrote {} bytes, model {}; they differ from byte {same}",
+                linux.len(),
+                model.len()
+            );
+        }
         if let Some((step, rax, address)) = stopped_syscall {
             return Ok(Err(format!(
                 "UNSUPPORTED: step {step}: syscall {rax} at {address:#x}"

@@ -15,8 +15,9 @@ use std::{
     ffi::{CStr, CString},
     fmt::Write,
     fs::File,
-    os::unix::fs::FileExt,
-    thread,
+    io::{self, Read},
+    os::{fd::AsRawFd, unix::fs::FileExt},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -94,26 +95,39 @@ fn register_values(registers: &libc::user_regs_struct) -> [u64; 16] {
     ]
 }
 
+type Output = JoinHandle<io::Result<Vec<u8>>>;
+
 /// Owns the traced child, including cleanup on any early return.
 pub struct TracedChild {
     pub pid: Pid,
     // Whether waitpid has collected the child's exit status.
     reaped: bool,
+    // What the child writes to descriptors 1 and 2, read as it is written so a full pipe never
+    // blocks the child.
+    output: Option<(Output, Output)>,
 }
 impl TracedChild {
-    /// Stop at the ELF entry point after Linux loads the program.
+    /// Stop at the ELF entry point after Linux loads the program, reading from /dev/null and
+    /// with no descriptors beyond 0, 1 and 2.
     pub fn start(program: &CStr, args: &[CString]) -> Result<Self> {
         let parent = getpid();
         let arguments: Vec<_> = std::iter::once(program.as_ptr())
             .chain(args.iter().map(|arg| arg.as_ptr()))
             .chain([std::ptr::null()])
             .collect();
+        let null = File::open("/dev/null")?;
+        let (stdout, stdout_writer) = io::pipe()?;
+        let (stderr, stderr_writer) = io::pipe()?;
         // SAFETY: the child only makes async-signal-safe syscalls, then stops/execs/exits.
         let pid = match unsafe { fork()? } {
             ForkResult::Parent { child } => child,
             ForkResult::Child => unsafe {
                 if nix::sys::prctl::set_pdeathsig(Signal::SIGKILL).is_err()
                     || getppid() != parent
+                    || libc::dup2(null.as_raw_fd(), 0) < 0
+                    || libc::dup2(stdout_writer.as_raw_fd(), 1) < 0
+                    || libc::dup2(stderr_writer.as_raw_fd(), 2) < 0
+                    || libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) < 0
                     || ptrace::traceme().is_err()
                 {
                     libc::_exit(120);
@@ -122,7 +136,18 @@ impl TracedChild {
                 libc::_exit(121);
             },
         };
-        let mut child = Self { pid, reaped: false };
+        drop((null, stdout_writer, stderr_writer));
+        let read = |mut pipe: io::PipeReader| {
+            thread::spawn(move || {
+                let mut bytes = vec![];
+                pipe.read_to_end(&mut bytes).map(|_| bytes)
+            })
+        };
+        let mut child = Self {
+            pid,
+            reaped: false,
+            output: Some((read(stdout), read(stderr))),
+        };
         ensure!(
             child.wait()? == WaitStatus::Stopped(pid, Signal::SIGTRAP),
             "child did not enter tracing stop; check the program and ptrace permissions"
@@ -244,13 +269,26 @@ impl TracedChild {
         }
         Ok(snapshots)
     }
+
+    /// Everything the child wrote to descriptors 1 and 2, ending it first if it is still
+    /// running: until then it holds the pipes open.
+    pub fn finish(mut self) -> Result<(Vec<u8>, Vec<u8>)> {
+        self.end();
+        let (stdout, stderr) = self.output.take().unwrap();
+        Ok((stdout.join().unwrap()?, stderr.join().unwrap()?))
+    }
+
+    fn end(&mut self) {
+        if !self.reaped {
+            let _ = kill(self.pid, Signal::SIGKILL);
+            while waitpid(self.pid, None) == Err(Errno::EINTR) {}
+            self.reaped = true;
+        }
+    }
 }
 
 impl Drop for TracedChild {
     fn drop(&mut self) {
-        if !self.reaped {
-            let _ = kill(self.pid, Signal::SIGKILL);
-            while waitpid(self.pid, None) == Err(Errno::EINTR) {}
-        }
+        self.end();
     }
 }

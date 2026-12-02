@@ -87,6 +87,13 @@ structure Mismatch where
   decoded : Bool
   deriving ToJson
 
+-- The first mismatch, if any, and what the model wrote to descriptors 1 and 2 in the steps before it.
+structure Outcome where
+  mismatch : Option Mismatch
+  stdout : List Nat
+  stderr : List Nat
+  deriving ToJson
+
 def registerOrder : Array Reg := #[.rax, .rbx, .rcx, .rdx, .rsi, .rdi, .rbp, .rsp,
   .r8, .r9, .r10, .r11, .r12, .r13, .r14, .r15]
 def xmmOrder : Array Xmm := #[.xmm0, .xmm1, .xmm2, .xmm3, .xmm4, .xmm5, .xmm6, .xmm7,
@@ -157,9 +164,10 @@ def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array
     settled := settled.push { mapping with bytes }
   return (settled, writes)
 
-def evaluate (request : Request) : Option Mismatch := Id.run do
+def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let mut current := machine mappings request.start
+  let mut mismatch := none
   for observed in request.steps, index in [1:request.steps.size + 1] do
     let outcome := match current.status with
       | .running address => decodeOutcome current.code address
@@ -171,10 +179,11 @@ def evaluate (request : Request) : Option Mismatch := Id.run do
     let (settled, writes) := settle mappings next.memory
     let model := snapshot next writes
     if outcome == .rejected || model != observed then
-      return some { step := index, model, decoded := outcome != .rejected }
+      mismatch := some { step := index, model, decoded := outcome != .rejected }
+      break
     mappings := settled
-    current := machine mappings model
-  return none
+    current := { machine mappings model with files := next.files }
+  return { mismatch, stdout := (current.files 1#32).map (·.val), stderr := (current.files 2#32).map (·.val) }
 
 def layout (file : ByteArray) : Option Layout :=
   Exe.layout {
