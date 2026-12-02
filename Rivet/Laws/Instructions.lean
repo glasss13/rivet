@@ -6,7 +6,7 @@ import all Rivet.Interpreter.Memory
 import all Rivet.Laws.Block
 -- Instruction contracts: one `Block` per modeled operation, proved against `step`. The contract for
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
--- call's, `Contract.exitGroup` or `Contract.write`.
+-- call's, `Contract.sysExitGroup` or `Contract.sysWrite`.
 @[expose] public section
 namespace Rivet
 
@@ -792,7 +792,7 @@ theorem Contract.ret (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   simp_all [MachineState.write, stepOp]
 
-theorem Contract.exitGroup (address : BitVec 64) (initial : MachineState)
+theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
@@ -806,7 +806,7 @@ theorem Contract.exitGroup (address : BitVec 64) (initial : MachineState)
 
 -- Linux writes some of the bytes, at most `count`, or none and returns an error. The descriptor is
 -- the low 32 bits of `rdi`.
-theorem Contract.write (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
+theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)

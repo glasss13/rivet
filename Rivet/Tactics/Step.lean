@@ -76,15 +76,15 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       let number ← scope.walk (mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rax))
       match ← getBitVecValue? number.expr with
       | some ⟨_, value⟩ =>
-        if value.toNat == 231 then pure ``Rivet.Contract.exitGroup
-        else if value.toNat == 1 then pure ``Rivet.Contract.write
+        if value.toNat == 231 then pure ``Rivet.Contract.sysExitGroup
+        else if value.toNat == 1 then pure ``Rivet.Contract.sysWrite
         else throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. \
             It models only `exit_group`, 231, and `write`, 1."
       | none => throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
           Rivet models only `exit_group` and `write`: `rax` must be 231 or 1 here."
     | _ => throwError "rivet_step: unsupported operation {operation}"
   -- `write`'s descriptor is passed read back, so its files update is stated without the state before it.
-  if name == ``Rivet.Contract.write then
+  if name == ``Rivet.Contract.sysWrite then
     let rdi := mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rdi)
     return (name, #[(← scope.walk (← mkAppM ``BitVec.setWidth #[toExpr (32 : Nat), rdi])).expr])
   return (name, if ctor == ``Op.binary then args.extract 1 3 else args)
@@ -383,7 +383,7 @@ open Step in
   let (name, operands) ← contractFor scope old pc operation
   -- A step that splits the proof in two says so.
   let isBranch := operation.isAppOfArity ``Op.jcc 2
-  let isWrite := name == ``Rivet.Contract.write
+  let isWrite := name == ``Rivet.Contract.sysWrite
   if isBranch && condition?.isNone then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is a conditional jump. \
       Step it with `rivet_step if h`: it splits the proof in two, `taken` and `fallthrough`, with its \
