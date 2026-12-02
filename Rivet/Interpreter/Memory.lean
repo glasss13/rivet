@@ -20,10 +20,14 @@ def Memory.storeBytes (memory : Memory) (base : BitVec 64) (length : Nat) (bytes
 def readSlice (memory : Memory) (base : BitVec 64) (length : Nat) : List (Fin 256) :=
   (List.range length).map fun offset => memory (base + BitVec.ofNat 64 offset)
 
+private def allPermitted (permission : BitVec 64 → Bool) (base : BitVec 64) : Nat → Nat → Bool
+  | _, 0 => true
+  | offset, remaining + 1 =>
+    permission (base + BitVec.ofNat 64 offset) && allPermitted permission base (offset + 1) remaining
+
 -- An access that would wrap past 2^64 is never permitted.
 @[no_expose, irreducible] def permits (permission : BitVec 64 → Bool) (base : BitVec 64) (length : Nat) : Bool :=
-  base.toNat + length ≤ 2^64 &&
-    (List.range length).all (fun offset => permission (base + BitVec.ofNat 64 offset))
+  base.toNat + length ≤ 2^64 && allPermitted permission base 0 length
 
 -- A region does not wrap: a mapping that crossed 2^64 would be two regions. Made only by
 -- `Region.root` and `Region.part`.

@@ -259,13 +259,14 @@ pub fn check(
             ("1 (stdout)", stdout, outcome.stdout),
             ("2 (stderr)", stderr, outcome.stderr),
         ] {
-            let same = linux.iter().zip(&model).take_while(|(a, b)| a == b).count();
-            require!(
-                linux == model,
-                "MISMATCH: files {descriptor}: Linux wrote {} bytes, model {}; they differ from byte {same}",
-                linux.len(),
-                model.len()
-            );
+            if linux != model {
+                let same = linux.iter().zip(&model).take_while(|(a, b)| a == b).count();
+                return Ok(Err(format!(
+                    "MISMATCH: files {descriptor}: Linux wrote {} bytes, model {}; they differ from byte {same}",
+                    linux.len(),
+                    model.len()
+                )));
+            }
         }
         if let Some((step, rax, address)) = stopped_syscall {
             return Ok(Err(format!(
@@ -309,7 +310,11 @@ pub fn check(
         .collect();
     Ok(Err(match instruction {
         Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => {
-            format!("UNSUPPORTED: step {step}: syscall {rax} at {address:#x}")
+            if rax == 1 {
+                format!("UNSUPPORTED: step {step}: syscall 1 (unreadable buffer) at {address:#x}")
+            } else {
+                format!("UNSUPPORTED: step {step}: syscall {rax} at {address:#x}")
+            }
         }
         Some(instruction) if !mismatch.decoded => {
             format!("UNSUPPORTED: step {step}: instruction `{instruction}` at {address:#x}")

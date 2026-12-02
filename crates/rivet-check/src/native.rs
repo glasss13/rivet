@@ -122,11 +122,18 @@ impl TracedChild {
         let pid = match unsafe { fork()? } {
             ForkResult::Parent { child } => child,
             ForkResult::Child => unsafe {
+                let redirect = |src: i32, dst: i32| {
+                    if src == dst {
+                        libc::fcntl(dst, libc::F_SETFD, 0) < 0
+                    } else {
+                        libc::dup2(src, dst) < 0
+                    }
+                };
                 if nix::sys::prctl::set_pdeathsig(Signal::SIGKILL).is_err()
                     || getppid() != parent
-                    || libc::dup2(null.as_raw_fd(), 0) < 0
-                    || libc::dup2(stdout_writer.as_raw_fd(), 1) < 0
-                    || libc::dup2(stderr_writer.as_raw_fd(), 2) < 0
+                    || redirect(null.as_raw_fd(), 0)
+                    || redirect(stdout_writer.as_raw_fd(), 1)
+                    || redirect(stderr_writer.as_raw_fd(), 2)
                     || libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) < 0
                     || ptrace::traceme().is_err()
                 {
@@ -275,7 +282,8 @@ impl TracedChild {
     pub fn finish(mut self) -> Result<(Vec<u8>, Vec<u8>)> {
         self.end();
         let (stdout, stderr) = self.output.take().unwrap();
-        Ok((stdout.join().unwrap()?, stderr.join().unwrap()?))
+        let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+        Ok((stdout?, stderr?))
     }
 
     fn end(&mut self) {
@@ -290,5 +298,9 @@ impl TracedChild {
 impl Drop for TracedChild {
     fn drop(&mut self) {
         self.end();
+        if let Some((stdout, stderr)) = self.output.take() {
+            let _ = stdout.join();
+            let _ = stderr.join();
+        }
     }
 }
