@@ -183,8 +183,6 @@ Kernel.Writes.reads (w : k.Writes r) : k.Reads r
 same.read (h : r.Has p n) : readBytes m₁ p n = readBytes m₂ p n
 same.readSlice (h : r.Has p n) : readSlice m₁ p n = readSlice m₂ p n
 
-readSlice_append m p a b : readSlice m p (a + b) = readSlice m p a ++ readSlice m (p + BitVec.ofNat 64 a) b
-
 Memory.readBytes_storeBytes_outside m bytes
   (outside : addr.toNat + sz ≤ base.toNat ∨ base.toNat + len ≤ addr.toNat)
   (fits : addr.toNat + sz ≤ 2^64) :
