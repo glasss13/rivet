@@ -6,7 +6,7 @@ import all Rivet.Interpreter.Memory
 import all Rivet.Laws.Block
 -- Instruction contracts: one `Block` per modeled operation, proved against `step`. The contract for
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
--- call's, `Contract.sysExitGroup` or `Contract.sysWrite`.
+-- call's, `Contract.sysExitGroup`, `Contract.sysWrite` or `Contract.sysRead`.
 @[expose] public section
 namespace Rivet
 
@@ -820,7 +820,9 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
         (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ (count = 0#64 ∨ returned ≠ 0#64)) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           files := fun other =>
-            if other = descriptor then initial.files descriptor ++ readSlice initial.memory buffer returned.toNat
+            if other = descriptor then
+              { initial.files descriptor with
+                written := (initial.files descriptor).written ++ readSlice initial.memory buffer returned.toNat }
             else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
@@ -848,6 +850,66 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
     split <;> simp_all
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [writeReturns]
+
+theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 0#64)
+    (named : (initial.registers .rdi).setWidth 32 = descriptor)
+    (writable : permits initial.kernel.writable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
+    let buffer := initial.registers .rsi
+    let count := initial.registers .rdx
+    let unread := (initial.files descriptor).unread
+    Block initial { registers := [.rax, .rcx, .r11]
+                    memory := [(buffer.toNat, buffer.toNat + count.toNat)]
+                    files := true } (fun final =>
+      (∃ rcx r11 returned,
+        (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ returned.toNat ≤ unread.length ∧
+          (count = 0#64 ∨ unread = [] ∨ returned ≠ 0#64)) ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          memory := initial.memory.storeBytes buffer count.toNat
+            (bytesAt (unread.take returned.toNat) buffer initial.memory)
+          files := fun other =>
+            if other = descriptor then { initial.files descriptor with unread := unread.drop returned.toNat }
+            else initial.files other
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
+    · exact fun code =>
+        ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl,
+          (store_except initial _ _ _ code).sameMemory,
+          fun _ _ => rfl, fun _ out => by simp at out, code⟩
+    · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl,
+        fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  subst named
+  simp only [stepOp, number, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  have allowed : readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length
+      (initial.registers .rdx)
+      (if readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length
+          (initial.registers .rdx) choice.returned = true then choice.returned
+        else 0xfffffffffffffffb#64) = true := by
+    split <;> simp_all [readReturns]
+  generalize (if readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length
+      (initial.registers .rdx) choice.returned = true then choice.returned
+    else 0xfffffffffffffffb#64) = returned at allowed ⊢
+  by_cases failed : 0xfffffffffffff001#64 ≤ returned
+  · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
+    have kept : initial.memory.storeBytes (initial.registers .rsi) (initial.registers .rdx).toNat
+        (bytesAt [] (initial.registers .rsi) initial.memory) = initial.memory := by
+      funext other
+      simp [Memory.storeBytes, bytesAt]
+    simp only [failed, ite_true, List.take_zero, List.drop_zero, kept, MachineState.write]
+    congr 1
+    funext other
+    split <;> simp_all
+  · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
+    simp_all [readReturns, or_assoc]
 
 theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initial : MachineState)
     {length : Nat}

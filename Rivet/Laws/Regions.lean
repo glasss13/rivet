@@ -258,6 +258,13 @@ theorem nested {c inner : Changes} {t u : MachineState} {earlier : Memory} (kept
 
 end Changes.Same
 
+-- A store of no bytes is no store: a `read` of zero bytes leaves no memory to place.
+@[rivet] theorem Memory.storeBytes_zero (memory : Memory) (base : BitVec 64) (bytes : Memory) :
+    memory.storeBytes base 0 bytes = memory := by
+  funext address
+  simp only [Memory.storeBytes, Nat.add_zero]
+  split <;> first | omega | rfl
+
 -- A pointer as an expression plus a literal number of bytes, as words: `rsp - 8#64` is `rsp` plus
 -- `2^64 - 8`. Two pointers off one expression are then a literal number of bytes apart.
 namespace Offset

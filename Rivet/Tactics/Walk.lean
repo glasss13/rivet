@@ -83,9 +83,20 @@ meta structure Walk where
   used : IO.Ref (Array (Expr × Expr × Expr))
   skipped : IO.Ref (Array (Expr × Expr × MessageData))
 
+-- What is read of one descriptor: its file, `state.files d`, or the file's unread or written bytes.
+-- The state's files and the descriptor.
+meta def descriptor? (e : Expr) : Option (Expr × Expr) :=
+  let file := if e.isAppOfArity ``File.unread 1 || e.isAppOfArity ``File.written 1 then e.appArg! else e
+  if file.isAppOfArity ``MachineState.files 2 then some (file.appFn!, file.appArg!) else none
+
+-- `e = e'`, where `e'` is `e` with its descriptor replaced by an equal one.
+private meta def congrDescriptor (e equal : Expr) : MetaM Expr := do
+  if e.isAppOfArity ``MachineState.files 2 then mkCongrArg e.appFn! equal
+  else mkCongrArg e.appFn! (← mkCongrArg e.appArg!.appFn! equal)
+
 private meta def bucket (lhs : Expr) :=
   if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
-  else if lhs.isAppOfArity ``MachineState.files 2 then lhs.appFn!
+  else if let some (files, _) := descriptor? lhs then files
   else lhs
 
 meta def rangeType : MetaM Expr := mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]
@@ -118,7 +129,7 @@ meta def location? (e : Expr) : Option Expr :=
   if register e then some (e.getArg! 0)
   else if e.isAppOfArity ``BitVec.setWidth 3 && register (e.getArg! 2) then some ((e.getArg! 2).getArg! 0)
   else if e.isAppOfArity ``readBytes 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
-  else if e.isAppOfArity ``MachineState.files 2 then some (e.getArg! 0)
+  else if let some (files, _) := descriptor? e then some files.appArg!
   else if [``MachineState.status, ``MachineState.zeroFlag, ``MachineState.carryFlag, ``MachineState.signFlag,
       ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
   else none
@@ -293,14 +304,14 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
           let eq ← mkCongr (← mkCongrArg (mkApp lhs.getAppFn memory) (← pointer.getProof' addr))
             (← length.getProof' size)
           proof ← mkEqTrans (← mkEqSymm eq) proof
-      else if lhs.isAppOfArity ``MachineState.files 2 then
-        unless sub.isAppOfArity ``MachineState.files 2 do continue
-        let desc := lhs.appArg!
+      else if let some (_, desc) := descriptor? lhs then
+        let some (_, asked) := descriptor? sub | continue
+        unless sub.getAppFn == lhs.getAppFn do continue
         let descriptor ← w.walk desc rank
-        unless ← Places.same descriptor.expr sub.appArg! do continue
+        unless ← Places.same descriptor.expr asked do continue
         if let some equal := descriptor.proof? then
-          proof ← mkEqTrans (← mkEqSymm (← mkCongrArg lhs.appFn! equal)) proof
-      else if sub.isAppOfArity ``MachineState.files 2 then
+          proof ← mkEqTrans (← mkEqSymm (← congrDescriptor lhs equal)) proof
+      else if (descriptor? sub).isSome then
         continue
       let right ← w.walk rhs rank
       if (right.expr.find? (· == sub)).isSome then
@@ -403,7 +414,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
         continue
       let candidate := (source, lhs, rhs)
       if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 ||
-          lhs.isAppOfArity ``MachineState.files 2 then reads := reads.push candidate
+          (descriptor? lhs).isSome then reads := reads.push candidate
       else if lhs.isAppOfArity ``BitVec.setWidth 3 then low := low.push candidate
       else plain := plain.push candidate
   let mut candidates := {}

@@ -125,7 +125,7 @@ def machine (mappings : Array Mapping) (observed : Snapshot) : MachineState wher
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
     if mapping.holds address then mapping.access else access⟩
-  files _ := []
+  files _ := ⟨[], []⟩
   status := observed.status.toExecution
 
 inductive DecodeOutcome where
@@ -183,7 +183,9 @@ def evaluate (request : Request) : Outcome := Id.run do
       break
     mappings := settled
     current := { machine mappings model with files := next.files }
-  return { mismatch, stdout := (current.files 1#32).map (·.val), stderr := (current.files 2#32).map (·.val) }
+  return { mismatch
+           stdout := (current.files 1#32).written.map (·.val)
+           stderr := (current.files 2#32).written.map (·.val) }
 
 def layout (file : ByteArray) : Option Layout :=
   Exe.layout {
