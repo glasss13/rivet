@@ -64,16 +64,17 @@ theorem fill (dst : Region) (s : MachineState) (loaded : s.Holds code) (writes :
 
 Executes instructions at the current PC:
 - `rivet_step` / `rivet_step as t` / `rivet_step if h` / `rivet_step as t if h`
-- `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches and `write`).
+- `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches, `write` and `read`).
 
 Details:
 - Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout args stack s`.
 - `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_files`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
 - Every store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes p n (littleEndianAt v p)`.
-- Conditional jumps (`jcc`) and `write` require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch or a `write`.
+- Conditional jumps (`jcc`), `write` and `read` require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch, a `write` or a `read`.
 - `ret` sets `status = .running (readBytes m rsp 8)`.
 - `syscall` dispatches on `rax`, which must trace back to a literal (e.g. `mov eax, 231` or `s.registers .rax = 231#64`). `exit_group` (231) sets `status = .exited ((t.registers .rdi).setWidth 8)` and ends execution (`exact Block.done`).
-- `write` (1) assumes a returning call (no `SIGPIPE`/indefinite blocking, and no 0-byte return when `rdx > 0`). It needs `r.Has rsi rdx.toNat` and `Reads` (0-length writes need none); the descriptor is `d := (rdi).setWidth 32` (write literals as `1#32`). It sets `rax` to a fresh `ret` (use `rivet_step as u if h`, then `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `t.files d = s.files d ++ readSlice s.memory rsi ret.toNat`, and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the files unchanged. To carry `readSlice m rsi ret.toNat` across later stores, state `have : r.Has rsi ret.toNat := has.part (Nat.le_refl _) (by rivet_arith [h])`; unequal symbolic descriptors close with `rivet_arith [ne]`. The block's change must list `.rax, .rcx, .r11` and `files := true` (`Contract.sysWrite`).
+- `write` (1) assumes a returning call (no `SIGPIPE`/indefinite blocking, and no 0-byte return when `rdx > 0`). It needs `r.Has rsi rdx.toNat` and `Reads` (0-length writes need none); the descriptor is `d := (rdi).setWidth 32` (write literals as `1#32`). It sets `rax` to a fresh `ret` (use `rivet_step as u if h`, then `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `(t.files d).written = (s.files d).written ++ readSlice s.memory rsi ret.toNat` (`unread` unchanged), and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the files unchanged. To carry `readSlice m rsi ret.toNat` across later stores, state `have : r.Has rsi ret.toNat := has.part (Nat.le_refl _) (by rivet_arith [h])`; unequal symbolic descriptors close with `rivet_arith [ne]`. The block's change must list `.rax, .rcx, .r11` and `files := true` (`Contract.sysWrite`).
+- `read` (0) assumes a returning call, as `write`, and a 0-byte return only at the end of the file (`unread = []`) or when `rdx = 0`. It needs `r.Has rsi rdx.toNat` and `Writes` (0-length reads need none); the descriptor is `d` as for `write`. It sets `rax`, `rcx`, `r11` as `write` does and splits into `read`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ ret.toNat ≤ (s.files d).unread.length ∧ (rdx = 0#64 ∨ (s.files d).unread = [] ∨ ret ≠ 0#64)` with `(t.files d).unread = ((s.files d).unread).drop ret.toNat` (`written` unchanged), and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with memory and files unchanged. Every `read` names a store `mₙ` of `rdx.toNat` bytes, `mₙ_def : mₙ = m.storeBytes rsi rdx.toNat (bytesAt ((s.files d).unread.take ret.toNat) rsi m)`: the bytes read, then the buffer as it was. Read them back with `rw [mₙ_def]; exact Memory.readSlice_stored ..`. The block's change must list `.rax, .rcx, .r11`, the buffer's region, and `files := true` (`Contract.sysRead`).
 - Memory accesses require an in-bounds `r.Has p n` and a `s.kernel.Reads r` / `s.kernel.Writes r` hypothesis (errors otherwise). State it at the block's start `s`: no instruction changes the kernel, so it holds at every step. Other side conditions try `rfl`/`decide`/`assumption`; any remainder becomes a subgoal.
 
 ### `rivet_call`
@@ -111,7 +112,7 @@ Traces the goal and listed hypotheses back to start, then runs `lia +ac` using *
 
 ## Automatic Value Tracing
 
-Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.files`, `t.files d`, `t.code`, `readBytes m p n`, `readSlice m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
+Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.files`, `t.files d`, `(t.files d).unread`, `(t.files d).written`, `t.code`, `readBytes m p n`, `readSlice m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
 
 Any hypothesis (or public field of a `Prop` `structure` hypothesis) of the form `loc = expr` at the start state—or at the end of a nested block that modified `loc`—is substituted automatically:
 
@@ -135,7 +136,7 @@ Rules:
 
 ## Memory & Regions
 
-`Memory := BitVec 64 → Fin 256`. `m.storeBytes p n bytes` overwrites `[p.toNat, p.toNat + n)`. `readBytes m p n : BitVec (8 * n)` is little-endian. Both `readBytes` and `littleEndianAt` are opaque — use the lemmas below. `readSlice m p n : List (Fin 256)` is the `n` bytes at `p` in order (not opaque).
+`Memory := BitVec 64 → Fin 256`. `m.storeBytes p n bytes` overwrites `[p.toNat, p.toNat + n)`. `readBytes m p n : BitVec (8 * n)` is little-endian. Both `readBytes` and `littleEndianAt` are opaque — use the lemmas below. `readSlice m p n : List (Fin 256)` is the `n` bytes at `p` in order (not opaque). `bytesAt bytes p rest : Memory` is `bytes` in order from `p` and, past them, `rest`.
 
 ### Regions
 
@@ -187,6 +188,10 @@ Memory.readSlice_storeBytes_outside m bytes
   (fits : addr.toNat + sz ≤ 2^64) :
   readSlice (m.storeBytes base len bytes) addr sz = readSlice m addr sz
 
+Memory.readSlice_stored m rest
+  (whole : bytes.length = sz) (inside : sz ≤ len) (fits : base.toNat + len ≤ 2^64) :
+  readSlice (m.storeBytes base len (bytesAt bytes base rest)) base sz = bytes
+
 Memory.readBytes_stored m val offset
   (start : p.toNat = stored.toNat + offset) (inside : offset + sz ≤ len)
   (fits : p.toNat + sz ≤ 2^64) :
@@ -202,13 +207,13 @@ Recipes:
 
 ## Machine, Contracts & Importer
 
-- `MachineState`: `registers`, `xmmRegisters`, `signFlag`, `zeroFlag`, `carryFlag`, `overflowFlag`, `memory`, `kernel`, `files` (`BitVec 32 → List (Fin 256)`: the bytes written to each descriptor), `status` (`ExecutionStatus.running addr | .exited code | .fault`; `code : BitVec 8` is the process's exit code). `s.returnAddress := readBytes s.memory (s.registers .rsp) 8`.
+- `MachineState`: `registers`, `xmmRegisters`, `signFlag`, `zeroFlag`, `carryFlag`, `overflowFlag`, `memory`, `kernel`, `files` (`BitVec 32 → File`: each descriptor's `File`, `{ unread, written : List (Fin 256) }`, the bytes a `read` has yet to return and the bytes written to it), `status` (`ExecutionStatus.running addr | .exited code | .fault`; `code : BitVec 8` is the process's exit code). `s.returnAddress := readBytes s.memory (s.registers .rsp) 8`.
 - `Access`: `.unmapped | .protNone | .readOnly | .readExec | .readWrite`.
 - `Kernel`: `{ access : BitVec 64 → Access }`, with projections `mapped`, `readable`, `writable`, `executable`. An instruction faults on an access `readable` / `writable` does not allow, and none changes the kernel. `Kernel.Writes` implies `Kernel.Reads`.
 - Syntax types: `Reg`, `Reg32`, `Reg16`, `Reg8`, `Xmm`, `Width`, `Address`, `Operand`, `Op`.
 - `Code := BitVec 64 → Option (Fin 256)`. Handwritten bytes: `Code.ofBytes 0x1000 [0x53, 0xc3]`.
 - Instruction specs: `Rivet.Contract.<op>` (`Contract.mov`, `Contract.add`, `Contract.cmp`, etc.). Note: `not` is `-x - 1`; `movsxd` is a sum with `if`.
-- `Op.syscall` has one spec per system call (`Contract.sysExitGroup`, `Contract.sysWrite`).
+- `Op.syscall` has one spec per system call (`Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`).
 - `step`, `execute`, `ArbitraryChoices` define `Block` (proofs never call them).
 - Importer:
   ```sh

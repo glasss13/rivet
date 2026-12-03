@@ -54,6 +54,20 @@ theorem Memory.readSlice_storeBytes_outside (memory : Memory) (bytes : Memory)
   rw [List.mem_range] at member
   exact Memory.read_storeBytes_outside (by bv_omega)
 
+-- A read of the bytes a store laid out from its start reads them.
+theorem Memory.readSlice_stored (memory rest : Memory) {bytes : List (Fin 256)} {base : BitVec 64}
+    {length size : Nat} (whole : bytes.length = size) (inside : size ≤ length)
+    (fits : base.toNat + length ≤ 2^64) :
+    readSlice (memory.storeBytes base length (bytesAt bytes base rest)) base size = bytes := by
+  subst whole
+  apply List.ext_getElem (by simp [readSlice])
+  intro offset inSlice inBytes
+  have stored : base.toNat ≤ (base + BitVec.ofNat 64 offset).toNat ∧
+      (base + BitVec.ofNat 64 offset).toNat < base.toNat + length := by bv_omega
+  have at_ : (base + BitVec.ofNat 64 offset - base).toNat = offset := by bv_omega
+  simp only [readSlice, List.getElem_map, List.getElem_range, Memory.storeBytes, stored, and_self,
+    ↓reduceIte, bytesAt, at_, List.getElem?_eq_getElem inBytes, Option.getD_some]
+
 private theorem readBytes_storeBytes_inside (memory : Memory) (bytes : Memory)
     {base address : BitVec 64} {length size : Nat}
     (start : base.toNat ≤ address.toNat)

@@ -10,6 +10,12 @@ inductive ExecutionStatus where
   | exited (code : BitVec 8)
   | fault
   deriving DecidableEq
+
+-- What a descriptor names: the bytes a `read` has yet to return, and the bytes written to it.
+structure File where
+  unread : List (Fin 256)
+  written : List (Fin 256)
+
 structure MachineState where
   registers : Reg → BitVec 64
   xmmRegisters : Xmm → BitVec 128
@@ -19,7 +25,7 @@ structure MachineState where
   overflowFlag : Bool
   memory : Memory
   kernel : Kernel
-  files : BitVec 32 → List (Fin 256)
+  files : BitVec 32 → File
   status : ExecutionStatus
 
 -- What a step does not determine: the flags an instruction leaves undefined, and what a system call
@@ -42,6 +48,13 @@ def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : Arbitrary
 -- and at most 0x7ffff000 bytes, nonzero unless `count` is zero; or an error, `-4095` to `-1`.
 def writeReturns (count returned : BitVec 64) : Bool :=
   (returned ≤ count && returned ≤ 0x7ffff000#64 && (count == 0#64 || returned != 0#64)) ||
+    0xfffffffffffff001#64 ≤ returned
+
+-- What a returning `read` of `count` bytes from a file with `available` unread bytes may return under
+-- the same assumptions: as for `write`, but at most `available`, and zero only at the end of the file.
+def readReturns (available : Nat) (count returned : BitVec 64) : Bool :=
+  (returned ≤ count && returned ≤ 0x7ffff000#64 && returned.toNat ≤ available &&
+    (count == 0#64 || available == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
 def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
@@ -326,7 +339,26 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
           files := fun other =>
-            if other = descriptor then state.files descriptor ++ readSlice state.memory buffer accepted
+            if other = descriptor then
+              { state.files descriptor with
+                written := (state.files descriptor).written ++ readSlice state.memory buffer accepted }
+            else state.files other }
+      else { state with status := .fault }
+    -- Linux `read`, number 0: the bytes it returned from the descriptor in `edi` go to `rsi`. An
+    -- unwritable buffer faults, as for `write`.
+    else if state.registers .rax == 0#64 then
+      let descriptor := (state.registers .rdi).setWidth 32
+      let buffer := state.registers .rsi
+      let count := state.registers .rdx
+      if permits state.kernel.writable buffer count.toNat then
+        let unread := (state.files descriptor).unread
+        let returned := if readReturns unread.length count choice.returned then choice.returned
+          else 0xfffffffffffffffb#64
+        let taken := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
+        next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+          memory := state.memory.storeBytes buffer count.toNat (bytesAt (unread.take taken) buffer state.memory)
+          files := fun other =>
+            if other = descriptor then { state.files descriptor with unread := unread.drop taken }
             else state.files other }
       else { state with status := .fault }
     else { state with status := .fault }

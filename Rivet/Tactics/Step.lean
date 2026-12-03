@@ -78,13 +78,15 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | some ⟨_, value⟩ =>
         if value.toNat == 231 then pure ``Rivet.Contract.sysExitGroup
         else if value.toNat == 1 then pure ``Rivet.Contract.sysWrite
+        else if value.toNat == 0 then pure ``Rivet.Contract.sysRead
         else throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. \
-            It models only `exit_group`, 231, and `write`, 1."
+            It models only `exit_group`, 231, `write`, 1, and `read`, 0."
       | none => throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
-          Rivet models only `exit_group` and `write`: `rax` must be 231 or 1 here."
+          Rivet models only `exit_group`, `write` and `read`: `rax` must be 231, 1 or 0 here."
     | _ => throwError "rivet_step: unsupported operation {operation}"
-  -- `write`'s descriptor is passed read back, so its files update is stated without the state before it.
-  if name == ``Rivet.Contract.sysWrite then
+  -- `write`'s and `read`'s descriptor is passed read back, so its files update is stated without the
+  -- state before it.
+  if name == ``Rivet.Contract.sysWrite || name == ``Rivet.Contract.sysRead then
     let rdi := mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rdi)
     return (name, #[(← scope.walk (← mkAppM ``BitVec.setWidth #[toExpr (32 : Nat), rdi])).expr])
   return (name, if ctor == ``Op.binary then args.extract 1 3 else args)
@@ -383,19 +385,21 @@ open Step in
   let (name, operands) ← contractFor scope old pc operation
   -- A step that splits the proof in two says so.
   let isBranch := operation.isAppOfArity ``Op.jcc 2
-  let isWrite := name == ``Rivet.Contract.sysWrite
+  let call? : Option (String × Name) :=
+    if name == ``Rivet.Contract.sysRead then some ("read", `read)
+    else if name == ``Rivet.Contract.sysWrite then some ("write", `written) else none
   if isBranch && condition?.isNone then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is a conditional jump. \
       Step it with `rivet_step if h`: it splits the proof in two, `taken` and `fallthrough`, with its \
       condition as `h` in each."
-  if isWrite && condition?.isNone then
-    throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `write`. \
-      Step it with `rivet_step if h`: it splits the proof in two, `written` and `failed`, with what bounds \
+  if let (some (call, tag), none) := (call?, condition?) then
+    throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `{call}`. \
+      Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`, with what bounds \
       its return value as `h` in each."
   if let some condition := condition? then
-    unless isBranch || isWrite do
+    unless isBranch || call?.isSome do
       throwError "rivet_step: `if {condition}` names a branch condition, and the instruction at \
-        0x{Fetch.hex pc} is neither a conditional jump nor a `write`"
+        0x{Fetch.hex pc} is neither a conditional jump nor a `write` or `read`"
   -- 1. The contract, with side conditions as goals; discharge what we can.
   let mut unsolved : Array MVarId := #[]
   -- Goals left open by earlier steps (unproved side conditions) stay open, after ours.
@@ -440,8 +444,8 @@ open Step in
   setGoals [next]
   let equation := mkIdent `rivet_step_equation
   let path := mkIdent `rivet_fact_path
-  -- A `write` that Linux may fail: two goals, `written` and `failed`.
-  if isWrite then evalTactic (← `(tactic| rcases $equation:ident with $equation:ident | $equation:ident))
+  -- A `write` or `read` that Linux may fail: two goals, `written` or `read`, and `failed`.
+  if call?.isSome then evalTactic (← `(tactic| rcases $equation:ident with $equation:ident | $equation:ident))
   let internal := fields.toArray.map fun field => Name.mkSimple s!"rivet_fact_{field}"
   let locations : Array (TSyntax `term) := internal.map (⟨mkIdent ·⟩)
   let mut stepped := #[]
@@ -515,7 +519,7 @@ open Step in
     if let (some condition, some decl) := (condition?, lctx.findFromUserName? `rivet_fact_path) then
       goal ← goal.rename decl.fvarId condition
     if isBranch then goal.setTag (if index == 0 then `taken else `fallthrough)
-    if isWrite then goal.setTag (if index == 0 then `written else `failed)
+    if let some (_, tag) := call? then goal.setTag (if index == 0 then tag else `failed)
     goal.modifyLCtx fun ctx => ctx.foldl (init := { auxDeclToFullName := ctx.auxDeclToFullName }) LocalContext.addDecl
     finished := finished.push goal
   closeStep mainGoal (finished ++ unsolved)

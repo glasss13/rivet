@@ -20,6 +20,10 @@ def Memory.storeBytes (memory : Memory) (base : BitVec 64) (length : Nat) (bytes
 def readSlice (memory : Memory) (base : BitVec 64) (length : Nat) : List (Fin 256) :=
   (List.range length).map fun offset => memory (base + BitVec.ofNat 64 offset)
 
+-- `bytes` in order from `base`; past them, what `rest` holds.
+def bytesAt (bytes : List (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
+  fun address => bytes[(address - base).toNat]?.getD (rest address)
+
 private def allPermitted (permission : BitVec 64 → Bool) (base : BitVec 64) : Nat → Nat → Bool
   | _, 0 => true
   | offset, remaining + 1 =>
