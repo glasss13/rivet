@@ -889,6 +889,11 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
   rw [one fetched location choice]
   subst named
   simp only [stepOp, number, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  have arrayBytes (l : List (Fin 256)) :
+      Internal.arrayAt l.toArray (initial.registers .rsi) initial.memory =
+        bytesAt l (initial.registers .rsi) initial.memory := by
+    funext address; simp [Internal.arrayAt, bytesAt]
+  simp only [arrayBytes]
   have allowed : readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length
       (initial.registers .rdx)
       (if readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length

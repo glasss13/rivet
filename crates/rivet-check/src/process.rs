@@ -315,11 +315,10 @@ pub fn check(
         })
         .collect();
     Ok(Err(match instruction {
-        Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => match rax {
-            0 => format!("UNSUPPORTED: step {step}: syscall 0 (unwritable buffer) at {address:#x}"),
-            1 => format!("UNSUPPORTED: step {step}: syscall 1 (unreadable buffer) at {address:#x}"),
-            _ => format!("UNSUPPORTED: step {step}: syscall {rax} at {address:#x}"),
-        },
+        Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => {
+            let buffer = if rax == 0 { "unwritable" } else { "unreadable" };
+            format!("UNSUPPORTED: step {step}: syscall {rax} ({buffer} buffer) at {address:#x}")
+        }
         Some(instruction) if !mismatch.decoded => {
             format!("UNSUPPORTED: step {step}: instruction `{instruction}` at {address:#x}")
         }

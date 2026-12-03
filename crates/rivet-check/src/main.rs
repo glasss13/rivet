@@ -12,7 +12,7 @@ use std::{
     ffi::OsString,
     io::{IsTerminal, Read},
     path::Path,
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
     time::Duration,
 };
 use subprocess::{Exec, Redirection};
@@ -93,6 +93,7 @@ fn run(args: Arguments) -> Result<u8> {
     ensure!(
         Command::new("lake")
             .args(["build", "model"])
+            .stdin(Stdio::null())
             .current_dir(root)
             .status()?
             .success(),

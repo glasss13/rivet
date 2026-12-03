@@ -15,7 +15,7 @@ use std::{
     ffi::{CStr, CString},
     fmt::Write,
     fs::File,
-    io::{self, Read, Seek, Write as _},
+    io::{self, Read, Seek},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::FileExt,
@@ -124,12 +124,14 @@ impl TracedChild {
             .chain(args.iter().map(|arg| arg.as_ptr()))
             .chain([std::ptr::null()])
             .collect();
-        let mut mem = memfd(c"stdin")?;
-        mem.write_all(stdin)?;
+        let mem = memfd(c"stdin")?;
+        mem.write_all_at(stdin, 0)?;
+        // Reopen read-only: a writable fd 0 would let `write(0, ...)` overwrite unread input,
+        // which the model keeps separate from `written`.
         let input = File::open(format!("/proc/self/fd/{}", mem.as_raw_fd()))?;
-        drop(mem);
         let stdout = memfd(c"stdout")?;
         let stderr = memfd(c"stderr")?;
+        drop(mem);
         // SAFETY: the child only makes async-signal-safe syscalls, then stops/execs/exits.
         let pid = match unsafe { fork()? } {
             ForkResult::Parent { child } => child,
