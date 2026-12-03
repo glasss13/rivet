@@ -22,8 +22,11 @@ def readSlice (memory : Memory) (base : BitVec 64) (length : Nat) : List (Fin 25
 
 -- `bytes` in order from `base`; past them, what `rest` holds.
 def bytesAt (bytes : List (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
-  let array := bytes.toArray
-  fun address => array[(address - base).toNat]?.getD (rest address)
+  fun address => bytes[(address - base).toNat]?.getD (rest address)
+
+-- Array-backed form of `bytesAt` so `stepOp` converts once per `read`, not per address lookup.
+def Internal.arrayAt (bytes : Array (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
+  fun address => bytes[(address - base).toNat]?.getD (rest address)
 
 private def allPermitted (permission : BitVec 64 → Bool) (base : BitVec 64) : Nat → Nat → Bool
   | _, 0 => true

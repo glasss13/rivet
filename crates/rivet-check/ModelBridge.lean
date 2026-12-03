@@ -73,11 +73,13 @@ structure Snapshot where
   writes : Array (Nat × Nat)
   deriving BEq, FromJson, ToJson
 
--- The memory Linux mapped, the state it started in, and the state it reached after each instruction.
+-- The memory Linux mapped, the state it started in, the state it reached after each instruction, and
+-- the bytes it gave descriptor 0 to read.
 structure Request where
   mappings : Array Mapping
   start : Snapshot
   steps : Array Snapshot
+  stdin : ByteArray
   deriving FromJson
 
 -- The first step whose state the model computes differently, and whether its instruction decoded.
@@ -113,7 +115,7 @@ def snapshot (state : MachineState) (writes : Array (Nat × Nat)) : Snapshot whe
 @[inline] def Mapping.holds (mapping : Mapping) (address : BitVec 64) : Bool :=
   mapping.base ≤ address.toNat && address.toNat < mapping.base + mapping.bytes.size
 
-def machine (mappings : Array Mapping) (observed : Snapshot) : MachineState where
+def machine (mappings : Array Mapping) (observed : Snapshot) (files : BitVec 32 → File) : MachineState where
   registers register := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
   xmmRegisters register := BitVec.ofNat 128
     (observed.xmmRegisters[xmmOrder.toList.idxOf register]!.foldr (fun word value => word + 2^32 * value) 0)
@@ -125,7 +127,7 @@ def machine (mappings : Array Mapping) (observed : Snapshot) : MachineState wher
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
     if mapping.holds address then mapping.access else access⟩
-  files _ := ⟨[], []⟩
+  files
   status := observed.status.toExecution
 
 inductive DecodeOutcome where
@@ -166,7 +168,9 @@ def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array
 
 def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
-  let mut current := machine mappings request.start
+  let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
+  let mut current := machine mappings request.start fun descriptor =>
+    if descriptor == 0#32 then ⟨stdin, []⟩ else ⟨[], []⟩
   let mut mismatch := none
   for observed in request.steps, index in [1:request.steps.size + 1] do
     let outcome := match current.status with
@@ -182,7 +186,7 @@ def evaluate (request : Request) : Outcome := Id.run do
       mismatch := some { step := index, model, decoded := outcome != .rejected }
       break
     mappings := settled
-    current := { machine mappings model with files := next.files }
+    current := machine mappings model next.files
   return { mismatch
            stdout := (current.files 1#32).written.map (·.val)
            stderr := (current.files 2#32).written.map (·.val) }

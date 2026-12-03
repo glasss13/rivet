@@ -41,7 +41,7 @@ pub struct Mapping {
     #[serde(serialize_with = "hex")]
     pub bytes: Vec<u8>,
 }
-fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     let mut text = String::with_capacity(2 * bytes.len());
     for byte in bytes {
         write!(text, "{byte:02x}").unwrap();
@@ -116,17 +116,22 @@ pub struct TracedChild {
     stderr: File,
 }
 impl TracedChild {
-    /// Stop at the ELF entry point after Linux loads the program, reading from /dev/null and
-    /// with no descriptors beyond 0, 1 and 2.
-    pub fn start(program: &CStr, args: &[CString]) -> Result<Self> {
+    /// Stop at the ELF entry point after Linux loads the program, reading `stdin` from a
+    /// read-only descriptor 0 and with no descriptors beyond 0, 1 and 2.
+    pub fn start(program: &CStr, args: &[CString], stdin: &[u8]) -> Result<Self> {
         let parent = getpid();
         let arguments: Vec<_> = std::iter::once(program.as_ptr())
             .chain(args.iter().map(|arg| arg.as_ptr()))
             .chain([std::ptr::null()])
             .collect();
-        let null = File::open("/dev/null")?;
+        let mem = memfd(c"stdin")?;
+        mem.write_all_at(stdin, 0)?;
+        // Reopen read-only: a writable fd 0 would let `write(0, ...)` overwrite unread input,
+        // which the model keeps separate from `written`.
+        let input = File::open(format!("/proc/self/fd/{}", mem.as_raw_fd()))?;
         let stdout = memfd(c"stdout")?;
         let stderr = memfd(c"stderr")?;
+        drop(mem);
         // SAFETY: the child only makes async-signal-safe syscalls, then stops/execs/exits.
         let pid = match unsafe { fork()? } {
             ForkResult::Parent { child } => child,
@@ -140,7 +145,7 @@ impl TracedChild {
                 };
                 if nix::sys::prctl::set_pdeathsig(Signal::SIGKILL).is_err()
                     || getppid() != parent
-                    || redirect(null.as_raw_fd(), 0)
+                    || redirect(input.as_raw_fd(), 0)
                     || redirect(stdout.as_raw_fd(), 1)
                     || redirect(stderr.as_raw_fd(), 2)
                     || libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) < 0
@@ -152,7 +157,7 @@ impl TracedChild {
                 libc::_exit(121);
             },
         };
-        drop(null);
+        drop(input);
         let mut child = Self {
             pid,
             reaped: false,

@@ -355,8 +355,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let returned := if readReturns unread.length count choice.returned then choice.returned
           else 0xfffffffffffffffb#64
         let taken := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
+        let bytes := (unread.take taken).toArray
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
-          memory := state.memory.storeBytes buffer count.toNat (bytesAt (unread.take taken) buffer state.memory)
+          memory := state.memory.storeBytes buffer count.toNat (Internal.arrayAt bytes buffer state.memory)
           files := fun other =>
             if other = descriptor then { state.files descriptor with unread := unread.drop taken }
             else state.files other }
