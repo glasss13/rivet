@@ -10,6 +10,7 @@ use native::{Mapping, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
+    io::{IsTerminal, Read},
     path::Path,
     process::{Command, ExitCode},
     time::Duration,
@@ -31,6 +32,8 @@ struct Request<'a> {
     mappings: &'a [Mapping],
     start: &'a Snapshot,
     steps: &'a [Snapshot],
+    #[serde(serialize_with = "native::hex")]
+    stdin: &'a [u8],
 }
 
 // The first step whose state the model computes differently, and whether its instruction decoded.
@@ -49,11 +52,17 @@ struct Outcome {
     stderr: Vec<u8>,
 }
 
-fn evaluate(model: &Path, mappings: &[Mapping], native: &[Snapshot]) -> Result<Outcome> {
+fn evaluate(
+    model: &Path,
+    mappings: &[Mapping],
+    native: &[Snapshot],
+    stdin: &[u8],
+) -> Result<Outcome> {
     let request = Request {
         mappings,
         start: &native[0],
         steps: &native[1..],
+        stdin,
     };
     let job = Exec::cmd(model)
         .stdin(serde_json::to_vec(&request)?)
@@ -90,9 +99,19 @@ fn run(args: Arguments) -> Result<u8> {
         "Lean model build failed"
     );
 
+    let mut stdin = vec![];
+    if !std::io::stdin().is_terminal() {
+        std::io::stdin().read_to_end(&mut stdin)?;
+    }
     let (program, program_args) = args.command.split_first().unwrap();
     Ok(
-        match process::check(&model, Path::new(program), program_args, args.max_steps)? {
+        match process::check(
+            &model,
+            Path::new(program),
+            program_args,
+            &stdin,
+            args.max_steps,
+        )? {
             Ok(outcome) => {
                 println!("PASS: {outcome}");
                 0

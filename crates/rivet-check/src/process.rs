@@ -198,6 +198,7 @@ pub fn check(
     model: &Path,
     path: &Path,
     args: &[OsString],
+    stdin: &[u8],
     max_steps: usize,
 ) -> Result<Result<String, String>> {
     let file = fs::read(path)?;
@@ -221,7 +222,7 @@ pub fn check(
     let expected_args: Vec<_> = std::iter::once(program.as_bytes())
         .chain(args.iter().map(|arg| arg.as_bytes()))
         .collect();
-    let mut child = TracedChild::start(&program, &args)?;
+    let mut child = TracedChild::start(&program, &args, stdin)?;
     let mappings = match starts(&layout, &file, &expected_args, child.pid)? {
         Ok(mappings) => mappings,
         Err(reason) => return Ok(Err(format!("MISMATCH: Starts.{reason}"))),
@@ -243,12 +244,13 @@ pub fn check(
         let Status::Running { address } = snapshot.status else {
             return Ok(true);
         };
-        // Never execute an unmodeled syscall natively; only unprefixed `write` (1) and
-        // `exit_group` (231) are modeled.
+        // Never execute an unmodeled syscall natively; only unprefixed `read` (0), `write` (1)
+        // and `exit_group` (231) are modeled.
         if let Some(bytes) = exec_bytes(address) {
             let decoded = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode();
             if decoded.mnemonic() == Mnemonic::Syscall
-                && !(bytes.starts_with(&[0x0f, 0x05]) && matches!(snapshot.registers[0], 1 | 231))
+                && !(bytes.starts_with(&[0x0f, 0x05])
+                    && matches!(snapshot.registers[0], 0 | 1 | 231))
             {
                 stopped_syscall = Some((step_index, snapshot.registers[0], address));
                 return Ok(true);
@@ -257,7 +259,7 @@ pub fn check(
         Ok(false)
     })?;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, &native)?;
+    let outcome = evaluate(model, &mappings, &native, stdin)?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
@@ -313,13 +315,11 @@ pub fn check(
         })
         .collect();
     Ok(Err(match instruction {
-        Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => {
-            if rax == 1 {
-                format!("UNSUPPORTED: step {step}: syscall 1 (unreadable buffer) at {address:#x}")
-            } else {
-                format!("UNSUPPORTED: step {step}: syscall {rax} at {address:#x}")
-            }
-        }
+        Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => match rax {
+            0 => format!("UNSUPPORTED: step {step}: syscall 0 (unwritable buffer) at {address:#x}"),
+            1 => format!("UNSUPPORTED: step {step}: syscall 1 (unreadable buffer) at {address:#x}"),
+            _ => format!("UNSUPPORTED: step {step}: syscall {rax} at {address:#x}"),
+        },
         Some(instruction) if !mismatch.decoded => {
             format!("UNSUPPORTED: step {step}: instruction `{instruction}` at {address:#x}")
         }

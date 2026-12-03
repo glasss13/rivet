@@ -73,11 +73,13 @@ structure Snapshot where
   writes : Array (Nat × Nat)
   deriving BEq, FromJson, ToJson
 
--- The memory Linux mapped, the state it started in, and the state it reached after each instruction.
+-- The memory Linux mapped, the state it started in, the state it reached after each instruction, and
+-- the bytes it gave descriptor 0 to read.
 structure Request where
   mappings : Array Mapping
   start : Snapshot
   steps : Array Snapshot
+  stdin : ByteArray
   deriving FromJson
 
 -- The first step whose state the model computes differently, and whether its instruction decoded.
@@ -166,7 +168,9 @@ def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array
 
 def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
-  let mut current := machine mappings request.start
+  let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
+  let mut current := { machine mappings request.start with
+    files := fun descriptor => if descriptor == 0#32 then ⟨stdin, []⟩ else ⟨[], []⟩ }
   let mut mismatch := none
   for observed in request.steps, index in [1:request.steps.size + 1] do
     let outcome := match current.status with
