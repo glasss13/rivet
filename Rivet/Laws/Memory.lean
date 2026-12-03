@@ -66,7 +66,7 @@ theorem Memory.readSlice_stored (memory rest : Memory) {bytes : List (Fin 256)} 
       (base + BitVec.ofNat 64 offset).toNat < base.toNat + length := by bv_omega
   have at_ : (base + BitVec.ofNat 64 offset - base).toNat = offset := by bv_omega
   simp only [readSlice, List.getElem_map, List.getElem_range, Memory.storeBytes, stored, and_self,
-    ↓reduceIte, bytesAt, at_, List.getElem?_eq_getElem inBytes, Option.getD_some]
+    ↓reduceIte, bytesAt, at_, List.getElem?_toArray, List.getElem?_eq_getElem inBytes, Option.getD_some]
 
 private theorem readBytes_storeBytes_inside (memory : Memory) (bytes : Memory)
     {base address : BitVec 64} {length size : Nat}

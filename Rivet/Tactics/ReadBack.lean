@@ -198,20 +198,28 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
           if let (final, _, some whyStopped) ← scope.regionStep r memory then
             let (reason, own) ← whyStopped
             why := why ++ m!"\nThe read{indentExpr read}\nplaced in `{r}`, {reason}"
-            if let (true, true, some (_, base, length, _, _)) := (bytes, own, ← store? history final) then
+            if let (true, some (_, base, length, stored, _)) := (own, ← store? history final) then
+              let fromRead := stored.isAppOf ``bytesAt
               if (← Places.between? address base).isSome then
-                why := why ++ m!"\nThe store holds only some of the read's bytes. Rivet reads back a read wholly outside \
-                  a store or wholly inside it: read the bytes as two such reads."
+                if fromRead then
+                  why := why ++ m!"\nThe store is a `read`'s; Rivet does not read its bytes back. \
+                    Rewrite with its `mₙ_def` and use `Memory.readSlice_stored` \
+                    (or `Memory.readSlice_storeBytes_outside` if the read lies outside it)."
+                else if bytes then
+                  why := why ++ m!"\nThe store holds only some of the read's bytes. Rivet reads back a read wholly outside \
+                    a store or wholly inside it: read the bytes as two such reads."
                 continue
-              let number (e : Expr) := mkAppM ``BitVec.toNat #[e]
-              let ends (e n : Expr) := do mkAppM ``HAdd.hAdd #[← number e, n]
-              let misses := mkOr (← mkAppM ``LE.le #[← ends address size, ← number base])
-                (← mkAppM ``LE.le #[← ends base length, ← number address])
-              why := why ++ m!"\nRivet compares two pointers into one region only when they are a literal number of bytes apart. \
-                Place the two in regions that are apart, or prove how they lie and rewrite the read with the law:{indentExpr misses}\n\
-                for `Memory.readSlice_storeBytes_outside`, or\
-                {indentD m!"{← number address} = {← number base} + offset"}\n\
-                for `Memory.readBytes_stored`."
+              if bytes then
+                let number (e : Expr) := mkAppM ``BitVec.toNat #[e]
+                let ends (e n : Expr) := do mkAppM ``HAdd.hAdd #[← number e, n]
+                let misses := mkOr (← mkAppM ``LE.le #[← ends address size, ← number base])
+                  (← mkAppM ``LE.le #[← ends base length, ← number address])
+                let insideAdvice ←
+                  if fromRead then pure m!"or `Memory.readSlice_stored` for the bytes the `read` wrote."
+                  else pure m!"or{indentD m!"{← number address} = {← number base} + offset"}\nfor `Memory.readBytes_stored`."
+                why := why ++ m!"\nRivet compares two pointers into one region only when they are a literal number of bytes apart. \
+                  Place the two in regions that are apart, or prove how they lie and rewrite the read with the law:{indentExpr misses}\n\
+                  for `Memory.readSlice_storeBytes_outside`, {insideAdvice}"
     else if !(history.keptBy read.appArg!).isEmpty then
       why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
         nested block. A change says nothing of them: only the block's postcondition does."
