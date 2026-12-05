@@ -29,8 +29,11 @@ instance : FromJson ByteArray where
       let low ← nibble digits[2 * index + 1]!
       bytes := bytes.push (16 * high + low)
     return bytes
+instance : ToJson ByteArray where
+  toJson bytes := toJson <| bytes.foldl (init := "") fun text byte =>
+    (text.push (Nat.digitChar (byte.toNat / 16))).push (Nat.digitChar (byte.toNat % 16))
 
-deriving instance FromJson for Access
+deriving instance FromJson, ToJson for Access
 inductive ObservedStatus where
   | running (address : BitVec 64)
   | exited (code : BitVec 8)
@@ -60,8 +63,17 @@ structure Mapping where
   bytes : ByteArray
   deriving FromJson
 
+-- Pages whose access a step changed, and what they now hold unless unmapped.
+structure Remap where
+  base : Nat
+  length : Nat
+  access : Access
+  bytes : ByteArray
+  deriving BEq, FromJson, ToJson
+
 -- A machine state as Linux and the model both report it. `writes` are the writable bytes the last
--- step changed: with the mappings, that is all of memory.
+-- step changed and `remaps` the pages whose access it changed: with the mappings, that is all of
+-- memory.
 structure Snapshot where
   registers : Array Nat
   xmmRegisters : Array (Array Nat)
@@ -71,6 +83,7 @@ structure Snapshot where
   overflowFlag : Bool
   status : ObservedStatus
   writes : Array (Nat × Nat)
+  remaps : Array Remap
   deriving BEq, FromJson, ToJson
 
 -- The memory Linux mapped, the state it started in, the state it reached after each instruction, and
@@ -101,7 +114,7 @@ def registerOrder : Array Reg := #[.rax, .rbx, .rcx, .rdx, .rsi, .rdi, .rbp, .rs
 def xmmOrder : Array Xmm := #[.xmm0, .xmm1, .xmm2, .xmm3, .xmm4, .xmm5, .xmm6, .xmm7,
   .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15]
 
-def snapshot (state : MachineState) (writes : Array (Nat × Nat)) : Snapshot where
+def snapshot (state : MachineState) (writes : Array (Nat × Nat)) (remaps : Array Remap) : Snapshot where
   registers := registerOrder.map fun register => (state.registers register).toNat
   xmmRegisters := xmmOrder.map fun register =>
     (Array.range 4).map fun index => (state.xmmRegisters register).toNat / 2^(32*index) % 2^32
@@ -111,6 +124,7 @@ def snapshot (state : MachineState) (writes : Array (Nat × Nat)) : Snapshot whe
   overflowFlag := state.overflowFlag
   status := toObserved state.status
   writes
+  remaps
 
 @[inline] def Mapping.holds (mapping : Mapping) (address : BitVec 64) : Bool :=
   mapping.base ≤ address.toNat && address.toNat < mapping.base + mapping.bytes.size
@@ -123,7 +137,8 @@ def machine (mappings : Array Mapping) (observed : Snapshot) (files : BitVec 32 
   zeroFlag := observed.zeroFlag
   carryFlag := observed.carryFlag
   overflowFlag := observed.overflowFlag
-  memory address := mappings.foldl (init := 0) fun byte mapping =>
+  -- Not zero, so a model that forgets to zero what `mmap` maps cannot agree with Linux by chance.
+  memory address := mappings.foldl (init := Fin.ofNat 256 0xa5) fun byte mapping =>
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
     if mapping.holds address then mapping.access else access⟩
@@ -166,6 +181,68 @@ def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array
     settled := settled.push { mapping with bytes }
   return (settled, writes)
 
+def touched (mappings : Array Mapping) (observed : Array Remap) (current next : MachineState) :
+    Array Nat :=
+  let rax := current.registers .rax
+  let returned := next.registers .rax
+  let size := ((current.registers .rsi).toNat + 4095) / 4096 * 4096
+  let target :=
+    if next.status != .fault && rax == 9#64 && returned < 0xfffffffffffff001#64 then
+      #[(returned.toNat, size)]
+    else #[]
+  let ranges := mappings.map (fun mapping => (mapping.base, mapping.bytes.size)) ++
+    observed.map (fun remap => (remap.base, remap.length)) ++ target
+  let pages := ranges.flatMap fun (base, length) =>
+    #[base - 4096, base + length] ++ (Array.range (length / 4096)).map (base + 4096 * ·)
+  (pages.qsort (· < ·)).eraseReps
+
+-- The runs of bytes among `pages` whose access in `state` is not what `mappings` gave them, with
+-- what `state` holds there unless unmapped.
+def remaps (mappings : Array Mapping) (pages : Array Nat) (state : MachineState) : Array Remap := Id.run do
+  let mut remaps : Array Remap := #[]
+  for page in pages do
+    let old := mappings.foldl (init := Access.unmapped) fun access mapping =>
+      if mapping.base ≤ page && page < mapping.base + mapping.bytes.size then mapping.access else access
+    for offset in [:4096] do
+      let address := page + offset
+      let access := state.kernel.access (UInt64.ofNat address).toBitVec
+      if access == old then continue
+      if remaps.back?.any fun last => last.base + last.length == address && last.access == access then
+        remaps := remaps.modify (remaps.size - 1) fun last => { last with length := last.length + 1 }
+      else
+        remaps := remaps.push { base := address, length := 1, access, bytes := .empty }
+  return remaps.map fun remap =>
+    if remap.access == .unmapped then remap
+    else { remap with bytes := ⟨(Array.range remap.length).map fun offset =>
+      (state.memory (UInt64.ofNat (remap.base + offset)).toBitVec).val.toUInt8⟩ }
+
+def settleAll (mappings : Array Mapping) (memory : Memory) : Array (Nat × Nat) := Id.run do
+  let mut writes := #[]
+  for mapping in mappings do
+    for offset in [:mapping.bytes.size] do
+      let byte := (memory (UInt64.ofNat (mapping.base + offset)).toBitVec).val.toUInt8
+      if byte != mapping.bytes[offset]! then
+        writes := writes.push (mapping.base + offset, byte.toNat)
+  return writes
+
+def subtract (mappings : Array Mapping) (remaps : Array Remap) : Array Mapping :=
+  remaps.foldl (init := mappings) fun kept remap =>
+    kept.flatMap fun mapping =>
+      let finish := remap.base + remap.length
+      #[{ mapping with bytes := mapping.bytes.extract 0 (remap.base - mapping.base) },
+        { mapping with base := max finish mapping.base
+                       bytes := mapping.bytes.extract (finish - mapping.base) mapping.bytes.size }]
+      |>.filter (·.bytes.size > 0)
+
+def merge (kept : Array Mapping) (remaps : Array Remap) : Array Mapping :=
+  let added := (remaps.filter (·.access != .unmapped)).map fun remap =>
+    { base := remap.base, access := remap.access, bytes := remap.bytes : Mapping }
+  ((kept ++ added).qsort (·.base < ·.base)).foldl (init := #[]) fun merged mapping =>
+    if merged.back?.any fun last =>
+        last.base + last.bytes.size == mapping.base && last.access == mapping.access then
+      merged.modify (merged.size - 1) fun last => { last with bytes := last.bytes ++ mapping.bytes }
+    else merged.push mapping
+
 def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
@@ -180,12 +257,23 @@ def evaluate (request : Request) : Outcome := Id.run do
     let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
     let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.overflowFlag,
       linux .rcx, linux .r11, linux .rax⟩
-    let (settled, writes) := settle mappings next.memory
-    let model := snapshot next writes
+    let mapping := match current.status with
+      | .running address => current.code address == some 0x0f && current.code (address + 1) == some 0x05 &&
+          [9#64, 10#64, 11#64].contains (current.registers .rax)
+      | _ => false
+    let (settled, writes, changed) :=
+      if mapping then
+        let changed := remaps mappings (touched mappings observed.remaps current next) next
+        let kept := subtract mappings changed
+        (kept, settleAll kept next.memory, changed)
+      else
+        let (settled, writes) := settle mappings next.memory
+        (settled, writes, #[])
+    let model := snapshot next writes changed
     if outcome == .rejected || model != observed then
       mismatch := some { step := index, model, decoded := outcome != .rejected }
       break
-    mappings := settled
+    mappings := if mapping then merge settled changed else settled
     current := machine mappings model next.files
   return { mismatch
            stdout := (current.files 1#32).written.map (·.val)
