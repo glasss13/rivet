@@ -47,7 +47,7 @@ impl Access {
         }
     }
 }
-// A range of memory as it is mapped before the first instruction.
+// A mapped range of memory and its bytes.
 #[derive(Clone, Serialize)]
 pub struct Mapping {
     pub base: u64,
@@ -84,7 +84,7 @@ fn unhex<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error
         .collect()
 }
 
-pub const MAX_OBSERVED_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_OBSERVED_BYTES: u64 = 1024 * 1024;
 
 pub struct MapEntry {
     pub range: Range<u64>,
@@ -129,7 +129,7 @@ pub enum Status {
     Signal { number: i32, address: u64 },
 }
 // A machine state as Linux and the model both report it. `writes` are the writable bytes the
-// last step changed: with the mappings, that is all of memory.
+// last step changed and `remaps` the pages whose access it changed.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -273,7 +273,7 @@ impl TracedChild {
             return Err(io::Error::last_os_error());
         }
         let new = libc::rlimit {
-            rlim_cur: limit.min(old.rlim_max),
+            rlim_cur: limit.min(old.rlim_cur),
             rlim_max: old.rlim_max,
         };
         if unsafe {

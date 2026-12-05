@@ -74,8 +74,9 @@ fn range_covered(
     false
 }
 
+// Mirrors the fault cases of `stepOp` in `Rivet/Interpreter/Machine.lean`, plus checker size caps.
 fn unsupported_syscall(registers: &[u64; 16], tracked: &[Mapping]) -> Option<&'static str> {
-    let [rax, _, _, rdx, rsi, rdi, _, _, _, _, r10, ..] = *registers;
+    let [rax, _, _, rdx, rsi, rdi, _, _, _, r9, r10, ..] = *registers;
     match rax {
         0 => (!range_covered(tracked, rsi, rdx as u128, |a| a == Access::ReadWrite))
             .then_some(" (unwritable buffer)"),
@@ -83,8 +84,20 @@ fn unsupported_syscall(registers: &[u64; 16], tracked: &[Mapping]) -> Option<&'s
             matches!(a, Access::ReadOnly | Access::ReadExec | Access::ReadWrite)
         }))
         .then_some(" (unreadable buffer)"),
-        9 => (r10 != 0x22 || !matches!(rdx, 0 | 1 | 3))
-            .then_some(" (unsupported mmap flags or protection)"),
+        9 => {
+            if r10 != 0x22 || !matches!(rdx, 0 | 1 | 3) {
+                return Some(" (unsupported mmap flags or protection)");
+            }
+            let size = (rsi as u128).div_ceil(4096) * 4096;
+            if rsi > 0
+                && (r9 & 4095) == 0
+                && size > native::MAX_OBSERVED_BYTES as u128
+                && size <= (1u128 << 63)
+            {
+                return Some(" (range exceeds checker limit)");
+            }
+            None
+        }
         10 => {
             if !matches!(rdx, 0 | 1 | 3) {
                 return Some(" (unsupported mprotect range or protection)");
@@ -319,37 +332,47 @@ pub fn check(
                     .get(address.checked_sub(mapping.base)? as usize..)
             })
     };
-    let mut stopped_syscall: Option<(usize, u64, &'static str, u64)> = None;
+    let mut stopped: Option<String> = None;
     let mut step_index = 0usize;
     let native = child.trace(&mappings, &kernel, max_steps, |snapshot, tracked| {
         step_index += 1;
         let Status::Running { address } = snapshot.status else {
             return Ok(Action::Stop);
         };
-        // Syscalls are screened only in the code `Starts` loaded, so nothing newly executable runs.
-        if snapshot
-            .remaps
-            .iter()
-            .any(|remap| remap.access == Access::ReadExec)
-        {
-            return Ok(Action::Stop);
-        }
         if let Some(bytes) = exec_bytes(address) {
             let decoded = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode();
-            if decoded.mnemonic() == Mnemonic::Syscall {
-                let rax = snapshot.registers[0];
-                if !bytes.starts_with(&[0x0f, 0x05]) {
-                    stopped_syscall = Some((step_index, rax, "", address));
+            match decoded.mnemonic() {
+                Mnemonic::Int | Mnemonic::Sysenter => {
+                    stopped = Some(format!(
+                        "UNSUPPORTED: step {step_index}: instruction `{decoded}` at {address:#x}"
+                    ));
                     return Ok(Action::Stop);
                 }
-                if let Some(reason) = unsupported_syscall(&snapshot.registers, tracked) {
-                    stopped_syscall = Some((step_index, rax, reason, address));
-                    return Ok(Action::Stop);
+                Mnemonic::Syscall => {
+                    let rax = snapshot.registers[0];
+                    if !bytes.starts_with(&[0x0f, 0x05]) {
+                        stopped = Some(format!(
+                            "UNSUPPORTED: step {step_index}: syscall {rax} at {address:#x}"
+                        ));
+                        return Ok(Action::Stop);
+                    }
+                    if let Some(reason) = unsupported_syscall(&snapshot.registers, tracked) {
+                        stopped = Some(format!(
+                            "UNSUPPORTED: step {step_index}: syscall {rax}{reason} at {address:#x}"
+                        ));
+                        return Ok(Action::Stop);
+                    }
+                    if matches!(rax, 9..=11) {
+                        return Ok(Action::Remap);
+                    }
                 }
-                if matches!(rax, 9..=11) {
-                    return Ok(Action::Remap);
-                }
+                _ => {}
             }
+        } else if kernel.iter().any(|(range, _)| range.contains(&address)) {
+            stopped = Some(format!(
+                "UNSUPPORTED: step {step_index}: jump into kernel mapping at {address:#x}"
+            ));
+            return Ok(Action::Stop);
         }
         Ok(Action::Step)
     })?;
@@ -369,10 +392,8 @@ pub fn check(
                 )));
             }
         }
-        if let Some((step, rax, reason, address)) = stopped_syscall {
-            return Ok(Err(format!(
-                "UNSUPPORTED: step {step}: syscall {rax}{reason} at {address:#x}"
-            )));
+        if let Some(reason) = stopped {
+            return Ok(Err(reason));
         }
         let steps = native.len() - 1;
         return Ok(match native[steps].status {

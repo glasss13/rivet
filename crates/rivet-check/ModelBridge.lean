@@ -181,20 +181,14 @@ def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array
     settled := settled.push { mapping with bytes }
   return (settled, writes)
 
--- The pages a mapping syscall at `current` could have changed to reach `next`, and the page on
--- either side of each run of them.
 def touched (mappings : Array Mapping) (observed : Array Remap) (current next : MachineState) :
     Array Nat :=
   let rax := current.registers .rax
   let returned := next.registers .rax
-  let base := (current.registers .rdi).toNat
   let size := ((current.registers .rsi).toNat + 4095) / 4096 * 4096
   let target :=
-    if next.status == .fault then #[]
-    else if rax == 9#64 && returned < 0xfffffffffffff001#64 then #[(returned.toNat, size)]
-    else if rax == 10#64 && returned == 0#64 && size == 4096 then #[(base, size)]
-    -- `munmap` may succeed over any amount of unmapped space; the mapped pages are in `mappings`.
-    else if rax == 11#64 && returned == 0#64 then #[(base, 0), (base + size, 0)]
+    if next.status != .fault && rax == 9#64 && returned < 0xfffffffffffff001#64 then
+      #[(returned.toNat, size)]
     else #[]
   let ranges := mappings.map (fun mapping => (mapping.base, mapping.bytes.size)) ++
     observed.map (fun remap => (remap.base, remap.length)) ++ target
@@ -263,7 +257,7 @@ def evaluate (request : Request) : Outcome := Id.run do
     let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
     let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.overflowFlag,
       linux .rcx, linux .r11, linux .rax⟩
-    let mapping := !observed.remaps.isEmpty || match current.status with
+    let mapping := match current.status with
       | .running address => current.code address == some 0x0f && current.code (address + 1) == some 0x05 &&
           [9#64, 10#64, 11#64].contains (current.registers .rax)
       | _ => false
