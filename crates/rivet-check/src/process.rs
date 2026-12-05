@@ -41,15 +41,95 @@ macro_rules! require {
     };
 }
 
-/// Every field of `Rivet.Starts` against the child stopped at its entry. Returns the memory
-/// `Starts` describes, each segment's pages and the stack, and the kernel's own ranges besides.
-#[allow(clippy::type_complexity)]
+type KernelRanges = Vec<(Range<u64>, Option<String>)>;
+
+fn range_covered(
+    tracked: &[Mapping],
+    start: u64,
+    length: u128,
+    ok: impl Fn(Access) -> bool,
+) -> bool {
+    if length == 0 {
+        return true;
+    }
+    let end = (start as u128).saturating_add(length);
+    if end > (1u128 << 64) {
+        return false;
+    }
+    let mut cursor = start as u128;
+    for mapping in tracked {
+        let m_start = mapping.base as u128;
+        let m_end = m_start + mapping.bytes.len() as u128;
+        if m_end <= cursor {
+            continue;
+        }
+        if m_start > cursor || !ok(mapping.access) {
+            return false;
+        }
+        cursor = m_end;
+        if cursor >= end {
+            return true;
+        }
+    }
+    false
+}
+
+fn unsupported_syscall(registers: &[u64; 16], tracked: &[Mapping]) -> Option<&'static str> {
+    let [rax, _, _, rdx, rsi, rdi, _, _, _, _, r10, ..] = *registers;
+    match rax {
+        0 => (!range_covered(tracked, rsi, rdx as u128, |a| a == Access::ReadWrite))
+            .then_some(" (unwritable buffer)"),
+        1 => (!range_covered(tracked, rsi, rdx as u128, |a| {
+            matches!(a, Access::ReadOnly | Access::ReadExec | Access::ReadWrite)
+        }))
+        .then_some(" (unreadable buffer)"),
+        9 => (r10 != 0x22 || !matches!(rdx, 0 | 1 | 3))
+            .then_some(" (unsupported mmap flags or protection)"),
+        10 => {
+            if !matches!(rdx, 0 | 1 | 3) {
+                return Some(" (unsupported mprotect range or protection)");
+            }
+            if rdi % 4096 == 0 && rsi > 0 {
+                let size = (rsi as u128).div_ceil(4096) * 4096;
+                if size != 4096
+                    || !range_covered(tracked, rdi, 4096, |a| {
+                        matches!(a, Access::ProtNone | Access::ReadOnly | Access::ReadWrite)
+                    })
+                {
+                    return Some(" (unsupported mprotect range or protection)");
+                }
+            }
+            None
+        }
+        11 => {
+            let size = (rsi as u128).div_ceil(4096) * 4096;
+            if rdi % 4096 == 0 && size > 0 && (rdi as u128) + size <= (1u128 << 63) {
+                let start = rdi as u128;
+                let end = start + size;
+                if tracked.iter().any(|m| {
+                    m.access == Access::ReadExec
+                        && (m.base as u128) < end
+                        && start < (m.base as u128) + m.bytes.len() as u128
+                }) {
+                    return Some(" (executable range in munmap)");
+                }
+                if size > native::MAX_OBSERVED_BYTES as u128 {
+                    return Some(" (range exceeds checker limit)");
+                }
+            }
+            None
+        }
+        231 => None,
+        _ => Some(""),
+    }
+}
+
 fn starts(
     layout: &Layout,
     file: &[u8],
     args: &[&[u8]],
     pid: Pid,
-) -> Result<Result<(Vec<Mapping>, Vec<Range<u64>>), String>> {
+) -> Result<Result<(Vec<Mapping>, KernelRanges), String>> {
     let registers = ptrace::getregs(pid)?;
     let memory = File::open(format!("/proc/{pid}/mem"))?;
     let read = |base: u64, length: u64| {
@@ -76,8 +156,8 @@ fn starts(
         for page in (base..base + length).step_by(4096) {
             let found = maps
                 .iter()
-                .find(|(range, _)| range.contains(&page))
-                .map_or("unmapped", |(_, permissions)| permissions);
+                .find(|entry| entry.range.contains(&page))
+                .map_or("unmapped", |entry| entry.permissions.as_str());
             require!(
                 found == expected,
                 "access: the page at {page:#x} is {found}, its segment says {expected}"
@@ -113,9 +193,11 @@ fn starts(
     }
 
     let rsp = registers.rsp;
-    let Some((stack, permissions)) = maps.iter().find(|(range, _)| range.contains(&rsp)) else {
+    let Some(stack_entry) = maps.iter().find(|entry| entry.range.contains(&rsp)) else {
         return Ok(Err(format!("argvFits: nothing is mapped at rsp, {rsp:#x}")));
     };
+    let stack = &stack_entry.range;
+    let permissions = stack_entry.permissions.as_str();
     require!(
         mappings.iter().all(|segment| stack.end <= segment.base
             || segment.base + segment.bytes.len() as u64 <= stack.start),
@@ -178,13 +260,13 @@ fn starts(
     });
     let kernel = maps
         .into_iter()
-        .map(|(range, _)| range)
-        .filter(|range| {
+        .filter(|entry| {
             mappings.iter().all(|mapping| {
-                range.end <= mapping.base
-                    || mapping.base + mapping.bytes.len() as u64 <= range.start
+                entry.range.end <= mapping.base
+                    || mapping.base + mapping.bytes.len() as u64 <= entry.range.start
             })
         })
+        .map(|entry| (entry.range, entry.name))
         .collect();
     Ok(Ok((mappings, kernel)))
 }
@@ -237,9 +319,9 @@ pub fn check(
                     .get(address.checked_sub(mapping.base)? as usize..)
             })
     };
-    let mut stopped_syscall: Option<(usize, u64, u64)> = None;
+    let mut stopped_syscall: Option<(usize, u64, &'static str, u64)> = None;
     let mut step_index = 0usize;
-    let native = child.trace(&mappings, &kernel, max_steps, |snapshot| {
+    let native = child.trace(&mappings, &kernel, max_steps, |snapshot, tracked| {
         step_index += 1;
         let Status::Running { address } = snapshot.status else {
             return Ok(Action::Stop);
@@ -252,14 +334,16 @@ pub fn check(
         {
             return Ok(Action::Stop);
         }
-        // Never execute an unmodeled syscall natively; only unprefixed `read` (0), `write` (1),
-        // `mmap` (9), `mprotect` (10), `munmap` (11) and `exit_group` (231) are modeled.
         if let Some(bytes) = exec_bytes(address) {
             let decoded = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode();
             if decoded.mnemonic() == Mnemonic::Syscall {
                 let rax = snapshot.registers[0];
-                if !(bytes.starts_with(&[0x0f, 0x05]) && matches!(rax, 0 | 1 | 9 | 10 | 11 | 231)) {
-                    stopped_syscall = Some((step_index, rax, address));
+                if !bytes.starts_with(&[0x0f, 0x05]) {
+                    stopped_syscall = Some((step_index, rax, "", address));
+                    return Ok(Action::Stop);
+                }
+                if let Some(reason) = unsupported_syscall(&snapshot.registers, tracked) {
+                    stopped_syscall = Some((step_index, rax, reason, address));
                     return Ok(Action::Stop);
                 }
                 if matches!(rax, 9..=11) {
@@ -285,9 +369,9 @@ pub fn check(
                 )));
             }
         }
-        if let Some((step, rax, address)) = stopped_syscall {
+        if let Some((step, rax, reason, address)) = stopped_syscall {
             return Ok(Err(format!(
-                "UNSUPPORTED: step {step}: syscall {rax} at {address:#x}"
+                "UNSUPPORTED: step {step}: syscall {rax}{reason} at {address:#x}"
             )));
         }
         let steps = native.len() - 1;
@@ -302,13 +386,11 @@ pub fn check(
     };
 
     let step = mismatch.step;
-    let [rax, ..] = native[step - 1].registers;
     let Status::Running { address } = native[step - 1].status else {
         unreachable!("tracing stops at the first state that is not running")
     };
     let instruction = exec_bytes(address)
         .map(|bytes| Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode());
-    let alone = mismatch.model.status == Status::Fault && native[step].status != Status::Fault;
     let (linux, model) = (
         serde_json::to_value(&native[step])?,
         serde_json::to_value(&mismatch.model)?,
@@ -326,17 +408,6 @@ pub fn check(
         })
         .collect();
     Ok(Err(match instruction {
-        Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => {
-            let reason = match rax {
-                0 => " (unwritable buffer)",
-                1 => " (unreadable buffer)",
-                9 => " (unsupported mmap flags or protection)",
-                10 => " (unsupported mprotect range or protection)",
-                11 => " (executable range in munmap)",
-                _ => "",
-            };
-            format!("UNSUPPORTED: step {step}: syscall {rax}{reason} at {address:#x}")
-        }
         Some(instruction) if !mismatch.decoded => {
             format!("UNSUPPORTED: step {step}: instruction `{instruction}` at {address:#x}")
         }

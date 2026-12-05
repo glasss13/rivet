@@ -84,21 +84,37 @@ fn unhex<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error
         .collect()
 }
 
-/// Each range in `/proc/<pid>/maps` with its permissions, such as `r-x`.
-pub fn maps(pid: Pid) -> Result<Vec<(Range<u64>, String)>> {
+pub const MAX_OBSERVED_BYTES: u64 = 16 * 1024 * 1024;
+
+pub struct MapEntry {
+    pub range: Range<u64>,
+    pub permissions: String,
+    pub name: Option<String>,
+}
+
+pub fn maps(pid: Pid) -> Result<Vec<MapEntry>> {
     let raw = fs::read(format!("/proc/{pid}/maps"))?;
     raw.split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
         .map(|line| {
-            let mut fields = line.splitn(3, |&byte| byte == b' ');
-            let range = std::str::from_utf8(fields.next()?).ok()?;
-            let permissions = std::str::from_utf8(fields.next()?).ok()?;
+            let line = std::str::from_utf8(line).ok()?;
+            let mut fields = line.split_whitespace();
+            let range = fields.next()?;
+            let permissions = fields.next()?;
             if permissions.len() < 3 {
                 return None;
             }
+            let _offset = fields.next()?;
+            let _dev = fields.next()?;
+            let _inode = fields.next()?;
+            let name = fields.next().map(str::to_owned);
             let (start, end) = range.split_once('-')?;
             let address = |text| u64::from_str_radix(text, 16).ok();
-            Some((address(start)?..address(end)?, permissions[..3].to_owned()))
+            Some(MapEntry {
+                range: address(start)?..address(end)?,
+                permissions: permissions[..3].to_owned(),
+                name,
+            })
         })
         .collect::<Option<_>>()
         .context("unreadable /proc maps")
@@ -179,6 +195,8 @@ pub struct TracedChild {
     stdout: File,
     stderr: File,
 }
+type Writes = Vec<(u64, u8)>;
+
 impl TracedChild {
     /// Stop at the ELF entry point after Linux loads the program, reading `stdin` from a
     /// read-only descriptor 0 and with no descriptors beyond 0, 1 and 2.
@@ -341,27 +359,31 @@ impl TracedChild {
         })
     }
 
-    /// What changed access since `tracked`, which becomes what is mapped now. Ranges within
-    /// `ignored` are the kernel's own, which Rivet does not model.
     fn remap(
         &self,
         memory: &File,
         tracked: &mut Vec<Mapping>,
-        ignored: &[Range<u64>],
-    ) -> Result<Vec<Remap>> {
+        ignored: &[(Range<u64>, Option<String>)],
+    ) -> Result<(Writes, Vec<Remap>)> {
         let mut now = vec![];
-        for (range, permissions) in maps(self.pid)? {
-            if ignored
-                .iter()
-                .any(|kernel| kernel.start <= range.start && range.end <= kernel.end)
-            {
+        for entry in maps(self.pid)? {
+            if ignored.iter().any(|(kernel, name)| {
+                kernel.start <= entry.range.start
+                    && entry.range.end <= kernel.end
+                    && entry.name == *name
+            }) {
                 continue;
             }
-            let Some(access) = Access::from_permissions(&permissions) else {
-                bail!("{range:#x?} is mapped {permissions}, which Rivet does not model");
+            let Some(access) = Access::from_permissions(&entry.permissions) else {
+                bail!(
+                    "{:#x?} is mapped {}, which Rivet does not model",
+                    entry.range,
+                    entry.permissions
+                );
             };
-            now.push((range, access));
+            now.push((entry.range, access));
         }
+        now.sort_by_key(|(range, _)| range.start);
         let mut bounds: Vec<u64> = tracked
             .iter()
             .flat_map(|mapping| [mapping.base, mapping.base + mapping.bytes.len() as u64])
@@ -369,25 +391,52 @@ impl TracedChild {
             .collect();
         bounds.sort_unstable();
         bounds.dedup();
+        let mut writes: Vec<(u64, u8)> = vec![];
         let mut remaps: Vec<Remap> = vec![];
         let mut mapped: Vec<Mapping> = vec![];
+        let mut observed_bytes = 0u64;
+        let (mut ti, mut ni) = (0usize, 0usize);
         for window in bounds.windows(2) {
             let (start, end) = (window[0], window[1]);
-            let before = tracked.iter().find(|mapping| {
-                (mapping.base..mapping.base + mapping.bytes.len() as u64).contains(&start)
-            });
+            while ti < tracked.len() && tracked[ti].base + tracked[ti].bytes.len() as u64 <= start {
+                ti += 1;
+            }
+            let before = tracked.get(ti).filter(|mapping| mapping.base <= start);
+            while ni < now.len() && now[ni].0.end <= start {
+                ni += 1;
+            }
             let access = now
-                .iter()
-                .find(|(range, _)| range.contains(&start))
+                .get(ni)
+                .filter(|(range, _)| range.start <= start)
                 .map_or(Access::Unmapped, |&(_, access)| access);
             let bytes = match before {
-                Some(mapping) if mapping.access == access => mapping.bytes
-                    [(start - mapping.base) as usize..(end - mapping.base) as usize]
-                    .to_vec(),
+                Some(mapping) if mapping.access == access => {
+                    let old = &mapping.bytes
+                        [(start - mapping.base) as usize..(end - mapping.base) as usize];
+                    if access == Access::ReadWrite {
+                        let mut read = vec![0; old.len()];
+                        memory.read_exact_at(&mut read, start)?;
+                        if old != read {
+                            for (offset, (prev, curr)) in old.iter().zip(&read).enumerate() {
+                                if prev != curr {
+                                    writes.push((start + offset as u64, *curr));
+                                }
+                            }
+                        }
+                        read
+                    } else {
+                        old.to_vec()
+                    }
+                }
                 None if access == Access::Unmapped => continue,
                 _ => {
                     let mut bytes = vec![];
                     if access != Access::Unmapped {
+                        observed_bytes = observed_bytes.saturating_add(end - start);
+                        ensure!(
+                            observed_bytes <= MAX_OBSERVED_BYTES,
+                            "remap of {observed_bytes} bytes exceeds {MAX_OBSERVED_BYTES}-byte checker limit"
+                        );
                         bytes.resize((end - start) as usize, 0);
                         memory.read_exact_at(&mut bytes, start)?;
                     }
@@ -423,18 +472,15 @@ impl TracedChild {
             }
         }
         *tracked = mapped;
-        Ok(remaps)
+        Ok((writes, remaps))
     }
 
-    /// The state now and after each instruction, until `next` says to stop at a running state,
-    /// the child is no longer running, or `steps` instructions have run. `mappings` is what is
-    /// mapped at the start, apart from the kernel's own `ignored` ranges.
     pub fn trace(
         &mut self,
         mappings: &[Mapping],
-        ignored: &[Range<u64>],
+        ignored: &[(Range<u64>, Option<String>)],
         steps: usize,
-        mut next: impl FnMut(&Snapshot) -> Result<Action>,
+        mut next: impl FnMut(&Snapshot, &[Mapping]) -> Result<Action>,
     ) -> Result<Vec<Snapshot>> {
         let memory = File::open(format!("/proc/{}/mem", self.pid))?;
         let mut tracked = mappings.to_vec();
@@ -445,7 +491,7 @@ impl TracedChild {
             if !matches!(last.status, Status::Running { .. }) {
                 break;
             }
-            let action = next(last)?;
+            let action = next(last, &tracked)?;
             if action == Action::Stop {
                 break;
             }
@@ -459,8 +505,8 @@ impl TracedChild {
                     ..last.clone()
                 },
                 WaitStatus::Stopped(_, Signal::SIGTRAP) if action == Action::Remap => {
-                    let remaps = self.remap(&memory, &mut tracked, ignored)?;
-                    self.snapshot(Signal::SIGTRAP, false, vec![], remaps)?
+                    let (writes, remaps) = self.remap(&memory, &mut tracked, ignored)?;
+                    self.snapshot(Signal::SIGTRAP, false, writes, remaps)?
                 }
                 WaitStatus::Stopped(_, signal) => {
                     let mut writes = vec![];

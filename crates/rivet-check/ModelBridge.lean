@@ -222,15 +222,25 @@ def remaps (mappings : Array Mapping) (pages : Array Nat) (state : MachineState)
     else { remap with bytes := ⟨(Array.range remap.length).map fun offset =>
       (state.memory (UInt64.ofNat (remap.base + offset)).toBitVec).val.toUInt8⟩ }
 
--- `mappings` with `remaps` in place: their bytes where mapped, nothing where unmapped.
-def remap (mappings : Array Mapping) (remaps : Array Remap) : Array Mapping :=
-  let kept := remaps.foldl (init := mappings) fun kept remap =>
+def settleAll (mappings : Array Mapping) (memory : Memory) : Array (Nat × Nat) := Id.run do
+  let mut writes := #[]
+  for mapping in mappings do
+    for offset in [:mapping.bytes.size] do
+      let byte := (memory (UInt64.ofNat (mapping.base + offset)).toBitVec).val.toUInt8
+      if byte != mapping.bytes[offset]! then
+        writes := writes.push (mapping.base + offset, byte.toNat)
+  return writes
+
+def subtract (mappings : Array Mapping) (remaps : Array Remap) : Array Mapping :=
+  remaps.foldl (init := mappings) fun kept remap =>
     kept.flatMap fun mapping =>
       let finish := remap.base + remap.length
       #[{ mapping with bytes := mapping.bytes.extract 0 (remap.base - mapping.base) },
         { mapping with base := max finish mapping.base
                        bytes := mapping.bytes.extract (finish - mapping.base) mapping.bytes.size }]
       |>.filter (·.bytes.size > 0)
+
+def merge (kept : Array Mapping) (remaps : Array Remap) : Array Mapping :=
   let added := (remaps.filter (·.access != .unmapped)).map fun remap =>
     { base := remap.base, access := remap.access, bytes := remap.bytes : Mapping }
   ((kept ++ added).qsort (·.base < ·.base)).foldl (init := #[]) fun merged mapping =>
@@ -257,10 +267,11 @@ def evaluate (request : Request) : Outcome := Id.run do
       | .running address => current.code address == some 0x0f && current.code (address + 1) == some 0x05 &&
           [9#64, 10#64, 11#64].contains (current.registers .rax)
       | _ => false
-    -- A mapping step writes no memory; what it maps is checked against `next` independently of
-    -- what Linux reports.
     let (settled, writes, changed) :=
-      if mapping then (mappings, #[], remaps mappings (touched mappings observed.remaps current next) next)
+      if mapping then
+        let changed := remaps mappings (touched mappings observed.remaps current next) next
+        let kept := subtract mappings changed
+        (kept, settleAll kept next.memory, changed)
       else
         let (settled, writes) := settle mappings next.memory
         (settled, writes, #[])
@@ -268,7 +279,7 @@ def evaluate (request : Request) : Outcome := Id.run do
     if outcome == .rejected || model != observed then
       mismatch := some { step := index, model, decoded := outcome != .rejected }
       break
-    mappings := if mapping then remap settled changed else settled
+    mappings := if mapping then merge settled changed else settled
     current := machine mappings model next.files
   return { mismatch
            stdout := (current.files 1#32).written.map (·.val)
