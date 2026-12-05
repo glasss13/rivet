@@ -918,8 +918,6 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [readReturns, or_assoc]
 
--- Linux maps `size` fresh zeroed bytes with the protection in `rdx`, or none and returns an error.
--- Stated at `.all` until mapped-at-start framing lands (the fresh address is unknown before the call).
 theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -959,7 +957,6 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (i
   · simp only [allowed, Bool.false_eq_true, ↓reduceIte]
     split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
 
--- Linux changes one plain page's protection to the one in `rdx`, or nothing and returns an error.
 theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -990,7 +987,6 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : 
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
 
--- Linux unmaps `size` bytes from `rdi`, none executable, or nothing and returns an error.
 theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)

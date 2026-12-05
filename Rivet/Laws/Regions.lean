@@ -52,7 +52,6 @@ def Kernel.Reads (kernel : Kernel) (r : Region) : Prop := ∀ address, r.Contain
 
 def Kernel.Writes (kernel : Kernel) (r : Region) : Prop := ∀ address, r.Contains address → kernel.writable address = true
 
--- No byte of the region is mapped.
 def Kernel.Free (kernel : Kernel) (r : Region) : Prop := ∀ address, r.Contains address → kernel.mapped address = false
 
 theorem Kernel.Writes.reads {kernel : Kernel} {r : Region} (writes : kernel.Writes r) : kernel.Reads r := by

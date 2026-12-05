@@ -38,7 +38,6 @@ theorem MachineState.Holds.fetch {s : MachineState} {code : Code} {address : Bit
       simp [Code.fetch.read, hb, holds _ _ hb] at h ⊢
       cases reply : feed front byte <;> rw [reply] at h <;> first | exact h | exact ih _ _ h
 
--- An executable byte lies outside a range whose bytes `permission` allows only when not executable.
 private theorem outside {s : MachineState} {permission : BitVec 64 → Bool}
     (plain : ∀ address, permission address = true → s.kernel.executable address = false)
     (allowed : permits permission base size = true) (exec : s.kernel.executable address = true) :
@@ -95,7 +94,6 @@ private theorem Kept.ite {c : Prop} [Decidable c] {t u s : MachineState} (yes : 
 private theorem noExec (protection : Access.ofProtection p = some access) : access.executable = false := by
   grind [Access.ofProtection, Access.executable]
 
--- An address `mmap` returns is fresh: it starts `size` unmapped bytes.
 private theorem mmapFresh {c : Prop} [Decidable c]
     (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns unmapped size offset chosen = true then chosen
       else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64)) :

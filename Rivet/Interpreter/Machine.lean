@@ -57,9 +57,6 @@ def readReturns (available : Nat) (count returned : BitVec 64) : Bool :=
     (count == 0#64 || available == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
--- What Linux `mmap` (anonymous private data) may return: an error in `[-4095, -1]`, or a fresh
--- page-aligned address in `[4096, 2^63 - size]` when `size > 0` and `offset` is page-aligned.
--- Checking error first keeps huge failing requests O(1).
 def mmapReturns (unmapped : BitVec 64 → Bool) (size : Nat) (offset returned : BitVec 64) : Bool :=
   0xfffffffffffff001#64 ≤ returned ||
     (0 < size && (offset &&& 4095#64) == 0#64 &&
@@ -371,10 +368,6 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             if other = descriptor then { state.files descriptor with unread := unread.drop taken }
             else state.files other }
       else { state with status := .fault }
-    -- Linux `mmap`, number 9, of private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS` in `r10`):
-    -- zeroed pages at a fresh address. The advisory hint in `rdi` is omitted because any fresh
-    -- address is allowed, and Linux ignores the descriptor in `r8`; a disallowed return is taken
-    -- as `-EINVAL` or `-ENOMEM`.
     else if state.registers .rax == 9#64 then
       match Access.ofProtection (state.registers .rdx) with
       | some access =>
@@ -394,8 +387,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
               kernel := state.kernel.setAccess returned size access }
         else { state with status := .fault }
       | none => { state with status := .fault }
-    -- Linux `mprotect`, number 10. A nonempty change is of one plain page: across several mappings
-    -- Linux can fail with `-ENOMEM` after changing the leading ones.
+    -- One page: multi-VMA `mprotect` on Linux can fail after updating leading pages.
     else if state.registers .rax == 10#64 then
       match Access.ofProtection (state.registers .rdx) with
       | some access =>
@@ -418,8 +410,6 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
         else { state with status := .fault }
       | none => { state with status := .fault }
-    -- Linux `munmap`, number 11. Unmapped holes in the range are allowed, as Linux allows them;
-    -- executable bytes are not, so the code never changes.
     else if state.registers .rax == 11#64 then
       let base := state.registers .rdi
       let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
