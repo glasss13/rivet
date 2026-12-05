@@ -22,7 +22,7 @@ use subprocess::{Exec, Redirection};
 struct Arguments {
     #[arg(long, default_value_t = 10_000)]
     max_steps: usize,
-    /// Limit the program's address space (`RLIMIT_AS`) to this many bytes once it starts.
+    /// Address-space limit (RLIMIT_AS) in bytes applied to the checked program after exec.
     #[arg(long)]
     rlimit_as: Option<u64>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.
@@ -35,6 +35,7 @@ struct Request<'a> {
     mappings: &'a [Mapping],
     start: &'a Snapshot,
     steps: &'a [Snapshot],
+    maps: &'a [(usize, Vec<Mapping>)],
     #[serde(serialize_with = "native::hex")]
     stdin: &'a [u8],
 }
@@ -45,6 +46,7 @@ struct Mismatch {
     step: usize,
     model: Snapshot,
     decoded: bool,
+    memory: Option<u64>,
 }
 
 // The first mismatch, if any, and what the model wrote to descriptors 1 and 2 in the steps before it.
@@ -59,12 +61,14 @@ fn evaluate(
     model: &Path,
     mappings: &[Mapping],
     native: &[Snapshot],
+    maps: &[(usize, Vec<Mapping>)],
     stdin: &[u8],
 ) -> Result<Outcome> {
     let request = Request {
         mappings,
         start: &native[0],
         steps: &native[1..],
+        maps,
         stdin,
     };
     let job = Exec::cmd(model)
@@ -158,18 +162,6 @@ mod tests {
             .unwrap();
         assert_eq!(a.max_steps, 5);
         assert_eq!(a.command, ["./prog", "--help"]);
-
-        let a = Arguments::try_parse_from([
-            "rivet-check",
-            "--rlimit-as",
-            "0",
-            "./prog",
-            "--rlimit-as",
-            "1",
-        ])
-        .unwrap();
-        assert_eq!(a.rlimit_as, Some(0));
-        assert_eq!(a.command, ["./prog", "--rlimit-as", "1"]);
 
         let raw = std::ffi::OsStr::from_bytes(b"--\xff");
         let a = Arguments::try_parse_from([

@@ -10,7 +10,7 @@ use nix::{
     },
     unistd::{ForkResult, Pid, fork, getpid, getppid},
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use serde::{Deserialize, Serialize, Serializer};
 use std::{
     ffi::{CStr, CString},
     fmt::Write,
@@ -26,45 +26,23 @@ use std::{
 };
 
 // Named as `Rivet.Access` names them.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
-    Unmapped,
     ProtNone,
     ReadOnly,
     ReadExec,
     ReadWrite,
 }
-impl Access {
-    /// The access `/proc/<pid>/maps` permissions name, if Rivet models it.
-    pub fn from_permissions(permissions: &str) -> Option<Self> {
-        match permissions {
-            "---" => Some(Self::ProtNone),
-            "r--" => Some(Self::ReadOnly),
-            "r-x" => Some(Self::ReadExec),
-            "rw-" => Some(Self::ReadWrite),
-            _ => None,
-        }
-    }
-}
 // A mapped range of memory and its bytes.
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 pub struct Mapping {
     pub base: u64,
     pub access: Access,
     #[serde(serialize_with = "hex")]
     pub bytes: Vec<u8>,
 }
-// Pages whose access a step changed, and what they now hold unless unmapped.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Remap {
-    pub base: u64,
-    pub length: u64,
-    pub access: Access,
-    #[serde(serialize_with = "hex", deserialize_with = "unhex")]
-    pub bytes: Vec<u8>,
-}
+pub type StepMaps = Vec<(usize, Vec<Mapping>)>;
 pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     let mut text = String::with_capacity(2 * bytes.len());
     for byte in bytes {
@@ -72,52 +50,35 @@ pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S
     }
     serializer.serialize_str(&text)
 }
-fn unhex<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    (0..text.len())
-        .step_by(2)
-        .map(|index| {
-            text.get(index..index + 2)
-                .and_then(|digits| u8::from_str_radix(digits, 16).ok())
-                .ok_or_else(|| D::Error::custom("invalid hex"))
-        })
-        .collect()
-}
 
 pub const MAX_OBSERVED_BYTES: u64 = 1024 * 1024;
 
-pub struct MapEntry {
-    pub range: Range<u64>,
-    pub permissions: String,
-    pub name: Option<String>,
-}
-
-pub fn maps(pid: Pid) -> Result<Vec<MapEntry>> {
+pub fn maps(pid: Pid) -> Result<Vec<(Range<u64>, String)>> {
     let raw = fs::read(format!("/proc/{pid}/maps"))?;
-    raw.split(|&byte| byte == b'\n')
+    let mut entries = vec![];
+    for line in raw
+        .split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
-        .map(|line| {
-            let line = std::str::from_utf8(line).ok()?;
-            let mut fields = line.split_whitespace();
-            let range = fields.next()?;
-            let permissions = fields.next()?;
-            if permissions.len() < 3 {
-                return None;
-            }
-            let _offset = fields.next()?;
-            let _dev = fields.next()?;
-            let _inode = fields.next()?;
-            let name = fields.next().map(str::to_owned);
-            let (start, end) = range.split_once('-')?;
-            let address = |text| u64::from_str_radix(text, 16).ok();
-            Some(MapEntry {
-                range: address(start)?..address(end)?,
-                permissions: permissions[..3].to_owned(),
-                name,
-            })
-        })
-        .collect::<Option<_>>()
-        .context("unreadable /proc maps")
+    {
+        let mut fields = std::str::from_utf8(line)
+            .context("unreadable /proc maps")?
+            .split_whitespace();
+        let (Some(range), Some(permissions)) = (fields.next(), fields.next()) else {
+            bail!("unreadable /proc maps");
+        };
+        if matches!(
+            fields.nth(3),
+            Some("[vdso]" | "[vvar]" | "[vvar_vclock]" | "[vsyscall]")
+        ) {
+            continue;
+        }
+        let (Some((start, end)), true) = (range.split_once('-'), permissions.len() >= 3) else {
+            bail!("unreadable /proc maps");
+        };
+        let address = |text| u64::from_str_radix(text, 16).context("unreadable /proc maps");
+        entries.push((address(start)?..address(end)?, permissions[..3].to_owned()));
+    }
+    Ok(entries)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -129,7 +90,7 @@ pub enum Status {
     Signal { number: i32, address: u64 },
 }
 // A machine state as Linux and the model both report it. `writes` are the writable bytes the
-// last step changed and `remaps` the pages whose access it changed.
+// last step changed: with the mappings, that is all of memory.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -141,13 +102,11 @@ pub struct Snapshot {
     pub overflow_flag: bool,
     pub status: Status,
     pub writes: Vec<(u64, u8)>,
-    pub remaps: Vec<Remap>,
 }
 
 #[derive(PartialEq, Eq)]
 pub enum Action {
     Step,
-    // Step over `mmap`, `mprotect` or `munmap`, then see what they changed.
     Remap,
     Stop,
 }
@@ -195,8 +154,6 @@ pub struct TracedChild {
     stdout: File,
     stderr: File,
 }
-type Writes = Vec<(u64, u8)>;
-
 impl TracedChild {
     /// Stop at the ELF entry point after Linux loads the program, reading `stdin` from a
     /// read-only descriptor 0 and with no descriptors beyond 0, 1 and 2.
@@ -254,39 +211,20 @@ impl TracedChild {
         Ok(child)
     }
 
-    /// Lower the soft `RLIMIT_AS` to `limit` bytes, or as far as the hard limit allows. Applied after
-    /// `exec`, which would fail under a small enough limit.
-    pub fn set_rlimit_as(&self, limit: u64) -> io::Result<()> {
-        let mut old = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        if unsafe {
-            libc::prlimit(
-                self.pid.as_raw(),
-                libc::RLIMIT_AS,
-                std::ptr::null(),
-                &mut old,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+    pub fn set_rlimit_as(&self, limit: u64) -> Result<()> {
         let new = libc::rlimit {
-            rlim_cur: limit.min(old.rlim_cur),
-            rlim_max: old.rlim_max,
+            rlim_cur: limit,
+            rlim_max: limit,
         };
-        if unsafe {
+        // SAFETY: valid pid, resource, and pointer to `rlimit`.
+        Errno::result(unsafe {
             libc::prlimit(
                 self.pid.as_raw(),
                 libc::RLIMIT_AS,
                 &new,
                 std::ptr::null_mut(),
             )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        })?;
         Ok(())
     }
 
@@ -311,13 +249,7 @@ impl TracedChild {
         }
     }
 
-    fn snapshot(
-        &self,
-        signal: Signal,
-        initial: bool,
-        writes: Vec<(u64, u8)>,
-        remaps: Vec<Remap>,
-    ) -> Result<Snapshot> {
+    fn snapshot(&self, signal: Signal, initial: bool, writes: Vec<(u64, u8)>) -> Result<Snapshot> {
         let registers = ptrace::getregs(self.pid)?;
         let floating_point = ptrace::getregset::<ptrace::regset::NT_PRFPREG>(self.pid)?;
         let status = match signal {
@@ -355,143 +287,54 @@ impl TracedChild {
             overflow_flag: registers.eflags & (1 << 11) != 0,
             status,
             writes,
-            remaps,
         })
     }
 
-    fn remap(
-        &self,
-        memory: &File,
-        tracked: &mut Vec<Mapping>,
-        ignored: &[(Range<u64>, Option<String>)],
-    ) -> Result<(Writes, Vec<Remap>)> {
-        let mut now = vec![];
-        for entry in maps(self.pid)? {
-            if ignored.iter().any(|(kernel, name)| {
-                kernel.start <= entry.range.start
-                    && entry.range.end <= kernel.end
-                    && entry.name == *name
-            }) {
-                continue;
-            }
-            let Some(access) = Access::from_permissions(&entry.permissions) else {
-                bail!(
-                    "{:#x?} is mapped {}, which Rivet does not model",
-                    entry.range,
-                    entry.permissions
-                );
-            };
-            now.push((entry.range, access));
-        }
-        now.sort_by_key(|(range, _)| range.start);
-        let mut bounds: Vec<u64> = tracked
-            .iter()
-            .flat_map(|mapping| [mapping.base, mapping.base + mapping.bytes.len() as u64])
-            .chain(now.iter().flat_map(|(range, _)| [range.start, range.end]))
-            .collect();
-        bounds.sort_unstable();
-        bounds.dedup();
-        let mut writes: Vec<(u64, u8)> = vec![];
-        let mut remaps: Vec<Remap> = vec![];
-        let mut mapped: Vec<Mapping> = vec![];
-        let mut observed_bytes = 0u64;
-        let (mut ti, mut ni) = (0usize, 0usize);
-        for window in bounds.windows(2) {
-            let (start, end) = (window[0], window[1]);
-            while ti < tracked.len() && tracked[ti].base + tracked[ti].bytes.len() as u64 <= start {
-                ti += 1;
-            }
-            let before = tracked.get(ti).filter(|mapping| mapping.base <= start);
-            while ni < now.len() && now[ni].0.end <= start {
-                ni += 1;
-            }
-            let access = now
-                .get(ni)
-                .filter(|(range, _)| range.start <= start)
-                .map_or(Access::Unmapped, |&(_, access)| access);
-            let bytes = match before {
-                Some(mapping) if mapping.access == access => {
-                    let old = &mapping.bytes
-                        [(start - mapping.base) as usize..(end - mapping.base) as usize];
-                    if access == Access::ReadWrite {
-                        let mut read = vec![0; old.len()];
-                        memory.read_exact_at(&mut read, start)?;
-                        if old != read {
-                            for (offset, (prev, curr)) in old.iter().zip(&read).enumerate() {
-                                if prev != curr {
-                                    writes.push((start + offset as u64, *curr));
-                                }
-                            }
-                        }
-                        read
-                    } else {
-                        old.to_vec()
-                    }
-                }
-                None if access == Access::Unmapped => continue,
-                _ => {
-                    let mut bytes = vec![];
-                    if access != Access::Unmapped {
-                        observed_bytes = observed_bytes.saturating_add(end - start);
-                        ensure!(
-                            observed_bytes <= MAX_OBSERVED_BYTES,
-                            "remap of {observed_bytes} bytes exceeds {MAX_OBSERVED_BYTES}-byte checker limit"
-                        );
-                        bytes.resize((end - start) as usize, 0);
-                        memory.read_exact_at(&mut bytes, start)?;
-                    }
-                    match remaps.last_mut() {
-                        Some(last) if last.base + last.length == start && last.access == access => {
-                            last.length += end - start;
-                            last.bytes.extend(&bytes);
-                        }
-                        _ => remaps.push(Remap {
-                            base: start,
-                            length: end - start,
-                            access,
-                            bytes: bytes.clone(),
-                        }),
-                    }
-                    bytes
-                }
-            };
-            if access == Access::Unmapped {
-                continue;
-            }
-            match mapped.last_mut() {
-                Some(last)
-                    if last.base + last.bytes.len() as u64 == start && last.access == access =>
-                {
-                    last.bytes.extend(bytes);
-                }
-                _ => mapped.push(Mapping {
-                    base: start,
+    fn mapped(&self, memory: &File) -> Result<Vec<Mapping>> {
+        maps(self.pid)?
+            .into_iter()
+            .map(|(range, permissions)| {
+                let access = match permissions.as_str() {
+                    "---" => Access::ProtNone,
+                    "r--" => Access::ReadOnly,
+                    "r-x" => Access::ReadExec,
+                    "rw-" => Access::ReadWrite,
+                    _ => bail!("{range:#x?} is mapped {permissions}, which Rivet does not model"),
+                };
+                let mut bytes = vec![0; (range.end - range.start) as usize];
+                memory.read_exact_at(&mut bytes, range.start)?;
+                Ok(Mapping {
+                    base: range.start,
                     access,
                     bytes,
-                }),
-            }
-        }
-        *tracked = mapped;
-        Ok((writes, remaps))
+                })
+            })
+            .collect()
     }
 
+    /// The state now and after each instruction, until `next` says to stop, the child is no longer
+    /// running, or `steps` instructions have run. Also returns the full memory map after any
+    /// `Action::Remap` step.
     pub fn trace(
         &mut self,
         mappings: &[Mapping],
-        ignored: &[(Range<u64>, Option<String>)],
         steps: usize,
-        mut next: impl FnMut(&Snapshot, &[Mapping]) -> Result<Action>,
-    ) -> Result<Vec<Snapshot>> {
+        mut next: impl FnMut(&Snapshot) -> Result<Action>,
+    ) -> Result<(Vec<Snapshot>, StepMaps)> {
         let memory = File::open(format!("/proc/{}/mem", self.pid))?;
-        let mut tracked = mappings.to_vec();
-        tracked.sort_by_key(|mapping| mapping.base);
-        let mut snapshots = vec![self.snapshot(Signal::SIGTRAP, true, vec![], vec![])?];
+        let mut writable: Vec<_> = mappings
+            .iter()
+            .filter(|mapping| mapping.access == Access::ReadWrite)
+            .map(|mapping| (mapping.base, mapping.bytes.clone()))
+            .collect();
+        let mut snapshots = vec![self.snapshot(Signal::SIGTRAP, true, vec![])?];
+        let mut remaps = vec![];
         for _ in 0..steps {
             let last = snapshots.last().unwrap();
             if !matches!(last.status, Status::Running { .. }) {
                 break;
             }
-            let action = next(last, &tracked)?;
+            let action = next(last)?;
             if action == Action::Stop {
                 break;
             }
@@ -501,38 +344,40 @@ impl TracedChild {
                 WaitStatus::Exited(_, code) => Snapshot {
                     status: Status::Exited { code: code as u8 },
                     writes: vec![],
-                    remaps: vec![],
                     ..last.clone()
                 },
                 WaitStatus::Stopped(_, Signal::SIGTRAP) if action == Action::Remap => {
-                    let (writes, remaps) = self.remap(&memory, &mut tracked, ignored)?;
-                    self.snapshot(Signal::SIGTRAP, false, writes, remaps)?
+                    let current = self.mapped(&memory)?;
+                    writable = current
+                        .iter()
+                        .filter(|mapping| mapping.access == Access::ReadWrite)
+                        .map(|mapping| (mapping.base, mapping.bytes.clone()))
+                        .collect();
+                    remaps.push((snapshots.len(), current));
+                    self.snapshot(Signal::SIGTRAP, false, vec![])?
                 }
                 WaitStatus::Stopped(_, signal) => {
                     let mut writes = vec![];
-                    for mapping in tracked
-                        .iter_mut()
-                        .filter(|mapping| mapping.access == Access::ReadWrite)
-                    {
-                        let mut read = vec![0; mapping.bytes.len()];
-                        memory.read_exact_at(&mut read, mapping.base)?;
-                        if mapping.bytes == read {
+                    for (base, bytes) in &mut writable {
+                        let mut read = vec![0; bytes.len()];
+                        memory.read_exact_at(&mut read, *base)?;
+                        if *bytes == read {
                             continue;
                         }
-                        for (offset, (old, new)) in mapping.bytes.iter().zip(&read).enumerate() {
+                        for (offset, (old, new)) in bytes.iter().zip(&read).enumerate() {
                             if old != new {
-                                writes.push((mapping.base + offset as u64, *new));
+                                writes.push((*base + offset as u64, *new));
                             }
                         }
-                        mapping.bytes = read;
+                        *bytes = read;
                     }
-                    self.snapshot(signal, false, writes, vec![])?
+                    self.snapshot(signal, false, writes)?
                 }
                 status => bail!("unexpected wait status {status:?}"),
             };
             snapshots.push(next);
         }
-        Ok(snapshots)
+        Ok((snapshots, remaps))
     }
 
     /// Everything the child wrote to descriptors 1 and 2, ending it first if it is still running.
