@@ -1,7 +1,7 @@
 //! A real program under real Linux: `Rivet.Starts` at its entry, then every instruction.
 use crate::{
     evaluate,
-    native::{Access, Mapping, Status, TracedChild},
+    native::{self, Access, Action, Mapping, Status, TracedChild},
 };
 use anyhow::{Context, Result};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::{
     ffi::{CString, OsString},
     fs::{self, File},
+    ops::Range,
     os::unix::{ffi::OsStrExt, fs::FileExt},
     path::Path,
     process::{Command, Stdio},
@@ -41,36 +42,21 @@ macro_rules! require {
 }
 
 /// Every field of `Rivet.Starts` against the child stopped at its entry. Returns the memory
-/// `Starts` describes: each segment's pages and the stack.
+/// `Starts` describes, each segment's pages and the stack, and the kernel's own ranges besides.
+#[allow(clippy::type_complexity)]
 fn starts(
     layout: &Layout,
     file: &[u8],
     args: &[&[u8]],
     pid: Pid,
-) -> Result<Result<Vec<Mapping>, String>> {
+) -> Result<Result<(Vec<Mapping>, Vec<Range<u64>>), String>> {
     let registers = ptrace::getregs(pid)?;
     let memory = File::open(format!("/proc/{pid}/mem"))?;
     let read = |base: u64, length: u64| {
         let mut bytes = vec![0; length as usize];
         memory.read_exact_at(&mut bytes, base).map(|()| bytes)
     };
-    let raw_maps = fs::read(format!("/proc/{pid}/maps"))?;
-    let maps: Vec<_> = raw_maps
-        .split(|&byte| byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let mut fields = line.splitn(3, |&byte| byte == b' ');
-            let range = std::str::from_utf8(fields.next()?).ok()?;
-            let permissions = std::str::from_utf8(fields.next()?).ok()?;
-            if permissions.len() < 3 {
-                return None;
-            }
-            let (start, end) = range.split_once('-')?;
-            let address = |text| u64::from_str_radix(text, 16).ok();
-            Some((address(start)?..address(end)?, permissions[..3].to_owned()))
-        })
-        .collect::<Option<_>>()
-        .context("unreadable /proc maps")?;
+    let maps = native::maps(pid)?;
 
     require!(
         registers.rip == layout.entry,
@@ -190,7 +176,17 @@ fn starts(
         access: Access::ReadWrite,
         bytes,
     });
-    Ok(Ok(mappings))
+    let kernel = maps
+        .into_iter()
+        .map(|(range, _)| range)
+        .filter(|range| {
+            mappings.iter().all(|mapping| {
+                range.end <= mapping.base
+                    || mapping.base + mapping.bytes.len() as u64 <= range.start
+            })
+        })
+        .collect();
+    Ok(Ok((mappings, kernel)))
 }
 
 /// `Ok` says what agreed; `Err` is the first thing that did not.
@@ -200,6 +196,7 @@ pub fn check(
     args: &[OsString],
     stdin: &[u8],
     max_steps: usize,
+    rlimit_as: Option<u64>,
 ) -> Result<Result<String, String>> {
     let file = fs::read(path)?;
     let layout = Command::new(model)
@@ -223,10 +220,13 @@ pub fn check(
         .chain(args.iter().map(|arg| arg.as_bytes()))
         .collect();
     let mut child = TracedChild::start(&program, &args, stdin)?;
-    let mappings = match starts(&layout, &file, &expected_args, child.pid)? {
-        Ok(mappings) => mappings,
+    let (mappings, kernel) = match starts(&layout, &file, &expected_args, child.pid)? {
+        Ok(memory) => memory,
         Err(reason) => return Ok(Err(format!("MISMATCH: Starts.{reason}"))),
     };
+    if let Some(limit) = rlimit_as {
+        child.set_rlimit_as(limit)?;
+    }
     let exec_bytes = |address: u64| {
         mappings
             .iter()
@@ -239,24 +239,35 @@ pub fn check(
     };
     let mut stopped_syscall: Option<(usize, u64, u64)> = None;
     let mut step_index = 0usize;
-    let native = child.trace(&mappings, max_steps, |snapshot| {
+    let native = child.trace(&mappings, &kernel, max_steps, |snapshot| {
         step_index += 1;
         let Status::Running { address } = snapshot.status else {
-            return Ok(true);
+            return Ok(Action::Stop);
         };
-        // Never execute an unmodeled syscall natively; only unprefixed `read` (0), `write` (1)
-        // and `exit_group` (231) are modeled.
+        // Syscalls are screened only in the code `Starts` loaded, so nothing newly executable runs.
+        if snapshot
+            .remaps
+            .iter()
+            .any(|remap| remap.access == Access::ReadExec)
+        {
+            return Ok(Action::Stop);
+        }
+        // Never execute an unmodeled syscall natively; only unprefixed `read` (0), `write` (1),
+        // `mmap` (9), `mprotect` (10), `munmap` (11) and `exit_group` (231) are modeled.
         if let Some(bytes) = exec_bytes(address) {
             let decoded = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode();
-            if decoded.mnemonic() == Mnemonic::Syscall
-                && !(bytes.starts_with(&[0x0f, 0x05])
-                    && matches!(snapshot.registers[0], 0 | 1 | 231))
-            {
-                stopped_syscall = Some((step_index, snapshot.registers[0], address));
-                return Ok(true);
+            if decoded.mnemonic() == Mnemonic::Syscall {
+                let rax = snapshot.registers[0];
+                if !(bytes.starts_with(&[0x0f, 0x05]) && matches!(rax, 0 | 1 | 9 | 10 | 11 | 231)) {
+                    stopped_syscall = Some((step_index, rax, address));
+                    return Ok(Action::Stop);
+                }
+                if matches!(rax, 9..=11) {
+                    return Ok(Action::Remap);
+                }
             }
         }
-        Ok(false)
+        Ok(Action::Step)
     })?;
     let (stdout, stderr) = child.finish()?;
     let outcome = evaluate(model, &mappings, &native, stdin)?;
@@ -316,8 +327,15 @@ pub fn check(
         .collect();
     Ok(Err(match instruction {
         Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => {
-            let buffer = if rax == 0 { "unwritable" } else { "unreadable" };
-            format!("UNSUPPORTED: step {step}: syscall {rax} ({buffer} buffer) at {address:#x}")
+            let reason = match rax {
+                0 => " (unwritable buffer)",
+                1 => " (unreadable buffer)",
+                9 => " (unsupported mmap flags or protection)",
+                10 => " (unsupported mprotect range or protection)",
+                11 => " (executable range in munmap)",
+                _ => "",
+            };
+            format!("UNSUPPORTED: step {step}: syscall {rax}{reason} at {address:#x}")
         }
         Some(instruction) if !mismatch.decoded => {
             format!("UNSUPPORTED: step {step}: instruction `{instruction}` at {address:#x}")

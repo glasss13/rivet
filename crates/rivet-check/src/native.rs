@@ -1,5 +1,5 @@
 //! Linux/x86-64 execution only. Expected instruction behavior lives in Rivet.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nix::{
     errno::Errno,
     libc,
@@ -10,12 +10,13 @@ use nix::{
     },
     unistd::{ForkResult, Pid, fork, getpid, getppid},
 };
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::{
     ffi::{CStr, CString},
     fmt::Write,
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Seek},
+    ops::Range,
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::FileExt,
@@ -25,20 +26,43 @@ use std::{
 };
 
 // Named as `Rivet.Access` names them.
-#[allow(clippy::enum_variant_names)]
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
+    Unmapped,
+    ProtNone,
     ReadOnly,
     ReadExec,
     ReadWrite,
 }
+impl Access {
+    /// The access `/proc/<pid>/maps` permissions name, if Rivet models it.
+    pub fn from_permissions(permissions: &str) -> Option<Self> {
+        match permissions {
+            "---" => Some(Self::ProtNone),
+            "r--" => Some(Self::ReadOnly),
+            "r-x" => Some(Self::ReadExec),
+            "rw-" => Some(Self::ReadWrite),
+            _ => None,
+        }
+    }
+}
 // A range of memory as it is mapped before the first instruction.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Mapping {
     pub base: u64,
     pub access: Access,
     #[serde(serialize_with = "hex")]
+    pub bytes: Vec<u8>,
+}
+// Pages whose access a step changed, and what they now hold unless unmapped.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Remap {
+    pub base: u64,
+    pub length: u64,
+    pub access: Access,
+    #[serde(serialize_with = "hex", deserialize_with = "unhex")]
     pub bytes: Vec<u8>,
 }
 pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
@@ -47,6 +71,37 @@ pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S
         write!(text, "{byte:02x}").unwrap();
     }
     serializer.serialize_str(&text)
+}
+fn unhex<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    (0..text.len())
+        .step_by(2)
+        .map(|index| {
+            text.get(index..index + 2)
+                .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+                .ok_or_else(|| D::Error::custom("invalid hex"))
+        })
+        .collect()
+}
+
+/// Each range in `/proc/<pid>/maps` with its permissions, such as `r-x`.
+pub fn maps(pid: Pid) -> Result<Vec<(Range<u64>, String)>> {
+    let raw = fs::read(format!("/proc/{pid}/maps"))?;
+    raw.split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let mut fields = line.splitn(3, |&byte| byte == b' ');
+            let range = std::str::from_utf8(fields.next()?).ok()?;
+            let permissions = std::str::from_utf8(fields.next()?).ok()?;
+            if permissions.len() < 3 {
+                return None;
+            }
+            let (start, end) = range.split_once('-')?;
+            let address = |text| u64::from_str_radix(text, 16).ok();
+            Some((address(start)?..address(end)?, permissions[..3].to_owned()))
+        })
+        .collect::<Option<_>>()
+        .context("unreadable /proc maps")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +125,15 @@ pub struct Snapshot {
     pub overflow_flag: bool,
     pub status: Status,
     pub writes: Vec<(u64, u8)>,
+    pub remaps: Vec<Remap>,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Action {
+    Step,
+    // Step over `mmap`, `mprotect` or `munmap`, then see what they changed.
+    Remap,
+    Stop,
 }
 
 // Four little-endian 32-bit words per XMM register, matching Linux's register set.
@@ -172,6 +236,42 @@ impl TracedChild {
         Ok(child)
     }
 
+    /// Lower the soft `RLIMIT_AS` to `limit` bytes, or as far as the hard limit allows. Applied after
+    /// `exec`, which would fail under a small enough limit.
+    pub fn set_rlimit_as(&self, limit: u64) -> io::Result<()> {
+        let mut old = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if unsafe {
+            libc::prlimit(
+                self.pid.as_raw(),
+                libc::RLIMIT_AS,
+                std::ptr::null(),
+                &mut old,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let new = libc::rlimit {
+            rlim_cur: limit.min(old.rlim_max),
+            rlim_max: old.rlim_max,
+        };
+        if unsafe {
+            libc::prlimit(
+                self.pid.as_raw(),
+                libc::RLIMIT_AS,
+                &new,
+                std::ptr::null_mut(),
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     fn wait(&mut self) -> Result<WaitStatus> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -193,7 +293,13 @@ impl TracedChild {
         }
     }
 
-    fn snapshot(&self, signal: Signal, initial: bool, writes: Vec<(u64, u8)>) -> Result<Snapshot> {
+    fn snapshot(
+        &self,
+        signal: Signal,
+        initial: bool,
+        writes: Vec<(u64, u8)>,
+        remaps: Vec<Remap>,
+    ) -> Result<Snapshot> {
         let registers = ptrace::getregs(self.pid)?;
         let floating_point = ptrace::getregset::<ptrace::regset::NT_PRFPREG>(self.pid)?;
         let status = match signal {
@@ -231,27 +337,116 @@ impl TracedChild {
             overflow_flag: registers.eflags & (1 << 11) != 0,
             status,
             writes,
+            remaps,
         })
     }
 
-    /// The state now and after each instruction, until `stop` says so at a running state, the
-    /// child is no longer running, or `steps` instructions have run.
+    /// What changed access since `tracked`, which becomes what is mapped now. Ranges within
+    /// `ignored` are the kernel's own, which Rivet does not model.
+    fn remap(
+        &self,
+        memory: &File,
+        tracked: &mut Vec<Mapping>,
+        ignored: &[Range<u64>],
+    ) -> Result<Vec<Remap>> {
+        let mut now = vec![];
+        for (range, permissions) in maps(self.pid)? {
+            if ignored
+                .iter()
+                .any(|kernel| kernel.start <= range.start && range.end <= kernel.end)
+            {
+                continue;
+            }
+            let Some(access) = Access::from_permissions(&permissions) else {
+                bail!("{range:#x?} is mapped {permissions}, which Rivet does not model");
+            };
+            now.push((range, access));
+        }
+        let mut bounds: Vec<u64> = tracked
+            .iter()
+            .flat_map(|mapping| [mapping.base, mapping.base + mapping.bytes.len() as u64])
+            .chain(now.iter().flat_map(|(range, _)| [range.start, range.end]))
+            .collect();
+        bounds.sort_unstable();
+        bounds.dedup();
+        let mut remaps: Vec<Remap> = vec![];
+        let mut mapped: Vec<Mapping> = vec![];
+        for window in bounds.windows(2) {
+            let (start, end) = (window[0], window[1]);
+            let before = tracked.iter().find(|mapping| {
+                (mapping.base..mapping.base + mapping.bytes.len() as u64).contains(&start)
+            });
+            let access = now
+                .iter()
+                .find(|(range, _)| range.contains(&start))
+                .map_or(Access::Unmapped, |&(_, access)| access);
+            let bytes = match before {
+                Some(mapping) if mapping.access == access => mapping.bytes
+                    [(start - mapping.base) as usize..(end - mapping.base) as usize]
+                    .to_vec(),
+                None if access == Access::Unmapped => continue,
+                _ => {
+                    let mut bytes = vec![];
+                    if access != Access::Unmapped {
+                        bytes.resize((end - start) as usize, 0);
+                        memory.read_exact_at(&mut bytes, start)?;
+                    }
+                    match remaps.last_mut() {
+                        Some(last) if last.base + last.length == start && last.access == access => {
+                            last.length += end - start;
+                            last.bytes.extend(&bytes);
+                        }
+                        _ => remaps.push(Remap {
+                            base: start,
+                            length: end - start,
+                            access,
+                            bytes: bytes.clone(),
+                        }),
+                    }
+                    bytes
+                }
+            };
+            if access == Access::Unmapped {
+                continue;
+            }
+            match mapped.last_mut() {
+                Some(last)
+                    if last.base + last.bytes.len() as u64 == start && last.access == access =>
+                {
+                    last.bytes.extend(bytes);
+                }
+                _ => mapped.push(Mapping {
+                    base: start,
+                    access,
+                    bytes,
+                }),
+            }
+        }
+        *tracked = mapped;
+        Ok(remaps)
+    }
+
+    /// The state now and after each instruction, until `next` says to stop at a running state,
+    /// the child is no longer running, or `steps` instructions have run. `mappings` is what is
+    /// mapped at the start, apart from the kernel's own `ignored` ranges.
     pub fn trace(
         &mut self,
         mappings: &[Mapping],
+        ignored: &[Range<u64>],
         steps: usize,
-        mut stop: impl FnMut(&Snapshot) -> Result<bool>,
+        mut next: impl FnMut(&Snapshot) -> Result<Action>,
     ) -> Result<Vec<Snapshot>> {
         let memory = File::open(format!("/proc/{}/mem", self.pid))?;
-        let mut writable: Vec<_> = mappings
-            .iter()
-            .filter(|mapping| mapping.access == Access::ReadWrite)
-            .map(|mapping| (mapping.base, mapping.bytes.clone()))
-            .collect();
-        let mut snapshots = vec![self.snapshot(Signal::SIGTRAP, true, vec![])?];
+        let mut tracked = mappings.to_vec();
+        tracked.sort_by_key(|mapping| mapping.base);
+        let mut snapshots = vec![self.snapshot(Signal::SIGTRAP, true, vec![], vec![])?];
         for _ in 0..steps {
             let last = snapshots.last().unwrap();
-            if !matches!(last.status, Status::Running { .. }) || stop(last)? {
+            if !matches!(last.status, Status::Running { .. }) {
+                break;
+            }
+            let action = next(last)?;
+            if action == Action::Stop {
                 break;
             }
             ptrace::step(self.pid, None)?;
@@ -260,24 +455,32 @@ impl TracedChild {
                 WaitStatus::Exited(_, code) => Snapshot {
                     status: Status::Exited { code: code as u8 },
                     writes: vec![],
+                    remaps: vec![],
                     ..last.clone()
                 },
+                WaitStatus::Stopped(_, Signal::SIGTRAP) if action == Action::Remap => {
+                    let remaps = self.remap(&memory, &mut tracked, ignored)?;
+                    self.snapshot(Signal::SIGTRAP, false, vec![], remaps)?
+                }
                 WaitStatus::Stopped(_, signal) => {
                     let mut writes = vec![];
-                    for (base, bytes) in &mut writable {
-                        let mut read = vec![0; bytes.len()];
-                        memory.read_exact_at(&mut read, *base)?;
-                        if *bytes == read {
+                    for mapping in tracked
+                        .iter_mut()
+                        .filter(|mapping| mapping.access == Access::ReadWrite)
+                    {
+                        let mut read = vec![0; mapping.bytes.len()];
+                        memory.read_exact_at(&mut read, mapping.base)?;
+                        if mapping.bytes == read {
                             continue;
                         }
-                        for (offset, (old, new)) in bytes.iter().zip(&read).enumerate() {
+                        for (offset, (old, new)) in mapping.bytes.iter().zip(&read).enumerate() {
                             if old != new {
-                                writes.push((*base + offset as u64, *new));
+                                writes.push((mapping.base + offset as u64, *new));
                             }
                         }
-                        *bytes = read;
+                        mapping.bytes = read;
                     }
-                    self.snapshot(signal, false, writes)?
+                    self.snapshot(signal, false, writes, vec![])?
                 }
                 status => bail!("unexpected wait status {status:?}"),
             };

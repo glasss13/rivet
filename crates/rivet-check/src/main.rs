@@ -22,6 +22,9 @@ use subprocess::{Exec, Redirection};
 struct Arguments {
     #[arg(long, default_value_t = 10_000)]
     max_steps: usize,
+    /// Limit the program's address space (`RLIMIT_AS`) to this many bytes once it starts.
+    #[arg(long)]
+    rlimit_as: Option<u64>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.
     #[arg(required = true, trailing_var_arg = true, value_name = "PROGRAM")]
     command: Vec<OsString>,
@@ -112,6 +115,7 @@ fn run(args: Arguments) -> Result<u8> {
             program_args,
             &stdin,
             args.max_steps,
+            args.rlimit_as,
         )? {
             Ok(outcome) => {
                 println!("PASS: {outcome}");
@@ -154,6 +158,18 @@ mod tests {
             .unwrap();
         assert_eq!(a.max_steps, 5);
         assert_eq!(a.command, ["./prog", "--help"]);
+
+        let a = Arguments::try_parse_from([
+            "rivet-check",
+            "--rlimit-as",
+            "0",
+            "./prog",
+            "--rlimit-as",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!(a.rlimit_as, Some(0));
+        assert_eq!(a.command, ["./prog", "--rlimit-as", "1"]);
 
         let raw = std::ffi::OsStr::from_bytes(b"--\xff");
         let a = Arguments::try_parse_from([
