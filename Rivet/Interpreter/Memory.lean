@@ -102,8 +102,8 @@ def Kernel.writable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.ac
 def Kernel.executable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).executable
 
 def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) : Kernel :=
-  ⟨fun address =>
-    if base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length then access
-    else kernel.access address⟩
+  { kernel with access := fun address =>
+      if base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length then access
+      else kernel.access address }
 
 end Rivet

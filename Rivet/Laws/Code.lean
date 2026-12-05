@@ -95,12 +95,12 @@ private theorem Kept.ite {c : Prop} [Decidable c] {t u s : MachineState} (yes : 
 private theorem noExec (protection : Access.ofProtection p = some access) : access.executable = false := by
   grind [Access.ofProtection, Access.executable]
 
--- An address `mmap` returns is fresh: it starts `pages` unmapped bytes.
+-- An address `mmap` returns is fresh: it starts `size` unmapped bytes.
 private theorem mmapFresh {c : Prop} [Decidable c]
-    (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns unmapped pages offset chosen = true then chosen
+    (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns unmapped size offset chosen = true then chosen
       else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64)) :
-    permits unmapped (if mmapReturns unmapped pages offset chosen = true then chosen
-      else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64) pages = true := by
+    permits unmapped (if mmapReturns unmapped size offset chosen = true then chosen
+      else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64) size = true := by
   split at *
   · simp_all [mmapReturns]
   · split at fresh <;> simp at fresh

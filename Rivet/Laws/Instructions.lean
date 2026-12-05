@@ -918,24 +918,25 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [readReturns, or_assoc]
 
--- Linux maps `pages` fresh zeroed bytes with the protection in `rdx`, or none and returns an error.
--- What the kernel keeps changes, which no list of changes names yet, so anything may change.
-theorem Contract.sysMmap (address : BitVec 64) (access : Access) (pages : Nat) (initial : MachineState)
+-- Linux maps `size` fresh zeroed bytes with the protection in `rdx`, or none and returns an error.
+-- Stated at `.all` until mapped-at-start framing lands (the fresh address is unknown before the call).
+theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 9#64)
     (flags : initial.registers .r10 = 0x22#64)
     (protection : Access.ofProtection (initial.registers .rdx) = some access)
-    (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = pages) :
+    (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size) :
     Block initial .all (fun final =>
-      (∃ rcx r11 returned, ∃ fits : returned.toNat + pages ≤ 2^64,
-        (0 < pages ∧ 4096 ≤ returned.toNat ∧ returned.toNat % 4096 = 0 ∧
-          returned.toNat + pages ≤ 2^63 ∧
-          initial.kernel.Free (Region.root returned pages fits)) ∧
+      (∃ rcx r11 returned, ∃ fits : returned.toNat + size ≤ 2^64,
+        (0 < size ∧ (initial.registers .r9 &&& 4095#64) = 0#64 ∧
+          4096 ≤ returned.toNat ∧ returned.toNat % 4096 = 0 ∧
+          returned.toNat + size ≤ 2^63 ∧
+          initial.kernel.Free (Region.root returned size fits)) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
-          memory := initial.memory.storeBytes returned pages (fun _ => 0)
-          kernel := initial.kernel.setAccess returned pages access
+          memory := initial.memory.storeBytes returned size (fun _ => 0)
+          kernel := initial.kernel.setAccess returned size access
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
@@ -944,16 +945,17 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (pages : Nat) (
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, flags, protection, sized, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-  by_cases allowed : mmapReturns (fun address => !initial.kernel.mapped address) pages (initial.registers .r9)
+  by_cases allowed : mmapReturns (fun address => !initial.kernel.mapped address) size (initial.registers .r9)
     choice.returned
   · by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [allowed, failed]⟩
     · simp only [allowed, failed, ↓reduceIte]
       simp [mmapReturns, failed] at allowed
-      obtain ⟨⟨⟨⟨⟨positive, -⟩, low⟩, aligned⟩, below⟩, free⟩ := allowed
+      obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, free⟩ := allowed
       obtain ⟨fits, unmapped⟩ := Internal.permits_iff.mp free
       exact .inl ⟨choice.rcx, choice.r11, choice.returned, fits,
-        ⟨positive, low, aligned, below, fun other inside => by simpa using unmapped other inside.1 inside.2⟩, rfl⟩
+        ⟨positive, offsetAligned, low, aligned, below,
+          fun other inside => by simpa using unmapped other inside.1 inside.2⟩, rfl⟩
   · simp only [allowed, Bool.false_eq_true, ↓reduceIte]
     split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
 
@@ -988,21 +990,22 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : 
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
 
--- Linux unmaps the pages from `rdi`, executable ones aside, or nothing and returns an error.
-theorem Contract.sysMunmap (address : BitVec 64) (pages : Nat) (initial : MachineState)
+-- Linux unmaps `size` bytes from `rdi`, none executable, or nothing and returns an error.
+theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 11#64)
     (aligned : (initial.registers .rdi).toNat % 4096 = 0)
-    (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = pages)
-    (nonempty : 0 < pages)
-    (plain : permits (fun a => !initial.kernel.executable a) (initial.registers .rdi) pages = true) :
+    (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size)
+    (nonempty : 0 < size)
+    (below : (initial.registers .rdi).toNat + size ≤ 2^63)
+    (plain : permits (fun a => !initial.kernel.executable a) (initial.registers .rdi) size = true) :
     let base := initial.registers .rdi
     Block initial .all (fun final =>
       (∃ rcx r11,
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
-          kernel := initial.kernel.setAccess base pages .unmapped
+          kernel := initial.kernel.setAccess base size .unmapped
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
@@ -1010,9 +1013,8 @@ theorem Contract.sysMunmap (address : BitVec 64) (pages : Nat) (initial : Machin
   apply Block.of_step fun _ _ code => Internal.MachineState.Except.all code
   intro choice
   rw [one fetched location choice]
-  have fits := (Internal.permits_iff.mp plain).1
-  have empty : (pages == 0) = false := by simp; omega
-  have wraps : decide ((initial.registers .rdi).toNat + pages > 2^64) = false := by simp; omega
+  have empty : (size == 0) = false := by simp; omega
+  have wraps : decide ((initial.registers .rdi).toNat + size > 2^63) = false := by simp; omega
   simp only [stepOp, number, aligned, sized, plain, empty, wraps, next, BitVec.reduceBEq, Nat.reduceBNe,
     Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   by_cases zero : choice.returned = 0#64
