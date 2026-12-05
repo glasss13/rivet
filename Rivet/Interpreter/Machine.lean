@@ -57,6 +57,12 @@ def readReturns (available : Nat) (count returned : BitVec 64) : Bool :=
     (count == 0#64 || available == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
+def mmapReturns (unmapped : BitVec 64 → Bool) (size : Nat) (offset returned : BitVec 64) : Bool :=
+  0xfffffffffffff001#64 ≤ returned ||
+    (0 < size && (offset &&& 4095#64) == 0#64 &&
+      4096 ≤ returned.toNat && returned.toNat % 4096 == 0 &&
+      returned.toNat + size ≤ 2^63 && permits unmapped returned size)
+
 def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
       if otherRegister = register then value else state.registers otherRegister }
@@ -361,6 +367,64 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           files := fun other =>
             if other = descriptor then { state.files descriptor with unread := unread.drop taken }
             else state.files other }
+      else { state with status := .fault }
+    else if state.registers .rax == 9#64 then
+      match Access.ofProtection (state.registers .rdx) with
+      | some access =>
+        if state.registers .r10 == 0x22#64 then
+          let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
+          let offset := state.registers .r9
+          let returned :=
+            if mmapReturns (fun address => !state.kernel.mapped address) size offset choice.returned then
+              choice.returned
+            else if size == 0 || (offset &&& 4095#64) != 0#64 then 0xffffffffffffffea#64
+            else 0xfffffffffffffff4#64
+          if 0xfffffffffffff001#64 ≤ returned then
+            next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+          else
+            next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+              memory := state.memory.storeBytes returned size (fun _ => 0)
+              kernel := state.kernel.setAccess returned size access }
+        else { state with status := .fault }
+      | none => { state with status := .fault }
+    -- One page: multi-VMA `mprotect` on Linux can fail after updating leading pages.
+    else if state.registers .rax == 10#64 then
+      match Access.ofProtection (state.registers .rdx) with
+      | some access =>
+        let base := state.registers .rdi
+        let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
+        if base.toNat % 4096 != 0 then
+          let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+            else 0xffffffffffffffea#64
+          next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+        else if size == 0 then
+          next nextAddress (((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11)
+        else if size == 4096 &&
+            permits (fun address => state.kernel.mapped address && !state.kernel.executable address) base 4096 then
+          let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+              choice.returned
+            else 0xfffffffffffffff4#64
+          if returned == 0#64 then
+            next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
+              kernel := state.kernel.setAccess base 4096 access }
+          else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+        else { state with status := .fault }
+      | none => { state with status := .fault }
+    else if state.registers .rax == 11#64 then
+      let base := state.registers .rdi
+      let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
+      if base.toNat % 4096 != 0 || size == 0 || base.toNat + size > 2^63 then
+        let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+          else 0xffffffffffffffea#64
+        next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+      else if permits (fun address => !state.kernel.executable address) base size then
+        let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+            choice.returned
+          else 0xfffffffffffffff4#64
+        if returned == 0#64 then
+          next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
+            kernel := state.kernel.setAccess base size .unmapped }
+        else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
     else { state with status := .fault }
 

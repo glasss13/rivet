@@ -70,6 +70,13 @@ inductive Access where
   | readWrite
   deriving DecidableEq
 
+-- The protections `PROT_NONE`, `PROT_READ` and `PROT_READ | PROT_WRITE`; Rivet maps no others.
+def Access.ofProtection (protection : BitVec 64) : Option Access :=
+  if protection == 0#64 then some .protNone
+  else if protection == 1#64 then some .readOnly
+  else if protection == 3#64 then some .readWrite
+  else none
+
 def Access.mapped : Access → Bool
   | .unmapped => false
   | _ => true
@@ -93,5 +100,10 @@ def Kernel.mapped (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.acce
 def Kernel.readable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).readable
 def Kernel.writable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).writable
 def Kernel.executable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).executable
+
+def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) : Kernel :=
+  { kernel with access := fun address =>
+      if base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length then access
+      else kernel.access address }
 
 end Rivet
