@@ -57,6 +57,15 @@ def readReturns (available : Nat) (count returned : BitVec 64) : Bool :=
     (count == 0#64 || available == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
+-- What Linux `mmap` (anonymous private data) may return: an error in `[-4095, -1]`, or a fresh
+-- page-aligned address in `[4096, 2^63 - pages]` when `pages > 0` and `offset` is page-aligned.
+-- Checking error first keeps huge failing requests O(1).
+def mmapReturns (unmapped : BitVec 64 → Bool) (pages : Nat) (offset returned : BitVec 64) : Bool :=
+  0xfffffffffffff001#64 ≤ returned ||
+    (0 < pages && (offset &&& 4095#64) == 0#64 &&
+      4096 ≤ returned.toNat && returned.toNat % 4096 == 0 &&
+      returned.toNat + pages ≤ 2^63 && permits unmapped returned pages)
+
 def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
       if otherRegister = register then value else state.registers otherRegister }
@@ -361,6 +370,70 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           files := fun other =>
             if other = descriptor then { state.files descriptor with unread := unread.drop taken }
             else state.files other }
+      else { state with status := .fault }
+    -- Linux `mmap`, number 9, of private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS` in `r10`):
+    -- zeroed pages at a fresh address. The hint in `rdi` and the descriptor in `r8` are ignored, as
+    -- Linux ignores them; a disallowed return is taken as `-EINVAL` or `-ENOMEM`.
+    else if state.registers .rax == 9#64 then
+      match Access.ofProtection (state.registers .rdx) with
+      | some access =>
+        if state.registers .r10 == 0x22#64 then
+          let pages := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
+          let offset := state.registers .r9
+          let returned :=
+            if mmapReturns (fun address => !state.kernel.mapped address) pages offset choice.returned then
+              choice.returned
+            else if pages == 0 || (offset &&& 4095#64) != 0#64 then 0xffffffffffffffea#64
+            else 0xfffffffffffffff4#64
+          if 0xfffffffffffff001#64 ≤ returned then
+            next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+          else
+            next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+              memory := state.memory.storeBytes returned pages (fun _ => 0)
+              kernel := state.kernel.setAccess returned pages access }
+        else { state with status := .fault }
+      | none => { state with status := .fault }
+    -- Linux `mprotect`, number 10. A nonempty change is of one plain page: across several mappings
+    -- Linux can fail with `-ENOMEM` after changing the leading ones.
+    else if state.registers .rax == 10#64 then
+      match Access.ofProtection (state.registers .rdx) with
+      | some access =>
+        let base := state.registers .rdi
+        let pages := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
+        if base.toNat % 4096 != 0 then
+          let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+            else 0xffffffffffffffea#64
+          next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+        else if pages == 0 then
+          next nextAddress (((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11)
+        else if pages == 4096 &&
+            permits (fun address => state.kernel.mapped address && !state.kernel.executable address) base 4096 then
+          let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+              choice.returned
+            else 0xfffffffffffffff4#64
+          if returned == 0#64 then
+            next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
+              kernel := state.kernel.setAccess base 4096 access }
+          else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+        else { state with status := .fault }
+      | none => { state with status := .fault }
+    -- Linux `munmap`, number 11. Unmapped holes in the range are allowed, as Linux allows them;
+    -- executable bytes are not, so the code never changes.
+    else if state.registers .rax == 11#64 then
+      let base := state.registers .rdi
+      let pages := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
+      if base.toNat % 4096 != 0 || pages == 0 || base.toNat + pages > 2^64 then
+        let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+          else 0xffffffffffffffea#64
+        next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+      else if permits (fun address => !state.kernel.executable address) base pages then
+        let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+            choice.returned
+          else 0xfffffffffffffff4#64
+        if returned == 0#64 then
+          next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
+            kernel := state.kernel.setAccess base pages .unmapped }
+        else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
     else { state with status := .fault }
 

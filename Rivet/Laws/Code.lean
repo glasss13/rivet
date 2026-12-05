@@ -38,20 +38,39 @@ theorem MachineState.Holds.fetch {s : MachineState} {code : Code} {address : Bit
       simp [Code.fetch.read, hb, holds _ _ hb] at h ⊢
       cases reply : feed front byte <;> rw [reply] at h <;> first | exact h | exact ih _ _ h
 
+-- An executable byte lies outside a range whose bytes `permission` allows only when not executable.
+private theorem outside {s : MachineState} {permission : BitVec 64 → Bool}
+    (plain : ∀ address, permission address = true → s.kernel.executable address = false)
+    (allowed : permits permission base size = true) (exec : s.kernel.executable address = true) :
+    ¬(base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + size) := fun inside => by
+  simp [plain _ ((Internal.permits_iff.mp allowed).2 address inside.1 inside.2)] at exec
+
+private theorem storeKept {s : MachineState} {permission : BitVec 64 → Bool}
+    (plain : ∀ address, permission address = true → s.kernel.executable address = false)
+    (allowed : permits permission base size = true) (exec : s.kernel.executable address = true) :
+    s.memory.storeBytes base size bytes address = s.memory address := by
+  simp [Memory.storeBytes, outside plain allowed exec]
+
+private theorem accessKept {s : MachineState} {permission : BitVec 64 → Bool}
+    (plain : ∀ address, permission address = true → s.kernel.executable address = false)
+    (allowed : permits permission base size = true) (noExec : access.executable = false) :
+    (s.kernel.setAccess base size access).executable address = s.kernel.executable address := by
+  by_cases exec : s.kernel.executable address
+  · simp [Kernel.setAccess, Kernel.executable, outside plain allowed exec]
+  · simp only [Kernel.setAccess, Kernel.executable] at *
+    split <;> simp_all
+
 private theorem keptByte {s : MachineState} (allowed : permits s.kernel.writable base size = true)
     (exec : s.kernel.executable address = true) :
-    s.memory.storeBytes base size bytes address = s.memory address := by
-  unfold Memory.storeBytes
-  split
-  next h =>
-    have := (Internal.permits_iff.mp allowed).2 address h.1 h.2
+    s.memory.storeBytes base size bytes address = s.memory address :=
+  storeKept (fun address writable => by
     cases access : s.kernel.access address <;>
-      simp [Kernel.writable, Kernel.executable, access, Access.writable, Access.executable] at this exec
-  next => rfl
+      simp_all [Kernel.writable, Kernel.executable, Access.writable, Access.executable]) allowed exec
 
--- The kernel is kept, and so is the byte at `address` when it is executable.
+-- What the kernel says is executable is kept, and so is the byte at `address` when it is executable.
 private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
-  t.kernel = s.kernel ∧ (s.kernel.executable address = true → t.memory address = s.memory address)
+  t.kernel.executable address = s.kernel.executable address ∧
+    (s.kernel.executable address = true → t.memory address = s.memory address)
 
 private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec 64)
     (allowed : s.canWrite dest = true) : Kept (s.writeOperand64 dest value) s address := by
@@ -67,8 +86,59 @@ private theorem canWrite_shift {s : MachineState} {d : Operand} {n : Nat} (h : v
 private theorem canWrite_cmov {s : MachineState} {d src : Operand} (h : validConditionalMove d src = true) : s.canWrite d = true := by
   cases d <;> simp_all [validConditionalMove, MachineState.canWrite]
 
+private theorem Kept.ite {c : Prop} [Decidable c] {t u s : MachineState} (yes : c → Kept t s address)
+    (no : ¬c → Kept u s address) : Kept (if c then t else u) s address := by
+  split
+  · exact yes ‹_›
+  · exact no ‹_›
+
+private theorem noExec (protection : Access.ofProtection p = some access) : access.executable = false := by
+  grind [Access.ofProtection, Access.executable]
+
+-- An address `mmap` returns is fresh: it starts `pages` unmapped bytes.
+private theorem mmapFresh {c : Prop} [Decidable c]
+    (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns unmapped pages offset chosen = true then chosen
+      else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64)) :
+    permits unmapped (if mmapReturns unmapped pages offset chosen = true then chosen
+      else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64) pages = true := by
+  split at *
+  · simp_all [mmapReturns]
+  · split at fresh <;> simp at fresh
+
+private theorem unmappedPlain {s : MachineState} (address : BitVec 64) (unmapped : (!s.kernel.mapped address) = true) :
+    s.kernel.executable address = false := by
+  cases access : s.kernel.access address <;>
+    simp_all [Kernel.mapped, Kernel.executable, Access.mapped, Access.executable]
+
 private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
-  cases op <;> simp only [stepOp, MachineState.binary, next, MachineState.write, MachineState.writeMemory]
+  cases op
+  case syscall =>
+    simp only [stepOp]
+    refine Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, keptByte allowed⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
+      Kept.ite (fun _ => ?munmap) fun _ => ⟨rfl, fun _ => rfl⟩
+    case mmap =>
+      split
+      next access protection =>
+        exact Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun fresh =>
+          ⟨accessKept unmappedPlain (mmapFresh fresh) (noExec protection),
+            storeKept (bytes := fun _ => 0) unmappedPlain (mmapFresh fresh)⟩) fun _ => ⟨rfl, fun _ => rfl⟩
+      next => exact ⟨rfl, fun _ => rfl⟩
+    case mprotect =>
+      split
+      next access protection =>
+        exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+          Kept.ite (fun allowed => Kept.ite (fun _ =>
+            ⟨accessKept (fun _ h => by simp_all) (Bool.and_eq_true _ _ |>.mp allowed).2 (noExec protection),
+              fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩
+      next => exact ⟨rfl, fun _ => rfl⟩
+    case munmap =>
+      exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
+        ⟨accessKept (fun _ h => by simp_all) allowed rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
+        fun _ => ⟨rfl, fun _ => rfl⟩
+  all_goals simp only [stepOp, MachineState.binary, next, MachineState.write, MachineState.writeMemory]
   all_goals repeat' first
     | exact ⟨rfl, fun _ => rfl⟩
     | exact ⟨rfl, keptByte (by assumption)⟩
@@ -84,7 +154,7 @@ private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   rw [kernel]
   split <;> simp_all
 
--- No step changes the code: none changes the kernel, and none writes an executable byte.
+-- No step changes the code: none changes which bytes are executable, and none writes an executable byte.
 theorem MachineState.code_step (s : MachineState) (choice : ArbitraryValues) : (step s choice).code = s.code := by
   unfold Rivet.step
   split <;> try rfl
