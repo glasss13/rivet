@@ -1,5 +1,5 @@
 //! Linux/x86-64 execution only. Expected instruction behavior lives in Rivet.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nix::{
     errno::Errno,
     libc,
@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use std::{
     ffi::{CStr, CString},
     fmt::Write,
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Seek},
+    ops::Range,
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::FileExt,
@@ -25,15 +26,15 @@ use std::{
 };
 
 // Named as `Rivet.Access` names them.
-#[allow(clippy::enum_variant_names)]
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
+    ProtNone,
     ReadOnly,
     ReadExec,
     ReadWrite,
 }
-// A range of memory as it is mapped before the first instruction.
+// A mapped range of memory and its bytes.
 #[derive(Serialize)]
 pub struct Mapping {
     pub base: u64,
@@ -41,12 +42,43 @@ pub struct Mapping {
     #[serde(serialize_with = "hex")]
     pub bytes: Vec<u8>,
 }
+pub type StepMaps = Vec<(usize, Vec<Mapping>)>;
 pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     let mut text = String::with_capacity(2 * bytes.len());
     for byte in bytes {
         write!(text, "{byte:02x}").unwrap();
     }
     serializer.serialize_str(&text)
+}
+
+pub const MAX_OBSERVED_BYTES: u64 = 1024 * 1024;
+
+pub fn maps(pid: Pid) -> Result<Vec<(Range<u64>, String)>> {
+    let raw = fs::read(format!("/proc/{pid}/maps"))?;
+    let mut entries = vec![];
+    for line in raw
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let mut fields = std::str::from_utf8(line)
+            .context("unreadable /proc maps")?
+            .split_whitespace();
+        let (Some(range), Some(permissions)) = (fields.next(), fields.next()) else {
+            bail!("unreadable /proc maps");
+        };
+        if matches!(
+            fields.nth(3),
+            Some("[vdso]" | "[vvar]" | "[vvar_vclock]" | "[vsyscall]")
+        ) {
+            continue;
+        }
+        let (Some((start, end)), true) = (range.split_once('-'), permissions.len() >= 3) else {
+            bail!("unreadable /proc maps");
+        };
+        let address = |text| u64::from_str_radix(text, 16).context("unreadable /proc maps");
+        entries.push((address(start)?..address(end)?, permissions[..3].to_owned()));
+    }
+    Ok(entries)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +102,13 @@ pub struct Snapshot {
     pub overflow_flag: bool,
     pub status: Status,
     pub writes: Vec<(u64, u8)>,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Action {
+    Step,
+    Remap,
+    Stop,
 }
 
 // Four little-endian 32-bit words per XMM register, matching Linux's register set.
@@ -172,6 +211,23 @@ impl TracedChild {
         Ok(child)
     }
 
+    pub fn set_rlimit_as(&self, limit: u64) -> Result<()> {
+        let new = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: valid pid, resource, and pointer to `rlimit`.
+        Errno::result(unsafe {
+            libc::prlimit(
+                self.pid.as_raw(),
+                libc::RLIMIT_AS,
+                &new,
+                std::ptr::null_mut(),
+            )
+        })?;
+        Ok(())
+    }
+
     fn wait(&mut self) -> Result<WaitStatus> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -234,14 +290,37 @@ impl TracedChild {
         })
     }
 
-    /// The state now and after each instruction, until `stop` says so at a running state, the
-    /// child is no longer running, or `steps` instructions have run.
+    fn mapped(&self, memory: &File) -> Result<Vec<Mapping>> {
+        maps(self.pid)?
+            .into_iter()
+            .map(|(range, permissions)| {
+                let access = match permissions.as_str() {
+                    "---" => Access::ProtNone,
+                    "r--" => Access::ReadOnly,
+                    "r-x" => Access::ReadExec,
+                    "rw-" => Access::ReadWrite,
+                    _ => bail!("{range:#x?} is mapped {permissions}, which Rivet does not model"),
+                };
+                let mut bytes = vec![0; (range.end - range.start) as usize];
+                memory.read_exact_at(&mut bytes, range.start)?;
+                Ok(Mapping {
+                    base: range.start,
+                    access,
+                    bytes,
+                })
+            })
+            .collect()
+    }
+
+    /// The state now and after each instruction, until `next` says to stop, the child is no longer
+    /// running, or `steps` instructions have run. Also returns the full memory map after any
+    /// `Action::Remap` step.
     pub fn trace(
         &mut self,
         mappings: &[Mapping],
         steps: usize,
-        mut stop: impl FnMut(&Snapshot) -> Result<bool>,
-    ) -> Result<Vec<Snapshot>> {
+        mut next: impl FnMut(&Snapshot) -> Result<Action>,
+    ) -> Result<(Vec<Snapshot>, StepMaps)> {
         let memory = File::open(format!("/proc/{}/mem", self.pid))?;
         let mut writable: Vec<_> = mappings
             .iter()
@@ -249,9 +328,14 @@ impl TracedChild {
             .map(|mapping| (mapping.base, mapping.bytes.clone()))
             .collect();
         let mut snapshots = vec![self.snapshot(Signal::SIGTRAP, true, vec![])?];
+        let mut remaps = vec![];
         for _ in 0..steps {
             let last = snapshots.last().unwrap();
-            if !matches!(last.status, Status::Running { .. }) || stop(last)? {
+            if !matches!(last.status, Status::Running { .. }) {
+                break;
+            }
+            let action = next(last)?;
+            if action == Action::Stop {
                 break;
             }
             ptrace::step(self.pid, None)?;
@@ -262,6 +346,16 @@ impl TracedChild {
                     writes: vec![],
                     ..last.clone()
                 },
+                WaitStatus::Stopped(_, Signal::SIGTRAP) if action == Action::Remap => {
+                    let current = self.mapped(&memory)?;
+                    writable = current
+                        .iter()
+                        .filter(|mapping| mapping.access == Access::ReadWrite)
+                        .map(|mapping| (mapping.base, mapping.bytes.clone()))
+                        .collect();
+                    remaps.push((snapshots.len(), current));
+                    self.snapshot(Signal::SIGTRAP, false, vec![])?
+                }
                 WaitStatus::Stopped(_, signal) => {
                     let mut writes = vec![];
                     for (base, bytes) in &mut writable {
@@ -283,7 +377,7 @@ impl TracedChild {
             };
             snapshots.push(next);
         }
-        Ok(snapshots)
+        Ok((snapshots, remaps))
     }
 
     /// Everything the child wrote to descriptors 1 and 2, ending it first if it is still running.

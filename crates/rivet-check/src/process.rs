@@ -1,7 +1,7 @@
 //! A real program under real Linux: `Rivet.Starts` at its entry, then every instruction.
 use crate::{
     evaluate,
-    native::{Access, Mapping, Status, TracedChild},
+    native::{self, Access, Action, Mapping, Status, TracedChild},
 };
 use anyhow::{Context, Result};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
@@ -54,23 +54,7 @@ fn starts(
         let mut bytes = vec![0; length as usize];
         memory.read_exact_at(&mut bytes, base).map(|()| bytes)
     };
-    let raw_maps = fs::read(format!("/proc/{pid}/maps"))?;
-    let maps: Vec<_> = raw_maps
-        .split(|&byte| byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let mut fields = line.splitn(3, |&byte| byte == b' ');
-            let range = std::str::from_utf8(fields.next()?).ok()?;
-            let permissions = std::str::from_utf8(fields.next()?).ok()?;
-            if permissions.len() < 3 {
-                return None;
-            }
-            let (start, end) = range.split_once('-')?;
-            let address = |text| u64::from_str_radix(text, 16).ok();
-            Some((address(start)?..address(end)?, permissions[..3].to_owned()))
-        })
-        .collect::<Option<_>>()
-        .context("unreadable /proc maps")?;
+    let maps = native::maps(pid)?;
 
     require!(
         registers.rip == layout.entry,
@@ -200,6 +184,7 @@ pub fn check(
     args: &[OsString],
     stdin: &[u8],
     max_steps: usize,
+    rlimit_as: Option<u64>,
 ) -> Result<Result<String, String>> {
     let file = fs::read(path)?;
     let layout = Command::new(model)
@@ -227,6 +212,9 @@ pub fn check(
         Ok(mappings) => mappings,
         Err(reason) => return Ok(Err(format!("MISMATCH: Starts.{reason}"))),
     };
+    if let Some(limit) = rlimit_as {
+        child.set_rlimit_as(limit)?;
+    }
     let exec_bytes = |address: u64| {
         mappings
             .iter()
@@ -239,27 +227,40 @@ pub fn check(
     };
     let mut stopped_syscall: Option<(usize, u64, u64)> = None;
     let mut step_index = 0usize;
-    let native = child.trace(&mappings, max_steps, |snapshot| {
+    let (native, maps) = child.trace(&mappings, max_steps, |snapshot| {
         step_index += 1;
         let Status::Running { address } = snapshot.status else {
-            return Ok(true);
+            return Ok(Action::Stop);
         };
-        // Never execute an unmodeled syscall natively; only unprefixed `read` (0), `write` (1)
-        // and `exit_group` (231) are modeled.
         if let Some(bytes) = exec_bytes(address) {
             let decoded = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode();
-            if decoded.mnemonic() == Mnemonic::Syscall
-                && !(bytes.starts_with(&[0x0f, 0x05])
-                    && matches!(snapshot.registers[0], 0 | 1 | 231))
-            {
-                stopped_syscall = Some((step_index, snapshot.registers[0], address));
-                return Ok(true);
+            if decoded.mnemonic() == Mnemonic::Syscall {
+                let [rax, _, _, rdx, rsi, _, _, _, _, _, r10, ..] = snapshot.registers;
+                let allowed = bytes.starts_with(&[0x0f, 0x05])
+                    && match rax {
+                        0 | 1 | 231 => true,
+                        9 => {
+                            r10 == 0x22
+                                && matches!(rdx, 0 | 1 | 3)
+                                && rsi <= native::MAX_OBSERVED_BYTES
+                        }
+                        10 => matches!(rdx, 0 | 1 | 3),
+                        11 => rsi <= native::MAX_OBSERVED_BYTES,
+                        _ => false,
+                    };
+                if !allowed {
+                    stopped_syscall = Some((step_index, rax, address));
+                    return Ok(Action::Stop);
+                }
+                if matches!(rax, 9..=11) {
+                    return Ok(Action::Remap);
+                }
             }
         }
-        Ok(false)
+        Ok(Action::Step)
     })?;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, &native, stdin)?;
+    let outcome = evaluate(model, &mappings, &native, &maps, stdin)?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
@@ -302,7 +303,7 @@ pub fn check(
         serde_json::to_value(&native[step])?,
         serde_json::to_value(&mismatch.model)?,
     );
-    let differences: String = linux
+    let mut differences: String = linux
         .as_object()
         .into_iter()
         .flatten()
@@ -314,10 +315,12 @@ pub fn check(
             )
         })
         .collect();
+    if let Some(address) = mismatch.memory {
+        differences.push_str(&format!("\n  memory: differs at {address:#x}"));
+    }
     Ok(Err(match instruction {
         Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => {
-            let buffer = if rax == 0 { "unwritable" } else { "unreadable" };
-            format!("UNSUPPORTED: step {step}: syscall {rax} ({buffer} buffer) at {address:#x}")
+            format!("UNSUPPORTED: step {step}: syscall {rax} at {address:#x}")
         }
         Some(instruction) if !mismatch.decoded => {
             format!("UNSUPPORTED: step {step}: instruction `{instruction}` at {address:#x}")

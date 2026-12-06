@@ -22,6 +22,9 @@ use subprocess::{Exec, Redirection};
 struct Arguments {
     #[arg(long, default_value_t = 10_000)]
     max_steps: usize,
+    /// Address-space limit (RLIMIT_AS) in bytes applied to the checked program after exec.
+    #[arg(long)]
+    rlimit_as: Option<u64>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.
     #[arg(required = true, trailing_var_arg = true, value_name = "PROGRAM")]
     command: Vec<OsString>,
@@ -32,6 +35,7 @@ struct Request<'a> {
     mappings: &'a [Mapping],
     start: &'a Snapshot,
     steps: &'a [Snapshot],
+    maps: &'a [(usize, Vec<Mapping>)],
     #[serde(serialize_with = "native::hex")]
     stdin: &'a [u8],
 }
@@ -42,6 +46,7 @@ struct Mismatch {
     step: usize,
     model: Snapshot,
     decoded: bool,
+    memory: Option<u64>,
 }
 
 // The first mismatch, if any, and what the model wrote to descriptors 1 and 2 in the steps before it.
@@ -56,12 +61,14 @@ fn evaluate(
     model: &Path,
     mappings: &[Mapping],
     native: &[Snapshot],
+    maps: &[(usize, Vec<Mapping>)],
     stdin: &[u8],
 ) -> Result<Outcome> {
     let request = Request {
         mappings,
         start: &native[0],
         steps: &native[1..],
+        maps,
         stdin,
     };
     let job = Exec::cmd(model)
@@ -112,6 +119,7 @@ fn run(args: Arguments) -> Result<u8> {
             program_args,
             &stdin,
             args.max_steps,
+            args.rlimit_as,
         )? {
             Ok(outcome) => {
                 println!("PASS: {outcome}");

@@ -73,12 +73,13 @@ structure Snapshot where
   writes : Array (Nat × Nat)
   deriving BEq, FromJson, ToJson
 
--- The memory Linux mapped, the state it started in, the state it reached after each instruction, and
--- the bytes it gave descriptor 0 to read.
+-- The memory Linux mapped, the state it started in, the state it reached after each instruction,
+-- the full map after any mapping syscall, and the bytes it gave descriptor 0 to read.
 structure Request where
   mappings : Array Mapping
   start : Snapshot
   steps : Array Snapshot
+  maps : Array (Nat × Array Mapping)
   stdin : ByteArray
   deriving FromJson
 
@@ -87,6 +88,7 @@ structure Mismatch where
   step : Nat
   model : Snapshot
   decoded : Bool
+  memory : Option Nat := none
   deriving ToJson
 
 -- The first mismatch, if any, and what the model wrote to descriptors 1 and 2 in the steps before it.
@@ -123,7 +125,8 @@ def machine (mappings : Array Mapping) (observed : Snapshot) (files : BitVec 32 
   zeroFlag := observed.zeroFlag
   carryFlag := observed.carryFlag
   overflowFlag := observed.overflowFlag
-  memory address := mappings.foldl (init := 0) fun byte mapping =>
+  -- Not zero, so a model that forgets to zero what `mmap` maps cannot agree with Linux by chance.
+  memory address := mappings.foldl (init := Fin.ofNat 256 0xa5) fun byte mapping =>
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
     if mapping.holds address then mapping.access else access⟩
@@ -166,6 +169,28 @@ def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array
     settled := settled.push { mapping with bytes }
   return (settled, writes)
 
+-- The first address where `state` disagrees with Linux's `after` map, checking all mapped bytes,
+-- all previously mapped bytes, and the page on either side of each mapping.
+def differs (before after : Array Mapping) (state : MachineState) : Option Nat := Id.run do
+  for m in after do
+    for offset in [:m.bytes.size] do
+      let address := m.base + offset
+      let addr := (UInt64.ofNat address).toBitVec
+      if state.kernel.access addr != m.access || (state.memory addr).val.toUInt8 != m.bytes[offset]! then
+        return some address
+  for m in before do
+    for offset in [:m.bytes.size] do
+      let address := m.base + offset
+      let addr := (UInt64.ofNat address).toBitVec
+      if !after.any (·.holds addr) && state.kernel.access addr != .unmapped then
+        return some address
+  for m in before ++ after do
+    for address in #[m.base - 4096, m.base + m.bytes.size] do
+      let addr := (UInt64.ofNat address).toBitVec
+      if !after.any (·.holds addr) && state.kernel.access addr != .unmapped then
+        return some address
+  return none
+
 def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
@@ -180,10 +205,14 @@ def evaluate (request : Request) : Outcome := Id.run do
     let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
     let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.overflowFlag,
       linux .rcx, linux .r11, linux .rax⟩
-    let (settled, writes) := settle mappings next.memory
+    let (settled, writes, memory) := match request.maps.find? (·.1 == index) with
+      | some (_, after) => (after, #[], differs mappings after next)
+      | none =>
+        let (settled, writes) := settle mappings next.memory
+        (settled, writes, none)
     let model := snapshot next writes
-    if outcome == .rejected || model != observed then
-      mismatch := some { step := index, model, decoded := outcome != .rejected }
+    if outcome == .rejected || model != observed || memory.isSome then
+      mismatch := some { step := index, model, decoded := outcome != .rejected, memory }
       break
     mappings := settled
     current := machine mappings model next.files
