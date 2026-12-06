@@ -20,7 +20,7 @@ open MachineState Address
     state.canRead (.immediate value) = true := by simp [canRead]
 @[rivet] theorem MachineState.canRead_memory (state : MachineState) (width : Width)
     (address : Address) :
-    state.canRead (.memory width address) = permits state.kernel.readable (address.evaluate state.registers)
+    state.canRead (.memory width address) = permits state.kernel Access.readable (address.evaluate state.registers)
       width.bytes := by simp [canRead]
 
 @[rivet] theorem MachineState.canWrite_reg8 (state : MachineState) (register : Reg8) :
@@ -35,7 +35,7 @@ open MachineState Address
     state.canWrite (.immediate value) = false := by simp [canWrite]
 @[rivet] theorem MachineState.canWrite_memory (state : MachineState) (width : Width)
     (address : Address) :
-    state.canWrite (.memory width address) = permits state.kernel.writable (address.evaluate state.registers)
+    state.canWrite (.memory width address) = permits state.kernel Access.writable (address.evaluate state.registers)
       width.bytes := by simp [canWrite]
 
 @[rivet] theorem MachineState.readOperand_reg8 (state : MachineState) (register : Reg8) :

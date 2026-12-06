@@ -28,40 +28,6 @@ def bytesAt (bytes : List (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory
 def Internal.arrayAt (bytes : Array (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
   fun address => bytes[(address - base).toNat]?.getD (rest address)
 
-private def allPermitted (permission : BitVec 64 → Bool) (base : BitVec 64) : Nat → Nat → Bool
-  | _, 0 => true
-  | offset, remaining + 1 =>
-    permission (base + BitVec.ofNat 64 offset) && allPermitted permission base (offset + 1) remaining
-
--- An access that would wrap past 2^64 is never permitted.
-@[no_expose, irreducible] def permits (permission : BitVec 64 → Bool) (base : BitVec 64) (length : Nat) : Bool :=
-  base.toNat + length ≤ 2^64 && allPermitted permission base 0 length
-
--- A region does not wrap: a mapping that crossed 2^64 would be two regions. Made only by
--- `Region.root` and `Region.part`.
-structure Region where
-  private mk ::
-  base : Nat
-  length : Nat
-  fits : base + length ≤ 2^64 := by decide
-
-def Region.Contains (region : Region) (address : BitVec 64) : Prop :=
-  region.base ≤ address.toNat ∧ address.toNat < region.base + region.length
-
-instance (region : Region) (address : BitVec 64) : Decidable (region.Contains address) :=
-  inferInstanceAs (Decidable (_ ∧ _))
-
--- `length` bytes from `start`. Closed, as `Region.part` is: what it is, is only its laws
--- (`Region.root_base` and the others), so nothing computes a region's base.
-@[no_expose] def Region.root (start : BitVec 64) (length : Nat)
-    (fits : start.toNat + length ≤ 2^64 := by decide) : Region :=
-  { base := start.toNat, length, fits }
-
--- `length` bytes of the region from `offset`.
-@[no_expose] def Region.part (r : Region) (offset length : Nat)
-    (inside : offset + length ≤ r.length := by simp only [rivet]) : Region :=
-  { base := r.base + offset, length, fits := by have := r.fits; omega }
-
 inductive Access where
   | unmapped
   | protNone
@@ -96,14 +62,43 @@ def Access.executable : Access → Bool
 structure Kernel where
   access : BitVec 64 → Access
 
-def Kernel.mapped (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).mapped
-def Kernel.readable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).readable
-def Kernel.writable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).writable
-def Kernel.executable (kernel : Kernel) (address : BitVec 64) : Bool := (kernel.access address).executable
-
 def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) : Kernel :=
   { kernel with access := fun address =>
       if base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length then access
       else kernel.access address }
+
+private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) : Nat → Nat → Bool
+  | _, 0 => true
+  | offset, remaining + 1 =>
+    test (kernel.access (base + BitVec.ofNat 64 offset)) && allPermitted kernel test base (offset + 1) remaining
+
+-- An access that would wrap past 2^64 is never permitted.
+@[no_expose, irreducible] def permits (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) (length : Nat) : Bool :=
+  base.toNat + length ≤ 2^64 && allPermitted kernel test base 0 length
+
+-- A region does not wrap: a mapping that crossed 2^64 would be two regions. Made only by
+-- `Region.root` and `Region.part`.
+structure Region where
+  private mk ::
+  base : Nat
+  length : Nat
+  fits : base + length ≤ 2^64 := by decide
+
+def Region.Contains (region : Region) (address : BitVec 64) : Prop :=
+  region.base ≤ address.toNat ∧ address.toNat < region.base + region.length
+
+instance (region : Region) (address : BitVec 64) : Decidable (region.Contains address) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+-- `length` bytes from `start`. Closed, as `Region.part` is: what it is, is only its laws
+-- (`Region.root_base` and the others), so nothing computes a region's base.
+@[no_expose] def Region.root (start : BitVec 64) (length : Nat)
+    (fits : start.toNat + length ≤ 2^64 := by decide) : Region :=
+  { base := start.toNat, length, fits }
+
+-- `length` bytes of the region from `offset`.
+@[no_expose] def Region.part (r : Region) (offset length : Nat)
+    (inside : offset + length ≤ r.length := by simp only [rivet]) : Region :=
+  { base := r.base + offset, length, fits := by have := r.fits; omega }
 
 end Rivet

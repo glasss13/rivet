@@ -57,11 +57,11 @@ def readReturns (available : Nat) (count returned : BitVec 64) : Bool :=
     (count == 0#64 || available == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
-def mmapReturns (unmapped : BitVec 64 → Bool) (size : Nat) (offset returned : BitVec 64) : Bool :=
+def mmapReturns (kernel : Kernel) (size : Nat) (offset returned : BitVec 64) : Bool :=
   0xfffffffffffff001#64 ≤ returned ||
     (0 < size && (offset &&& 4095#64) == 0#64 &&
       4096 ≤ returned.toNat && returned.toNat % 4096 == 0 &&
-      returned.toNat + size ≤ 2^63 && permits unmapped returned size)
+      returned.toNat + size ≤ 2^63 && permits kernel (· == .unmapped) returned size)
 
 def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
@@ -106,11 +106,11 @@ def MachineState.writeMemory (state : MachineState) (address : BitVec 64) (width
   state.writeOperand64 operand (value.setWidth 64)
 
 @[no_expose, irreducible] def MachineState.canRead (state : MachineState) : Operand → Bool
-  | .memory width address => permits state.kernel.readable (address.evaluate state.registers) width.bytes
+  | .memory width address => permits state.kernel Access.readable (address.evaluate state.registers) width.bytes
   | _ => true
 
 @[no_expose, irreducible] def MachineState.canWrite (state : MachineState) : Operand → Bool
-  | .memory width address => permits state.kernel.writable (address.evaluate state.registers) width.bytes
+  | .memory width address => permits state.kernel Access.writable (address.evaluate state.registers) width.bytes
   | .immediate _ => false
   | _ => true
 
@@ -188,14 +188,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else { state with status := .fault }
   | .loadXmm _ destination source =>
     let address := source.evaluate state.registers
-    if permits state.kernel.readable address 16 then
+    if permits state.kernel Access.readable address 16 then
       let value := readBytes state.memory address 16
       next nextAddress { state with
         xmmRegisters := fun register => if register = destination then value else state.xmmRegisters register }
     else { state with status := .fault }
   | .storeXmm _ destination source =>
     let address := destination.evaluate state.registers
-    if permits state.kernel.writable address 16 then
+    if permits state.kernel Access.writable address 16 then
       let value := state.xmmRegisters source
       next nextAddress { state with memory := state.memory.storeBytes address 16 (littleEndianAt value address) }
     else { state with status := .fault }
@@ -306,13 +306,13 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else { state with status := .fault }
   | .push source =>
     let pointer := state.registers .rsp - 8#64
-    if permits state.kernel.writable pointer 8 then
+    if permits state.kernel Access.writable pointer 8 then
       -- PUSH RSP stores the original pointer, before decrementing it.
       next nextAddress ((state.writeMemory pointer .qword (state.registers source)).write .rsp pointer)
     else { state with status := .fault }
   | .pop destination =>
     let address := state.registers .rsp
-    if permits state.kernel.readable address 8 then
+    if permits state.kernel Access.readable address 8 then
       -- Write the destination last: POP RSP replaces the incremented pointer.
       let result := (state.write .rsp (state.registers .rsp + 8#64)).write destination
         (readBytes state.memory address 8)
@@ -320,13 +320,13 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else { state with status := .fault }
   | .call target =>
     let pointer := state.registers .rsp - 8#64
-    if permits state.kernel.writable pointer 8 then
+    if permits state.kernel Access.writable pointer 8 then
       { (state.writeMemory pointer .qword nextAddress).write .rsp pointer with
         status := .running target }
     else { state with status := .fault }
   | .ret =>
     let address := state.registers .rsp
-    if permits state.kernel.readable address 8 then
+    if permits state.kernel Access.readable address 8 then
       { state.write .rsp (state.registers .rsp + 8#64) with
         status := .running (readBytes state.memory address 8) }
     else { state with status := .fault }
@@ -340,7 +340,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let descriptor := (state.registers .rdi).setWidth 32
       let buffer := state.registers .rsi
       let count := state.registers .rdx
-      if permits state.kernel.readable buffer count.toNat then
+      if permits state.kernel Access.readable buffer count.toNat then
         let returned := if writeReturns count choice.returned then choice.returned else 0xfffffffffffffffb#64
         let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
@@ -356,7 +356,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let descriptor := (state.registers .rdi).setWidth 32
       let buffer := state.registers .rsi
       let count := state.registers .rdx
-      if permits state.kernel.writable buffer count.toNat then
+      if permits state.kernel Access.writable buffer count.toNat then
         let unread := (state.files descriptor).unread
         let returned := if readReturns unread.length count choice.returned then choice.returned
           else 0xfffffffffffffffb#64
@@ -375,7 +375,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
           let offset := state.registers .r9
           let returned :=
-            if mmapReturns (fun address => !state.kernel.mapped address) size offset choice.returned then
+            if mmapReturns state.kernel size offset choice.returned then
               choice.returned
             else if size == 0 || (offset &&& 4095#64) != 0#64 then 0xffffffffffffffea#64
             else 0xfffffffffffffff4#64
@@ -400,7 +400,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         else if size == 0 then
           next nextAddress (((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11)
         else if size == 4096 &&
-            permits (fun address => state.kernel.mapped address && !state.kernel.executable address) base 4096 then
+            permits state.kernel (fun access => access.mapped && !access.executable) base 4096 then
           let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
               choice.returned
             else 0xfffffffffffffff4#64
@@ -417,7 +417,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
           else 0xffffffffffffffea#64
         next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
-      else if permits (fun address => !state.kernel.executable address) base size then
+      else if permits state.kernel (fun access => !access.executable) base size then
         let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
             choice.returned
           else 0xfffffffffffffff4#64
@@ -429,7 +429,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else { state with status := .fault }
 
 def MachineState.code (state : MachineState) : Code := fun address =>
-  if state.kernel.executable address then some (state.memory address) else none
+  if (state.kernel.access address).executable then some (state.memory address) else none
 
 @[no_expose] def step (state : MachineState) (choice : ArbitraryValues) : MachineState :=
   match state.status with

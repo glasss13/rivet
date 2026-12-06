@@ -166,7 +166,7 @@ theorem Contract.loadXmm (address : BitVec 64) (operation : XmmMove)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.loadXmm operation destination source))
-    (readable : permits initial.kernel.readable (source.evaluate initial.registers) 16 = true) :
+    (readable : permits initial.kernel Access.readable (source.evaluate initial.registers) 16 = true) :
     let pointer := source.evaluate initial.registers
     let value := readBytes initial.memory pointer 16
     Block initial { xmm := [destination] } (· = { initial with
@@ -182,7 +182,7 @@ theorem Contract.storeXmm (address : BitVec 64) (operation : XmmMove)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.storeXmm operation destination source))
-    (writable : permits initial.kernel.writable (destination.evaluate initial.registers) 16 = true) :
+    (writable : permits initial.kernel Access.writable (destination.evaluate initial.registers) 16 = true) :
     let pointer := destination.evaluate initial.registers
     Block initial { memory := [(pointer.toNat, pointer.toNat + 16)] } (· = { initial with
       memory := initial.memory.storeBytes pointer 16 (littleEndianAt (initial.xmmRegisters source) pointer)
@@ -741,7 +741,7 @@ theorem Contract.push (address : BitVec 64) (source : Reg) (initial : MachineSta
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.push source))
-    (writable : permits initial.kernel.writable (initial.registers .rsp - 8#64) 8 = true) :
+    (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
     Block initial { registers := [.rsp], memory := [((initial.registers .rsp - 8#64).toNat,
       (initial.registers .rsp - 8#64).toNat + 8)] } (· = {
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword (initial.registers source)).write
@@ -756,7 +756,7 @@ theorem Contract.pop (address : BitVec 64) (destination : Reg) (initial : Machin
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.pop destination))
-    (readable : permits initial.kernel.readable (initial.registers .rsp) 8 = true) :
+    (readable : permits initial.kernel Access.readable (initial.registers .rsp) 8 = true) :
     Block initial { registers := [.rsp, destination] } (· = {
       (initial.write .rsp (initial.registers .rsp + 8#64)).write destination
         (readBytes initial.memory (initial.registers .rsp) 8) with
@@ -770,7 +770,7 @@ theorem Contract.call (address target : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.call target))
-    (writable : permits initial.kernel.writable (initial.registers .rsp - 8#64) 8 = true) :
+    (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
     Block initial { registers := [.rsp], memory := [((initial.registers .rsp - 8#64).toNat,
       (initial.registers .rsp - 8#64).toNat + 8)] } (· = {
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword
@@ -786,7 +786,7 @@ theorem Contract.ret (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .ret)
-    (readable : permits initial.kernel.readable (initial.registers .rsp) 8 = true) :
+    (readable : permits initial.kernel Access.readable (initial.registers .rsp) 8 = true) :
     Block initial { registers := [.rsp] } (· = { initial.write .rsp (initial.registers .rsp + 8#64) with
       status := .running (readBytes initial.memory (initial.registers .rsp) 8) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
@@ -814,7 +814,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 1#64)
     (named : (initial.registers .rdi).setWidth 32 = descriptor)
-    (readable : permits initial.kernel.readable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
+    (readable : permits initial.kernel Access.readable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
     let buffer := initial.registers .rsi
     let count := initial.registers .rdx
     Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
@@ -859,7 +859,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 0#64)
     (named : (initial.registers .rdi).setWidth 32 = descriptor)
-    (writable : permits initial.kernel.writable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
+    (writable : permits initial.kernel Access.writable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
     let buffer := initial.registers .rsi
     let count := initial.registers .rdx
     let unread := (initial.files descriptor).unread
@@ -918,6 +918,15 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [readReturns, or_assoc]
 
+namespace Internal
+
+@[rivet] theorem Access.ofProtection_none : Access.ofProtection 0#64 = some .protNone := rfl
+@[rivet] theorem Access.ofProtection_read : Access.ofProtection 1#64 = some .readOnly := rfl
+@[rivet] theorem Access.ofProtection_readWrite : Access.ofProtection 3#64 = some .readWrite := rfl
+
+end Internal
+
+-- Private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS`), zeroed, at an address Linux picks.
 theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -927,11 +936,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (i
     (protection : Access.ofProtection (initial.registers .rdx) = some access)
     (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size) :
     Block initial .all (fun final =>
-      (∃ rcx r11 returned, ∃ fits : returned.toNat + size ≤ 2^64,
-        (0 < size ∧ (initial.registers .r9 &&& 4095#64) = 0#64 ∧
-          4096 ≤ returned.toNat ∧ returned.toNat % 4096 = 0 ∧
-          returned.toNat + size ≤ 2^63 ∧
-          initial.kernel.Free (Region.root returned size fits)) ∧
+      (∃ rcx r11 returned, initial.kernel.Mapped returned size ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes returned size (fun _ => 0)
           kernel := initial.kernel.setAccess returned size access
@@ -943,17 +948,16 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (i
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, flags, protection, sized, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-  by_cases allowed : mmapReturns (fun address => !initial.kernel.mapped address) size (initial.registers .r9)
-    choice.returned
+  by_cases allowed : mmapReturns initial.kernel size (initial.registers .r9) choice.returned
   · by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [allowed, failed]⟩
     · simp only [allowed, failed, ↓reduceIte]
       simp [mmapReturns, failed] at allowed
-      obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, free⟩ := allowed
-      obtain ⟨fits, unmapped⟩ := Internal.permits_iff.mp free
-      exact .inl ⟨choice.rcx, choice.r11, choice.returned, fits,
-        ⟨positive, offsetAligned, low, aligned, below,
-          fun other inside => by simpa using unmapped other inside.1 inside.2⟩, rfl⟩
+      obtain ⟨⟨⟨⟨⟨positive, _⟩, low⟩, aligned⟩, below⟩, free⟩ := allowed
+      obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp free
+      exact .inl ⟨choice.rcx, choice.r11, choice.returned,
+        ⟨positive, low, aligned, below, fun other inside => by
+          simpa [Region.root_base, Region.root_length] using unmapped other inside.1 inside.2⟩, rfl⟩
   · simp only [allowed, Bool.false_eq_true, ↓reduceIte]
     split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
 
@@ -965,7 +969,7 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : 
     (protection : Access.ofProtection (initial.registers .rdx) = some access)
     (aligned : (initial.registers .rdi).toNat % 4096 = 0)
     (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = 4096)
-    (plain : permits (fun a => initial.kernel.mapped a && !initial.kernel.executable a)
+    (plain : permits initial.kernel (fun access => access.mapped && !access.executable)
       (initial.registers .rdi) 4096 = true) :
     let base := initial.registers .rdi
     Block initial .all (fun final =>
@@ -996,7 +1000,7 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : Machine
     (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size)
     (nonempty : 0 < size)
     (below : (initial.registers .rdi).toNat + size ≤ 2^63)
-    (plain : permits (fun a => !initial.kernel.executable a) (initial.registers .rdi) size = true) :
+    (plain : permits initial.kernel (fun access => !access.executable) (initial.registers .rdi) size = true) :
     let base := initial.registers .rdi
     Block initial .all (fun final =>
       (∃ rcx r11,
