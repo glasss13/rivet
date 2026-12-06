@@ -51,7 +51,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
 meta def syscalls : List (Nat × String × Name × Option Name) :=
   [(0, "read", ``Rivet.Contract.sysRead, some `read), (1, "write", ``Rivet.Contract.sysWrite, some `written),
     (9, "mmap", ``Rivet.Contract.sysMmap, some `mapped),
-    (10, "mprotect", ``Rivet.Contract.sysMprotect, some (.mkSimple "protected")),
+    (10, "mprotect", ``Rivet.Contract.sysMprotect, some `reprotected),
     (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped),
     (231, "exit_group", ``Rivet.Contract.sysExitGroup, none)]
 
@@ -286,19 +286,16 @@ private meta def nameMemory (pc : Nat) (operation : Expr) : TacticM Unit := with
     let result ← goal.replace fact.fvarId! (← mkEqTrans fact (← mkEqSymm (.fvar definition)))
     replaceMainGoal [result.mvarId]
 
--- Whether the tactic closes the goal. If it does not, nothing it did is kept. `rfl` can reach Lean's
--- recursion limit unfolding arithmetic on variables, and `try` does not catch that: it does not close.
+-- Whether the tactic closes the goal. If it does not, nothing it did is kept.
 meta def closes (tactic : TSyntax `tactic) (goal : MVarId) : TacticM Bool := do
   let saved ← saveState
-  let closed ← tryCatchRuntimeEx (do
-      setGoals [goal]
-      evalTactic tactic
-      return (← getGoals).isEmpty)
-    fun error => do
-      if error.isMaxHeartbeat then throw error
-      return false
-  unless closed do saved.restore
-  return closed
+  try
+    setGoals [goal]
+    evalTactic tactic
+    if (← getGoals).isEmpty then return true
+  catch _ => pure ()
+  saved.restore
+  return false
 
 -- `permits kernel test pointer size = true`, read back: a place of the access in a region the kernel
 -- allows the test. It is never left open.
@@ -335,7 +332,7 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
   if let some asked := asked then
     permit scope pc tag reduced asked
     return none
-  let plain := #[← `(tactic| rfl), ← `(tactic| decide +kernel), ← `(tactic| with_reducible assumption)]
+  let plain := #[← `(tactic| with_reducible rfl), ← `(tactic| decide +kernel), ← `(tactic| with_reducible assumption)]
   if ← plain.anyM (closes · reduced) then return none
   let some named ← scope.readBack reduced | return none
   named.setTag tag
@@ -405,8 +402,7 @@ open Step in
       condition as `h` in each."
   if let (some (call, tag), none) := (call?, condition?) then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `{call}`. \
-      Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`, with what each \
-      learns of its return value as `h`."
+      Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`."
   if let some condition := condition? then
     unless isBranch || call?.isSome do
       throwError "rivet_step: `if {condition}` names a branch condition, and the instruction at \

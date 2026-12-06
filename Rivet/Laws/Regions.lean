@@ -163,6 +163,15 @@ theorem Kernel.All.weaken {kernel : Kernel} {r : Region} {test weaker : Access �
   have := holds address inside
   cases h : kernel.access address <;> simp_all
 
+theorem Kernel.All.setAccess_both {kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat}
+    {access : Access} {test : Access → Bool} (allowed : test access = true) (holds : kernel.All r test) :
+    (kernel.setAccess pointer size access).All r test := by
+  intro address within
+  simp only [Kernel.setAccess]
+  split
+  · exact allowed
+  · exact holds address within
+
 theorem Kernel.All.setAccess_inside {kernel : Kernel} {q r : Region} {pointer : BitVec 64} {size : Nat}
     {access : Access} {test : Access → Bool} (placed : q.Has pointer size) (fills : q.length ≤ size)
     (inside : Region.Inside r q) (allowed : test access = true) : (kernel.setAccess pointer size access).All r test := by
@@ -214,7 +223,7 @@ theorem Kernel.setAccess_overwrite (kernel : Kernel) (pointer : BitVec 64) (size
   split <;> rfl
 
 theorem Kernel.setAccess_same {kernel : Kernel} {q : Region} {pointer : BitVec 64} {size : Nat} {access : Access}
-    (placed : q.Has pointer size) (fills : q.length ≤ size) (same : kernel.All q (· == access)) :
+    (placed : q.Has pointer size) (same : kernel.All q (· == access)) :
     kernel.setAccess pointer size access = kernel := by
   have := placed.start
   have := placed.finish

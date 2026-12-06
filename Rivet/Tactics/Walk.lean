@@ -332,9 +332,8 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     let known ← w.places
     let test ← Places.equals access
     for (q, placed) in ← w.placements pointer size do
-      let some fills ← Places.fills? q size | continue
       let some same ← Places.all? known kernel q test | continue
-      return .visit { expr := kernel, proof? := some (← mkAppM ``Kernel.setAccess_same #[placed, fills, same]) }
+      return .visit { expr := kernel, proof? := some (← mkAppM ``Kernel.setAccess_same #[placed, same]) }
     return .continue))
   let result := (← Meta.simp e w.context procs).1
   let result := { result with expr := ← instantiateMVars result.expr }

@@ -936,7 +936,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (i
     (protection : Access.ofProtection (initial.registers .rdx) = some access)
     (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size) :
     Block initial .all (fun final =>
-      (∃ rcx r11 returned, initial.kernel.Mapped returned size ∧
+      (∃ rcx r11 returned, (initial.kernel.Mapped returned size ∧ (initial.registers .r9 &&& 4095#64) = 0#64) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes returned size (fun _ => 0)
           kernel := initial.kernel.setAccess returned size access
@@ -953,11 +953,12 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (i
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [allowed, failed]⟩
     · simp only [allowed, failed, ↓reduceIte]
       simp [mmapReturns, failed] at allowed
-      obtain ⟨⟨⟨⟨⟨positive, _⟩, low⟩, aligned⟩, below⟩, free⟩ := allowed
+      obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, free⟩ := allowed
       obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp free
       exact .inl ⟨choice.rcx, choice.r11, choice.returned,
-        ⟨positive, low, aligned, below, fun other inside => by
-          simpa [Region.root_base, Region.root_length] using unmapped other inside.1 inside.2⟩, rfl⟩
+        ⟨⟨positive, low, aligned, below, fun other inside => by
+          simpa [Region.root_base, Region.root_length] using unmapped other inside.1 inside.2⟩,
+          offsetAligned⟩, rfl⟩
   · simp only [allowed, Bool.false_eq_true, ↓reduceIte]
     split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
 

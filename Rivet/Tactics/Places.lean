@@ -140,6 +140,14 @@ meta def rootPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
     found := found.push (← mkExpectedTypeHint (← mkAppM ``Region.root_has args) place, place)
   return found
 
+-- `r.length ≤ size`: `size` bytes fill the region.
+meta def fills? (r size : Expr) : MetaM (Option Expr) := do
+  let whole := mkApp (mkConst ``Region.length) r
+  if ← same whole size then return some (← mkAppM ``Nat.le_refl #[whole])
+  let some (written, law) ← length? r | return none
+  unless ← same written size do return none
+  return some (← mkExpectedTypeHint (← mkAppM ``Nat.le_of_eq #[← law]) (← mkAppM ``LE.le #[whole, size]))
+
 -- Each place that has the access, in scope order, with its region: a place `r.Has q m` with that pointer and
 -- size, or one that covers it, the pointer a literal number of bytes past its own. A place that fills its
 -- region puts the access in exactly those bytes of it, a part.
@@ -158,17 +166,14 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
     unless distance + bytes ≤ room do continue
     let positive ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit 0, size])
     let sum ← mkAppM ``HAdd.hAdd #[mkNatLit distance, size]
-    if let some (written, law) ← length? candidate then
-      if ← same written length then
-        let law ← law
-        let filled ← mkExpectedTypeHint (← mkAppM ``Nat.le_of_eq #[law])
-          (← mkAppM ``LE.le #[mkApp (mkConst ``Region.length) candidate, length])
-        let inside ← mkAppM ``Nat.le_trans #[← mkDecideProof (← mkAppM ``LE.le #[sum, written]),
-          ← mkAppM ``Nat.le_of_eq #[← mkEqSymm law]]
-        let exact ← mkAppM ``Region.Has.exact #[proof, filled, ← place, inside, positive]
-        let_expr Region.Has part _ _ := ← inferType exact | continue
-        found := found.push (part, exact)
-        continue
+    if let some filled ← fills? candidate length then
+      let some (written, law) ← length? candidate | continue
+      let inside ← mkAppM ``Nat.le_trans #[← mkDecideProof (← mkAppM ``LE.le #[sum, written]),
+        ← mkAppM ``Nat.le_of_eq #[← mkEqSymm (← law)]]
+      let exact ← mkAppM ``Region.Has.exact #[proof, filled, ← place, inside, positive]
+      let_expr Region.Has part _ _ := ← inferType exact | continue
+      found := found.push (part, exact)
+      continue
     let inside ← mkDecideProof (← mkAppM ``LE.le #[sum, length])
     found := found.push (candidate, ← mkAppM ``Region.Has.cover #[proof, ← place, inside, positive])
   return found
@@ -183,15 +188,10 @@ meta def has? (known : Array (Expr × Expr)) (r pointer size : Expr) : MetaM (Op
   let some (parent, offset, length, inside) ← part? r | return none
   unless (← getNatValue? length).any (0 < ·) && (← same length size) do return none
   let positive ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit 0, length])
-  let whole := mkApp (mkConst ``Region.length) parent
-  let written? ← length? parent
   for (proof, type) in known ++ (← rootPlaces #[parent]) do
     let_expr Region.Has candidate _ filled := type | continue
     unless ← same candidate parent do continue
-    let fills ← if ← same filled whole then mkAppM ``Nat.le_refl #[whole] else
-      let some (written, law) := written? | continue
-      unless ← same filled written do continue
-      mkExpectedTypeHint (← mkAppM ``Nat.le_of_eq #[← law]) (← mkAppM ``LE.le #[whole, filled])
+    let some fills ← fills? parent filled | continue
     let place ← mkAppM ``Region.Has.part_at #[proof, fills, offset, length, inside, positive]
     let_expr Region.Has _ placed _ := ← inferType place | continue
     if placed == pointer then return some place
@@ -208,14 +208,6 @@ meta def decided? (law : Expr) : MetaM (Option Expr) := do
 meta def equals (access : Expr) : MetaM Expr :=
   withLocalDeclD `a (mkConst ``Access) fun a => do mkLambdaFVars #[a] (← mkAppM ``BEq.beq #[a, access])
 
--- `r.length ≤ size`: `size` bytes fill the region.
-meta def fills? (r size : Expr) : MetaM (Option Expr) := do
-  let whole := mkApp (mkConst ``Region.length) r
-  if ← same whole size then return some (← mkAppM ``Nat.le_refl #[whole])
-  let some (written, law) ← length? r | return none
-  unless ← same written size do return none
-  return some (← mkExpectedTypeHint (← mkAppM ``Nat.le_of_eq #[← law]) (← mkAppM ``LE.le #[whole, size]))
-
 -- `0 < r.length`: a literal length, or a place of a literal number of bytes.
 meta def nonempty? (known : Array (Expr × Expr)) (r : Expr) : MetaM (Option Expr) := do
   let positive (n : Expr) := do mkDecideProof (← mkAppM ``LT.lt #[mkNatLit 0, n])
@@ -228,18 +220,10 @@ meta def nonempty? (known : Array (Expr × Expr)) (r : Expr) : MetaM (Option Exp
     return some (← mkAppM ``Region.Has.nonempty #[proof, ← positive size])
   return none
 
--- The kernels a hypothesis says what they allow.
-meta def kernels (known : Array (Expr × Expr)) : MetaM (Array Expr) := do
-  let mut found := #[]
-  for (_, type) in known do
-    let_expr Kernel.All kernel _ _ := type | continue
-    unless ← found.anyM (same · kernel) do found := found.push kernel
-  return found
-
 mutual
 
 -- `r.Apart other`: two ranges of one region that do not meet, by their numbers; a hypothesis, either way
--- round, about regions the two lie in; or a kernel that holds one free and the other mapped, both nonempty.
+-- round, about regions the two lie in; or a `Free` hypothesis whose kernel holds the other mapped, both nonempty.
 -- `visiting` are the pairs asked already on the way here.
 meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visiting : List (Expr × Expr) := []) :
     MetaM (Option Expr) := do
@@ -258,19 +242,25 @@ meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visitin
   let visiting := (r, other) :: visiting
   let free ← equals (mkConst ``Access.unmapped)
   let mapped := mkConst ``Access.mapped
-  for kernel in ← kernels known do
+  for (proof, type) in known do
+    let_expr Kernel.All kernel region given := type | continue
     for (a, b, flip) in [(r, other, false), (other, r, true)] do
-      let some empty ← all? known kernel a free visiting | continue
-      let some holds ← all? known kernel b mapped visiting | continue
+      let some inside ← inside? a region | continue
+      let holds ← mkAppM ``Kernel.All.inside #[proof, inside]
+      let empty? ← if ← same given free then pure (some holds)
+        else decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, a, given, free, holds])
+      let some empty := empty? | continue
+      let some mappedHolds ← all? known kernel b mapped visiting | continue
       let (some first, some second) := (← nonempty? known a, ← nonempty? known b) | continue
-      let some law ← decided? (mkAppN (mkConst ``Region.Apart.of_free) #[kernel, a, b, mapped, empty, holds]) | continue
+      let some law ← decided? (mkAppN (mkConst ``Region.Apart.of_free) #[kernel, a, b, mapped, empty, mappedHolds])
+        | continue
       let apart := mkApp2 law first second
       return some (← if flip then mkAppM ``Region.Apart.symm #[apart] else pure apart)
   return none
 
 -- `kernel.All r test`: a hypothesis about a region `r` lies in, with a test that implies this one; or past
--- an access the kernel set on a region `r` lies in, the access itself, or on one `r` is apart from, the
--- kernel before it.
+-- `setAccess`, when the access itself passes the test and `earlier` does, or on a region `r` lies in or is
+-- apart from.
 meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (visiting : List (Expr × Expr) := []) :
     MetaM (Option Expr) := do
   let kernel ← instantiateMVars kernel
@@ -283,11 +273,17 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (vis
     if let some weaker ← decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, r, given, test, holds]) then
       return some weaker
   let_expr Kernel.setAccess earlier pointer size access := kernel | return none
-  for (q, placed) in ← places known pointer size do
-    if let some inside ← inside? r q then
+  if let some both ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_both) #[earlier, r, pointer, size, access, test]) then
+    if let some holds ← all? known earlier r test visiting then
+      return some (mkApp both holds)
+    for (q, placed) in ← places known pointer size do
+      let some inside ← inside? r q | continue
       let some fills ← fills? q size | continue
       return ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_inside)
         #[earlier, q, r, pointer, size, access, test, placed, fills, inside])
+    return none
+  for (q, placed) in ← places known pointer size do
+    if (← inside? r q).isSome then return none
     let some apart ← apart? known r q visiting | continue
     let some holds ← all? known earlier r test visiting | continue
     return some (mkAppN (mkConst ``Kernel.All.setAccess_apart) #[earlier, q, r, pointer, size, access, test, placed, apart, holds])
