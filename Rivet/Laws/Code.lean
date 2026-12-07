@@ -113,7 +113,9 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, keptByte allowed⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
-      Kept.ite (fun _ => ?munmap) fun _ => ⟨rfl, fun _ => rfl⟩
+      Kept.ite (fun _ => ?munmap) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      ⟨rfl, fun _ => rfl⟩
     case mmap =>
       split
       next access protection =>

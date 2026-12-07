@@ -70,7 +70,7 @@ def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 6
 private def next (nextAddress : BitVec 64) (state : MachineState) : MachineState :=
   { state with status := .running nextAddress }
 @[no_expose, irreducible] def Address.evaluate (address : Address) (registers : Reg → BitVec 64) : BitVec 64 :=
-  (address.base.map registers).getD 0 +
+  (if address.fs then registers .fsBase else 0) + (address.base.map registers).getD 0 +
     (address.index.map registers).getD 0 * BitVec.ofNat 64 address.scale.value +
     BitVec.ofInt 64 address.displacement
 
@@ -452,6 +452,13 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
             kernel := state.kernel.setAccess base size .unmapped }
         else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+      else { state with status := .fault }
+    -- Linux `arch_prctl`, number 158, as `ARCH_SET_FS` (0x1002) to an address below Linux's
+    -- `TASK_SIZE_MAX`: the `%fs:` base becomes `rsi`.
+    else if state.registers .rax == 158#64 then
+      if state.registers .rdi == 0x1002#64 && state.registers .rsi < 0x7ffffffff000#64 then
+        next nextAddress
+          ((((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11).write .fsBase (state.registers .rsi))
       else { state with status := .fault }
     else { state with status := .fault }
 

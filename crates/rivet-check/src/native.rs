@@ -94,7 +94,7 @@ pub enum Status {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    pub registers: [u64; 16],
+    pub registers: [u64; 17],
     pub xmm_registers: [[u32; 4]; 16],
     pub sign_flag: bool,
     pub zero_flag: bool,
@@ -116,7 +116,7 @@ fn xmm_values(registers: &libc::user_fpregs_struct) -> [[u32; 4]; 16] {
     registers.xmm_space.as_chunks::<4>().0.try_into().unwrap()
 }
 
-fn register_values(registers: &libc::user_regs_struct) -> [u64; 16] {
+fn register_values(registers: &libc::user_regs_struct) -> [u64; 17] {
     [
         registers.rax,
         registers.rbx,
@@ -134,6 +134,7 @@ fn register_values(registers: &libc::user_regs_struct) -> [u64; 16] {
         registers.r13,
         registers.r14,
         registers.r15,
+        registers.fs_base,
     ]
 }
 

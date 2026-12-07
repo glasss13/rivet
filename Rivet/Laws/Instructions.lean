@@ -8,7 +8,7 @@ import all Rivet.Laws.Block
 -- Instruction contracts: one `Block` per modeled operation, proved against `step`. The contract for
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
 -- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
--- `Contract.sysMprotect` or `Contract.sysMunmap`.
+-- `Contract.sysMprotect`, `Contract.sysMunmap` or `Contract.sysArchPrctl`.
 @[expose] public section
 namespace Rivet
 
@@ -1025,6 +1025,27 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : Machine
   by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
+
+-- `ARCH_SET_FS`: the `%fs:` base becomes `rsi`, an address below Linux's `TASK_SIZE_MAX`.
+theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 158#64)
+    (code : initial.registers .rdi = 0x1002#64)
+    (user : initial.registers .rsi < 0x7ffffffff000#64) :
+    Block initial { registers := [.rax, .rcx, .r11, .fsBase] } (fun final =>
+      ∃ rcx r11,
+        final = { (((initial.write .rax 0#64).write .rcx rcx).write .r11 r11).write .fsBase
+            (initial.registers .rsi) with
+          status := .running (address + BitVec.ofNat 64 length) }) := by
+  apply Block.of_step (by
+    rintro _ ⟨_, _, rfl⟩ kept
+    exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
+      fun _ _ => rfl, fun _ _ => rfl, kept⟩)
+  intro choice
+  rw [one fetched location choice]
+  exact ⟨choice.rcx, choice.r11, by simp [stepOp, number, code, user, next]⟩
 
 theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initial : MachineState)
     {length : Nat}
