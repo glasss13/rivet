@@ -67,7 +67,7 @@ Executes instructions at the current PC:
 - `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches and system calls that may fail).
 
 Details:
-- Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout args stack s`.
+- Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout args env stack s`.
 - `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_files`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
 - Every instruction store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes p n (littleEndianAt v p)`.
 - Conditional jumps (`jcc`) and the system calls that may fail (`read`, `write`, `mmap`, `mprotect`, `munmap`) require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. A system call produces its success goal and `failed`, each with what it learns of the return value as `h`. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch or such a system call.
@@ -234,7 +234,10 @@ Recipes:
 - `Exe` (`{ size, pages }`): ELF bytes in 4096-byte little-endian base-256 `Nat` pages (`file.u8`/`.u16`/`.u32`/`.u64`).
 - `file.layout : Option Layout` (`{ entry : BitVec 64, segments : List Segment }`): checks static non-PIE x86-64 ELF64 (`-z noexecstack`, W^X, ascending non-overlapping pages, `e_entry` in executable bytes). Check once: `theorem layout_ok : file.layout = some layout := by decide +kernel`.
 - `Segment` (`vaddr`, `memsz`, `offset`, `filesz`, `writable`, `executable`): `segment.region` (mapped 4 KiB pages), `segment.bytes` (`[vaddr, vaddr + memsz)`), `segment.memory file` (file bytes + zero BSS).
-- `Starts file layout args stack s`: start-state hypothesis (`args` is full `argv`, including `argv[0]`; fields: `status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `argvFits`, `argcBound`, `argc`, `argvNull`, `argv`, `aligned`), plus `starts.reads`, `starts.writes` and `starts.holds : s.Holds (file.code layout)`.
+- `file.phdr layout : Option (BitVec 64)`: where Linux puts the program headers (`AT_PHDR`) when the first segment's file bytes hold all of them and no other segment's hold `e_phoff`; `none` otherwise.
+- `Starts file layout args env stack s`: start-state hypothesis (`args` is full `argv`, including `argv[0]`; `env` is `envp`; fields: `status`, `access`, `same`, `apart`, `stackWrites`, `stackPages`, `tableFits`, `argcBound`, `argc`, `argvNull`, `argv`, `envpNull`, `envp`, `auxv`, `aligned`), plus `starts.reads`, `starts.writes` and `starts.holds : s.Holds (file.code layout)`.
+  - `argv`/`envp` strings are `StackString stack memory floor pointer bytes`: no NUL in `bytes`, on the stack at or above `floor` (the end of the pointer tables), followed by a NUL.
+  - `auxv : ∃ entries, Auxv file layout base stack memory entries`: `(key, value)` pairs at `base` (just past `envp`'s NULL), nonzero keys, then a zero pair. `auxvValue entries key` is the last value for `key`, or 0. Fields `phdr` (when `file.phdr layout = some addr`), `phent` (56), `phnum`, `pagesz` (4096), `unprivileged` (real = effective uid/gid, `AT_SECURE` 0), `random` (16 bytes above the table), `execfn` (a `StackString` above the table).
 - Pull `starts.reads`/`starts.writes`/`starts.same` onto the importer's `F.region_<a>` / `F.bytes_<a>` aliases:
   ```lean
   have writes : s.kernel.Writes F.region_403000 := starts.writes F.segment_403000 (by decide) rfl
@@ -244,8 +247,8 @@ Recipes:
 - A whole-program theorem is `Block s .all Q` from `starts`: `rivet_step` reads the entry address and the code from it. Exit theorems pin `t.status = .exited _`.
 
 ```lean
-theorem exit42 (args : List (List (Fin 256))) (stack : Region) (s : MachineState)
-    (starts : Starts Exit42.file Exit42.layout args stack s) :
+theorem exit42 (args env : List (List (Fin 256))) (stack : Region) (s : MachineState)
+    (starts : Starts Exit42.file Exit42.layout args env stack s) :
     Block s .all (fun t => t.status = .exited 42#8) := by
   rivet_step
   rivet_step

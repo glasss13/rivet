@@ -42,7 +42,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   | #[] =>
     let start := ((← scope.walk (mkApp (mkConst ``MachineState.code) state)).expr.app1? ``MachineState.code).getD state
     throwError "rivet_step: no hypothesis says what code `{start}` holds. State it: `(loaded : {start}.Holds code)`, \
-      or for a whole program `(starts : Starts file layout args stack {start})`."
+      or for a whole program `(starts : Starts file layout args env stack {start})`."
   | #[(_, message)] => throwError message
   | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 

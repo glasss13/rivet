@@ -122,7 +122,7 @@ meta def History.loaded (h : History) : MetaM (Array (Expr × Expr × Expr)) :=
   h.users.flatMapM fun decl => do
     (← parts decl.toExpr decl.type #[``Starts]).filterMapM fun (proof, part) => do
       if let some (holder, code) := part.app2? ``MachineState.Holds then return some (holder, code, proof)
-      let_expr Starts file layout _ _ holder := part | return none
+      let_expr Starts file layout _ _ _ holder := part | return none
       return some (holder, mkApp2 (mkConst ``Exe.code) file layout, ← mkAppM ``Starts.holds #[proof])
 
 -- An `abbrev` applied to a state or to what a later state holds, unfolded where it is read back, so that

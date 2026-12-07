@@ -127,6 +127,18 @@ def Exe.layout (file : Exe) : Option Layout :=
     | none => none
   else none
 
+-- `AT_PHDR`: Linux <5.18 offsets `e_phoff` by the first `PT_LOAD`, Linux ≥5.18 by the `PT_LOAD` whose
+-- file bytes hold it (else 0). Both agree when only the first does.
+def Exe.phdr (file : Exe) (layout : Layout) : Option (BitVec 64) :=
+  let phoff := file.u64 32
+  match layout.segments with
+  | first :: rest =>
+    if first.offset ≤ phoff ∧ phoff + 56 * file.u16 56 ≤ first.offset + first.filesz ∧
+        rest.all (fun s => !(s.offset ≤ phoff ∧ phoff < s.offset + s.filesz)) then
+      some (first.vaddr - BitVec.ofNat 64 first.offset + BitVec.ofNat 64 phoff)
+    else none
+  | [] => none
+
 def Exe.code (file : Exe) (layout : Layout) : Code := fun address =>
   -- Compute the byte bounds directly: Region.root and Region.part are sealed for proof automation.
   match layout.segments.find? fun s =>

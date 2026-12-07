@@ -5,7 +5,34 @@ public import Rivet.Laws.Code
 @[expose] public section
 namespace Rivet
 
-structure Starts (file : Exe) (layout : Layout) (args : List (List (Fin 256)))
+-- The value of the last entry with `key`, or 0, as musl reads `auxv`.
+def auxvValue (entries : List (BitVec 64 × BitVec 64)) (key : BitVec 64) : BitVec 64 :=
+  entries.foldl (fun value entry => if entry.1 == key then entry.2 else value) 0#64
+
+abbrev StackString (stack : Region) (memory : Memory) (floor : Nat) (pointer : BitVec 64)
+    (bytes : List (Fin 256)) : Prop :=
+  (∀ b ∈ bytes, b ≠ 0) ∧ floor ≤ pointer.toNat ∧ stack.Has pointer (bytes.length + 1) ∧
+    readSlice memory pointer (bytes.length + 1) = bytes ++ [0]
+
+structure Auxv (file : Exe) (layout : Layout) (base : BitVec 64) (stack : Region) (memory : Memory)
+    (entries : List (BitVec 64 × BitVec 64)) : Prop where
+  fits : stack.Has base (16 * (entries.length + 1))
+  pairs : ∀ i (h : i < entries.length), entries[i].1 ≠ 0#64 ∧
+    readBytes memory (base + BitVec.ofNat 64 (16 * i)) 8 = entries[i].1 ∧
+    readBytes memory (base + BitVec.ofNat 64 (16 * i + 8)) 8 = entries[i].2
+  nullKey : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length)) 8 = 0#64
+  nullValue : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length + 8)) 8 = 0#64
+  phdr : ∀ addr, file.phdr layout = some addr → auxvValue entries 3#64 = addr
+  phent : auxvValue entries 4#64 = 56#64
+  phnum : auxvValue entries 5#64 = BitVec.ofNat 64 (file.u16 56)
+  pagesz : auxvValue entries 6#64 = 4096#64
+  unprivileged : auxvValue entries 11#64 = auxvValue entries 12#64 ∧
+    auxvValue entries 13#64 = auxvValue entries 14#64 ∧ auxvValue entries 23#64 = 0#64
+  random : base.toNat + 16 * (entries.length + 1) ≤ (auxvValue entries 25#64).toNat ∧
+    stack.Has (auxvValue entries 25#64) 16
+  execfn : ∃ name, StackString stack memory (base.toNat + 16 * (entries.length + 1)) (auxvValue entries 31#64) name
+
+structure Starts (file : Exe) (layout : Layout) (args env : List (List (Fin 256)))
     (stack : Region) (s : MachineState) : Prop where
   status : s.status = .running layout.entry
   access : ∀ segment ∈ layout.segments, ∀ address, segment.region.Contains address →
@@ -17,39 +44,41 @@ structure Starts (file : Exe) (layout : Layout) (args : List (List (Fin 256)))
   apart : ∀ segment ∈ layout.segments, stack.Apart segment.region
   stackWrites : s.kernel.Writes stack
   stackPages : stack.base % 4096 = 0 ∧ stack.length % 4096 = 0
-  argvFits : stack.Has (s.registers .rsp) (8 * (args.length + 2))
+  tableFits : stack.Has (s.registers .rsp) (8 * (args.length + env.length + 3))
   argcBound : args.length < 2^31
   argc : readBytes s.memory (s.registers .rsp) 8 = BitVec.ofNat 64 args.length
   argvNull : readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 1))) 8 = 0#64
   argv : ∀ i (h : i < args.length),
-    let arg := args[i]
-    let ptr := readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (i + 1))) 8
-    (∀ b ∈ arg, b ≠ 0) ∧
-    (s.registers .rsp).toNat + 8 * (args.length + 2) ≤ ptr.toNat ∧
-    stack.Has ptr (arg.length + 1) ∧
-    readSlice s.memory ptr (arg.length + 1) = arg ++ [0]
+    StackString stack s.memory ((s.registers .rsp).toNat + 8 * (args.length + env.length + 3))
+      (readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (i + 1))) 8) args[i]
+  envpNull : readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + env.length + 2))) 8 = 0#64
+  envp : ∀ i (h : i < env.length),
+    StackString stack s.memory ((s.registers .rsp).toNat + 8 * (args.length + env.length + 3))
+      (readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 2 + i))) 8) env[i]
+  auxv : ∃ entries, Auxv file layout (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + env.length + 3)))
+    stack s.memory entries
   aligned : (s.registers .rsp).toNat % 16 = 0
 
-theorem Starts.reads {file : Exe} {layout : Layout} {args : List (List (Fin 256))}
+theorem Starts.reads {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
     {stack : Region} {s : MachineState}
-    (starts : Starts file layout args stack s) (segment : Segment) (member : segment ∈ layout.segments) :
+    (starts : Starts file layout args env stack s) (segment : Segment) (member : segment ∈ layout.segments) :
     s.kernel.Reads segment.region := by
   intro address inside
   have h := starts.access segment member address inside
   simp only [h]
   cases segment.writable <;> cases segment.executable <;> rfl
 
-theorem Starts.writes {file : Exe} {layout : Layout} {args : List (List (Fin 256))}
+theorem Starts.writes {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
     {stack : Region} {s : MachineState}
-    (starts : Starts file layout args stack s) (segment : Segment) (member : segment ∈ layout.segments)
+    (starts : Starts file layout args env stack s) (segment : Segment) (member : segment ∈ layout.segments)
     (writable : segment.writable = true) : s.kernel.Writes segment.region := by
   intro address inside
   have h := starts.access segment member address inside
   simp [h, writable, Access.writable]
 
-theorem Starts.holds {file : Exe} {layout : Layout} {args : List (List (Fin 256))}
+theorem Starts.holds {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
     {stack : Region} {s : MachineState}
-    (starts : Starts file layout args stack s) : s.Holds (file.code layout) := by
+    (starts : Starts file layout args env stack s) : s.Holds (file.code layout) := by
   intro address byte fetched
   unfold Exe.code at fetched
   split at fetched

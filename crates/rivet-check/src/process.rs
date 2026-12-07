@@ -46,6 +46,7 @@ fn starts(
     layout: &Layout,
     file: &[u8],
     args: &[&[u8]],
+    env: &[&[u8]],
     pid: Pid,
 ) -> Result<Result<Vec<Mapping>, String>> {
     let registers = ptrace::getregs(pid)?;
@@ -112,7 +113,9 @@ fn starts(
 
     let rsp = registers.rsp;
     let Some((stack, permissions)) = maps.iter().find(|(range, _)| range.contains(&rsp)) else {
-        return Ok(Err(format!("argvFits: nothing is mapped at rsp, {rsp:#x}")));
+        return Ok(Err(format!(
+            "tableFits: nothing is mapped at rsp, {rsp:#x}"
+        )));
     };
     require!(
         mappings.iter().all(|segment| stack.end <= segment.base
@@ -129,16 +132,17 @@ fn starts(
     );
     let bytes = read(stack.start, stack.end - stack.start)?;
     let argc = args.len() as u64;
+    let envc = env.len() as u64;
     require!(
         argc < (1 << 31),
         "argcBound: argc is {argc}, expected < 2^31"
     );
-    let Some(table_end) = rsp
-        .checked_add(8 * (argc + 2))
+    let Some(auxv_base) = rsp
+        .checked_add(8 * (argc + envc + 3))
         .filter(|&end| end <= stack.end)
     else {
         return Ok(Err(format!(
-            "argvFits: argc, {argc} pointers and NULL at rsp {rsp:#x} pass the stack's end, {:#x}",
+            "tableFits: argc, {argc} argv and {envc} envp pointers and their NULLs at rsp {rsp:#x} pass the stack's end, {:#x}",
             stack.end
         )));
     };
@@ -151,23 +155,105 @@ fn starts(
     );
     let null = word(rsp + 8 * (argc + 1));
     require!(null == 0, "argvNull: argv[{argc}] is {null:#x}");
-    for (i, arg) in args.iter().enumerate() {
-        let ptr = word(rsp + 8 * (i as u64 + 1));
+    let null = word(rsp + 8 * (argc + envc + 2));
+    require!(null == 0, "envpNull: envp[{envc}] is {null:#x}");
+    for (name, table, strings) in [("argv", rsp + 8, args), ("envp", rsp + 8 * (argc + 2), env)] {
+        for (i, string) in strings.iter().enumerate() {
+            let ptr = word(table + 8 * i as u64);
+            require!(
+                ptr >= auxv_base
+                    && ptr
+                        .checked_add(string.len() as u64 + 1)
+                        .is_some_and(|end| end <= stack.end),
+                "{name}: {name}[{i}] is {ptr:#x}, not on the stack above the pointer tables"
+            );
+            let found = &bytes[offset(ptr)..][..string.len() + 1];
+            let diff = found
+                .iter()
+                .zip(string.iter().chain(&[0]))
+                .position(|(a, b)| a != b);
+            require!(
+                diff.is_none(),
+                "{name}: {name}[{i}] at {ptr:#x} differs at byte {}",
+                diff.unwrap()
+            );
+        }
+    }
+    let mut auxv = vec![];
+    let table_end = loop {
+        let pair = auxv_base + 16 * auxv.len() as u64;
         require!(
-            ptr >= table_end
-                && ptr
-                    .checked_add(arg.len() as u64 + 1)
-                    .is_some_and(|end| end <= stack.end),
-            "argv: argv[{i}] is {ptr:#x}, not on the stack above the argv table"
+            pair + 16 <= stack.end,
+            "auxv.fits: entry {} at {pair:#x} passes the stack's end, {:#x}",
+            auxv.len(),
+            stack.end
         );
-        let string = &bytes[offset(ptr)..][..arg.len() + 1];
+        let (key, value) = (word(pair), word(pair + 8));
+        if key == 0 {
+            require!(
+                value == 0,
+                "auxv.nullValue: the terminating entry's value is {value:#x}"
+            );
+            break pair + 16;
+        }
+        auxv.push((key, value));
+    };
+    let auxv_value = |key: u64| {
+        auxv.iter()
+            .rev()
+            .find(|entry| entry.0 == key)
+            .map_or(0, |entry| entry.1)
+    };
+    let phoff = u64::from_le_bytes(file[32..40].try_into().unwrap());
+    let phnum = u16::from_le_bytes(file[56..58].try_into().unwrap()) as u64;
+    if let Some((first, rest)) = layout.segments.split_first()
+        && first.offset <= phoff
+        && phoff + 56 * phnum <= first.offset + first.filesz
+        && !rest
+            .iter()
+            .any(|segment| segment.offset <= phoff && phoff < segment.offset + segment.filesz)
+    {
+        let phdr = first.vaddr.wrapping_sub(first.offset).wrapping_add(phoff);
         require!(
-            string[..arg.len()] == **arg && string[arg.len()] == 0,
-            "argv: argv[{i}] at {ptr:#x} is {:?}, expected {:?} and a NUL",
-            String::from_utf8_lossy(string),
-            String::from_utf8_lossy(arg)
+            auxv_value(3) == phdr,
+            "auxv.phdr: AT_PHDR is {:#x}, expected {phdr:#x}",
+            auxv_value(3)
         );
     }
+    require!(
+        auxv_value(4) == 56,
+        "auxv.phent: AT_PHENT is {}, expected 56",
+        auxv_value(4)
+    );
+    require!(
+        auxv_value(5) == phnum,
+        "auxv.phnum: AT_PHNUM is {}, expected {phnum}",
+        auxv_value(5)
+    );
+    require!(
+        auxv_value(6) == 4096,
+        "auxv.pagesz: AT_PAGESZ is {}, expected 4096",
+        auxv_value(6)
+    );
+    require!(
+        auxv_value(11) == auxv_value(12) && auxv_value(13) == auxv_value(14) && auxv_value(23) == 0,
+        "auxv.unprivileged: AT_UID {}, AT_EUID {}, AT_GID {}, AT_EGID {}, AT_SECURE {}",
+        auxv_value(11),
+        auxv_value(12),
+        auxv_value(13),
+        auxv_value(14),
+        auxv_value(23)
+    );
+    let random = auxv_value(25);
+    require!(
+        random >= table_end && random.checked_add(16).is_some_and(|end| end <= stack.end),
+        "auxv.random: AT_RANDOM is {random:#x}, not 16 bytes on the stack above auxv"
+    );
+    let execfn = auxv_value(31);
+    require!(
+        execfn >= table_end && execfn < stack.end && bytes[offset(execfn)..].contains(&0),
+        "auxv.execfn: AT_EXECFN is {execfn:#x}, not a string on the stack above auxv"
+    );
     require!(rsp % 16 == 0, "aligned: rsp is {rsp:#x}");
     mappings.push(Mapping {
         base: stack.start,
@@ -207,8 +293,12 @@ pub fn check(
     let expected_args: Vec<_> = std::iter::once(program.as_bytes())
         .chain(args.iter().map(|arg| arg.as_bytes()))
         .collect();
-    let mut child = TracedChild::start(&program, &args, stdin)?;
-    let mappings = match starts(&layout, &file, &expected_args, child.pid)? {
+    let env = std::env::vars_os()
+        .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
+    let mut child = TracedChild::start(&program, &args, &env, stdin)?;
+    let mappings = match starts(&layout, &file, &expected_args, &expected_env, child.pid)? {
         Ok(mappings) => mappings,
         Err(reason) => return Ok(Err(format!("MISMATCH: Starts.{reason}"))),
     };
