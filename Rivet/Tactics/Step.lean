@@ -79,11 +79,12 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | throwError "rivet_step: unrecognized operation {operation}"
   let name ← match ctor with
     | ``Op.nop => pure ``Rivet.Contract.nop | ``Op.movd => pure ``Rivet.Contract.movd
-    | ``Op.pshufd => pure ``Rivet.Contract.pshufd | ``Op.loadXmm => pure ``Rivet.Contract.loadXmm
+    | ``Op.xmm => pure ``Rivet.Contract.xmm | ``Op.loadXmm => pure ``Rivet.Contract.loadXmm
     | ``Op.storeXmm => pure ``Rivet.Contract.storeXmm | ``Op.lea => pure ``Rivet.Contract.lea
     | ``Op.movzx => pure ``Rivet.Contract.movzx | ``Op.movsxd => pure ``Rivet.Contract.movsxd
     | ``Op.mov => pure ``Rivet.Contract.mov | ``Op.shift => pure ``Rivet.Contract.shift
     | ``Op.imul => pure ``Rivet.Contract.imul | ``Op.not => pure ``Rivet.Contract.not
+    | ``Op.neg => pure ``Rivet.Contract.neg
     | ``Op.mul => pure ``Rivet.Contract.mul | ``Op.tzcnt => pure ``Rivet.Contract.tzcnt
     | ``Op.inc => pure ``Rivet.Contract.inc | ``Op.dec => pure ``Rivet.Contract.dec
     | ``Op.jmp => pure ``Rivet.Contract.jmp | ``Op.jcc => pure ``Rivet.Contract.jcc
@@ -136,8 +137,8 @@ private meta def instantiate (name : Name) (explicit : Array Expr) : MetaM (Expr
     type := body.instantiate1 argument
   return (proof, sides)
 
--- Why the block's address is not known: no status, one that is not a literal, as after `ret`, or the
--- program has exited.
+-- Why the block's address is not known: no status, one that is not a literal, as after `ret` or an
+-- indirect `jmp` or `call`, or the program has exited.
 meta def noAddress (tactic : String) (state : Expr) : MetaM MessageData := do
   for decl in ← getLCtx do
     if decl.isImplementationDetail then continue
@@ -149,7 +150,8 @@ meta def noAddress (tactic : String) (state : Expr) : MetaM MessageData := do
           `exact Block.done`."
       let some address := rhs.app1? ``ExecutionStatus.running | continue
       return m!"{tactic}: `{state}` is at{indentExpr address}\nwhich is not a literal address. After `ret` it is \
-        the return address read from the stack: say where that is, \
+        the return address read from the stack, and after an indirect `jmp` or `call` the target read from its \
+        operand: say where that is, \
         `have : {state}.status = .running <address> := by rivet_known`."
   return m!"{tactic}: no hypothesis `{state}.status = .running <address>`"
 
