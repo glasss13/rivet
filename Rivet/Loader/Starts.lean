@@ -17,7 +17,7 @@ abbrev StackString (stack : Region) (memory : Memory) (floor : Nat) (pointer : B
 structure Auxv (file : Exe) (layout : Layout) (base : BitVec 64) (stack : Region) (memory : Memory)
     (entries : List (BitVec 64 × BitVec 64)) : Prop where
   fits : stack.Has base (16 * (entries.length + 1))
-  entries_ok : ∀ i (h : i < entries.length), entries[i].1 ≠ 0#64 ∧
+  pairs : ∀ i (h : i < entries.length), entries[i].1 ≠ 0#64 ∧
     readBytes memory (base + BitVec.ofNat 64 (16 * i)) 8 = entries[i].1 ∧
     readBytes memory (base + BitVec.ofNat 64 (16 * i + 8)) 8 = entries[i].2
   nullKey : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length)) 8 = 0#64

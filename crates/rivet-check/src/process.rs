@@ -168,11 +168,14 @@ fn starts(
                 "{name}: {name}[{i}] is {ptr:#x}, not on the stack above the pointer tables"
             );
             let found = &bytes[offset(ptr)..][..string.len() + 1];
+            let diff = found
+                .iter()
+                .zip(string.iter().chain(&[0]))
+                .position(|(a, b)| a != b);
             require!(
-                found[..string.len()] == **string && found[string.len()] == 0,
-                "{name}: {name}[{i}] at {ptr:#x} is {:?}, expected {:?} and a NUL",
-                String::from_utf8_lossy(found),
-                String::from_utf8_lossy(string)
+                diff.is_none(),
+                "{name}: {name}[{i}] at {ptr:#x} differs at byte {}",
+                diff.unwrap()
             );
         }
     }
