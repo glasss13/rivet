@@ -53,7 +53,9 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
     (9, "mmap", ``Rivet.Contract.sysMmap, some `mapped),
     (10, "mprotect", ``Rivet.Contract.sysMprotect, some `reprotected),
     (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped),
+    (16, "ioctl", ``Rivet.Contract.sysIoctl, some `ioctl), (20, "writev", ``Rivet.Contract.sysWritev, some `written),
     (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, none),
+    (218, "set_tid_address", ``Rivet.Contract.sysSetTidAddress, none),
     (231, "exit_group", ``Rivet.Contract.sysExitGroup, none)]
 
 -- A system call's operands, the contract's arguments between its address and its state: each is what
@@ -324,6 +326,19 @@ private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : 
   throwError "rivet_step: the kernel is not known to allow the access `{tag}` of {at_}: nothing says\
     {indentExpr (mkApp3 (mkConst ``Kernel.All) kernel first test)}"
 
+-- Every access a conjunction of them asks, as `permitsIovecs` of a known count unfolds to, granted.
+private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (type : Expr) :
+    TacticM (Option Expr) := do
+  if type.isTrue then return mkConst ``True.intro
+  if let some (left, right) := type.and? then
+    let (some first, some second) := (← permitAll scope pc tag left, ← permitAll scope pc tag right) | return none
+    return mkApp4 (mkConst ``And.intro) left right first second
+  let some (_, asked, granted) := type.eq? | return none
+  unless asked.isAppOfArity ``permits 4 && granted.isConstOf ``Bool.true do return none
+  let goal ← mkFreshExprMVar type
+  permit scope pc tag goal.mvarId! asked
+  return goal
+
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
   setGoals [goal]
@@ -340,9 +355,13 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
   let some named ← scope.readBack reduced | return none
   named.setTag tag
   if ← plain.anyM (closes · named) then return none
+  let shown ← named.withContext do instantiateMVars (← named.getType)
+  if shown.isAppOfArity ``And 2 then
+    if let some proof ← named.withContext (permitAll scope pc tag shown) then
+      named.assign proof
+      return none
   -- A part of a hypothesis, read back as this is.
   let found ← named.withContext do
-    let shown ← instantiateMVars (← named.getType)
     for (source, part) in ← scope.parts do
       let result ← scope.walk part
       unless ← Places.same result.expr shown do continue
@@ -526,8 +545,11 @@ open Step in
         goal ← goal.rename decl.fvarId (← match named? with
           | some state => pure (state.appendAfter s!"_{field}")
           | none => mkFreshUserName `h)
-    if let (some condition, some decl) := (condition?, lctx.findFromUserName? `rivet_fact_path) then
-      goal ← goal.rename decl.fvarId condition
+    if let some decl := lctx.findFromUserName? `rivet_fact_path then
+      goal ← goal.rename decl.fvarId (← match condition?, named? with
+        | some condition, _ => pure condition
+        | none, some state => pure (state.appendAfter "_bound")
+        | none, none => mkFreshUserName `h)
     if isBranch then goal.setTag (if index == 0 then `taken else `fallthrough)
     if let some (_, tag) := call? then goal.setTag (if index == 0 then tag else `failed)
     goal.modifyLCtx fun ctx => ctx.foldl (init := { auxDeclToFullName := ctx.auxDeclToFullName }) LocalContext.addDecl
