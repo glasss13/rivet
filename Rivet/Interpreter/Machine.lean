@@ -29,7 +29,7 @@ structure MachineState where
   status : ExecutionStatus
 
 -- What a step does not determine: the flags an instruction leaves undefined, what a system call
--- leaves in `rcx`, `r11` and, when Linux allows it, `rax`, and the `struct winsize` `ioctl` writes.
+-- leaves in `rcx`, `r11`, `rax`, and any bytes it writes into user memory.
 structure ArbitraryValues where
   signFlag : Bool
   zeroFlag : Bool
@@ -37,7 +37,7 @@ structure ArbitraryValues where
   rcx : BitVec 64
   r11 : BitVec 64
   returned : BitVec 64
-  data : BitVec 64
+  bytes : Memory
 
 abbrev ArbitraryChoices := Nat → ArbitraryValues
 
@@ -51,23 +51,19 @@ def writeReturns (count : Nat) (returned : BitVec 64) : Bool :=
   (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && (count == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
--- `writev`'s `count` `struct iovec`s at `iov`, 16 bytes each: a buffer's address, then its length.
-def iovecLength (memory : Memory) (iov : BitVec 64) : Nat → Nat
-  | 0 => 0
-  | count + 1 => (readBytes memory (iov + 8#64) 8).toNat + iovecLength memory (iov + 16#64) count
+-- `writev`'s `count` `struct iovec`s at `iov`, 16 bytes each: a buffer's address and its length.
+def iovecs (memory : Memory) (iov : BitVec 64) : Nat → List (BitVec 64 × Nat)
+  | 0 => []
+  | count + 1 => (readBytes memory iov 8, (readBytes memory (iov + 8#64) 8).toNat) ::
+      iovecs memory (iov + 16#64) count
 
-def permitsIovecs (kernel : Kernel) (memory : Memory) (iov : BitVec 64) : Nat → Bool
-  | 0 => true
-  | count + 1 => permits kernel Access.readable (readBytes memory iov 8) (readBytes memory (iov + 8#64) 8).toNat &&
-    permitsIovecs kernel memory (iov + 16#64) count
-
--- The first `remaining` bytes of the buffers, in order.
-def readIovecs (memory : Memory) (iov : BitVec 64) : Nat → Nat → List (Fin 256)
-  | 0, _ => []
-  | count + 1, remaining =>
-    if remaining == 0 then [] else
-      let taken := min (readBytes memory (iov + 8#64) 8).toNat remaining
-      readSlice memory (readBytes memory iov 8) taken ++ readIovecs memory (iov + 16#64) count (remaining - taken)
+-- The first `remaining` bytes of `slices`, in order.
+def readSlices (memory : Memory) : List (BitVec 64 × Nat) → Nat → List (Fin 256)
+  | [], _ => []
+  | [(buffer, length)], remaining => readSlice memory buffer (min length remaining)
+  | (buffer, length) :: rest, remaining =>
+    let taken := min length remaining
+    readSlice memory buffer taken ++ readSlices memory rest (remaining - taken)
 
 -- What a returning `read` of `count` bytes from a file with `available` unread bytes may return under
 -- the same assumptions: as for `write`, but at most `available`, and zero only at the end of the file.
@@ -88,6 +84,22 @@ def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 6
 
 private def next (nextAddress : BitVec 64) (state : MachineState) : MachineState :=
   { state with status := .running nextAddress }
+
+-- Shared by `write` and `writev`: writes the accepted prefix of `slices` to `edi`.
+private def writeSlices (state : MachineState) (nextAddress : BitVec 64) (choice : ArbitraryValues)
+    (slices : List (BitVec 64 × Nat)) : MachineState :=
+  let descriptor := (state.registers .rdi).setWidth 32
+  if slices.all fun slice => permits state.kernel Access.readable slice.1 slice.2 then
+    let total := (slices.map Prod.snd).sum
+    let returned := if writeReturns total choice.returned then choice.returned else 0xfffffffffffffffb#64
+    let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
+    next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+      files := fun other =>
+        if other = descriptor then
+          { state.files descriptor with
+            written := (state.files descriptor).written ++ readSlices state.memory slices accepted }
+        else state.files other }
+  else { state with status := .fault }
 @[no_expose, irreducible] def Address.evaluate (address : Address) (registers : Reg → BitVec 64) : BitVec 64 :=
   (if address.fs then registers .fsBase else 0) + (address.base.map registers).getD 0 +
     (address.index.map registers).getD 0 * BitVec.ofNat 64 address.scale.value +
@@ -383,19 +395,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     -- unreadable buffer faults (conservative vs Linux `-EFAULT`/short count); a disallowed return is
     -- taken as `-EIO`.
     else if state.registers .rax == 1#64 then
-      let descriptor := (state.registers .rdi).setWidth 32
-      let buffer := state.registers .rsi
-      let count := state.registers .rdx
-      if permits state.kernel Access.readable buffer count.toNat then
-        let returned := if writeReturns count.toNat choice.returned then choice.returned else 0xfffffffffffffffb#64
-        let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
-        next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
-          files := fun other =>
-            if other = descriptor then
-              { state.files descriptor with
-                written := (state.files descriptor).written ++ readSlice state.memory buffer accepted }
-            else state.files other }
-      else { state with status := .fault }
+      writeSlices state nextAddress choice [(state.registers .rsi, (state.registers .rdx).toNat)]
     -- Linux `read`, number 0: the bytes it returned from the descriptor in `edi` go to `rsi`. An
     -- unwritable buffer faults, as for `write`.
     else if state.registers .rax == 0#64 then
@@ -479,41 +479,28 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         next nextAddress
           ((((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11).write .fsBase (state.registers .rsi))
       else { state with status := .fault }
-    -- Linux `set_tid_address`, number 218: it keeps `rdi` for a thread's exit and returns the thread id.
+    -- Linux `set_tid_address`, number 218: keeps `rdi` for a thread's exit and returns the thread id.
     else if state.registers .rax == 218#64 then
-      let returned := if 1#64 ≤ choice.returned && choice.returned ≤ 0x3fffffff#64 then choice.returned else 1#64
-      next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
-    -- Linux `ioctl`, number 16, as `TIOCGWINSZ` (0x5413): the terminal's `struct winsize` goes to `rdx`,
-    -- or it fails, `-ENOTTY` when the descriptor is not a terminal.
+      next nextAddress (((state.write .rax choice.returned).write .rcx choice.rcx).write .r11 choice.r11)
+    -- Linux `ioctl`, number 16, as `TIOCGWINSZ` (0x5413): writes the terminal's 8-byte `struct winsize`
+    -- to `rdx`, or fails (`-ENOTTY` when the descriptor is not a terminal).
     else if state.registers .rax == 16#64 then
-      if (state.registers .rsi).setWidth 32 == 0x5413#32 then
-        let buffer := state.registers .rdx
-        if permits state.kernel Access.writable buffer 8 then
-          let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
-              choice.returned
-            else 0xffffffffffffffe7#64
-          if returned == 0#64 then
-            next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
-              memory := state.memory.storeBytes buffer 8 (littleEndianAt choice.data buffer) }
-          else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
-        else { state with status := .fault }
+      if (state.registers .rsi).setWidth 32 == 0x5413#32 &&
+          permits state.kernel Access.writable (state.registers .rdx) 8 then
+        let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+            choice.returned
+          else 0xffffffffffffffe7#64
+        if returned == 0#64 then
+          next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
+            memory := state.memory.storeBytes (state.registers .rdx) 8 choice.bytes }
+        else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
     -- Linux `writev`, number 20: `write` of the `rdx` buffers `rsi` lists, up to `UIO_MAXIOV` (1024).
     else if state.registers .rax == 20#64 then
-      let descriptor := (state.registers .rdi).setWidth 32
       let iov := state.registers .rsi
       let count := (state.registers .rdx).toNat
-      if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) &&
-          permitsIovecs state.kernel state.memory iov count then
-        let total := iovecLength state.memory iov count
-        let returned := if writeReturns total choice.returned then choice.returned else 0xfffffffffffffffb#64
-        let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
-        next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
-          files := fun other =>
-            if other = descriptor then
-              { state.files descriptor with
-                written := (state.files descriptor).written ++ readIovecs state.memory iov count accepted }
-            else state.files other }
+      if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) then
+        writeSlices state nextAddress choice (iovecs state.memory iov count)
       else { state with status := .fault }
     else { state with status := .fault }
 

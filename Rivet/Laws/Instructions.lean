@@ -811,6 +811,57 @@ theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
 
 -- Linux writes some of the bytes, at most `count`, or none and returns an error. The descriptor is
 -- the low 32 bits of `rdi`.
+private theorem readSlices_zero (memory : Memory) (slices : List (BitVec 64 × Nat)) :
+    readSlices memory slices 0 = [] := by
+  induction slices with
+  | nil => rfl
+  | cons _ tail ih => cases tail <;> simp [readSlices, readSlice, ih]
+
+private theorem writeSlices_block (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
+    {length : Nat} (slices : List (BitVec 64 × Nat))
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (named : (initial.registers .rdi).setWidth 32 = descriptor)
+    (readable : (slices.all fun slice => permits initial.kernel Access.readable slice.1 slice.2) = true)
+    (effect : ∀ choice, stepOp .syscall (address + BitVec.ofNat 64 length) initial choice =
+      writeSlices initial (address + BitVec.ofNat 64 length) choice slices) :
+    let total := (slices.map Prod.snd).sum
+    Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+      (∃ rcx r11 returned,
+        (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ (total = 0 ∨ returned ≠ 0#64)) ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          files := fun other =>
+            if other = descriptor then
+              { initial.files descriptor with
+                written := (initial.files descriptor).written ++ readSlices initial.memory slices returned.toNat }
+            else initial.files other
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
+      exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
+        fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
+  intro choice
+  rw [one fetched location choice, effect]
+  subst named
+  simp only [writeSlices, readable, next, ↓reduceIte]
+  generalize (slices.map Prod.snd).sum = total
+  have allowed : writeReturns total
+      (if writeReturns total choice.returned = true then choice.returned else 0xfffffffffffffffb#64) = true := by
+    split <;> simp_all [writeReturns]
+  generalize (if writeReturns total choice.returned = true then choice.returned
+    else 0xfffffffffffffffb#64) = returned at allowed ⊢
+  by_cases failed : 0xfffffffffffff001#64 ≤ returned
+  · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
+    simp only [failed, ite_true, readSlices_zero, List.append_nil, MachineState.write]
+    congr 1
+    funext other
+    split <;> simp_all
+  · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
+    simp_all [writeReturns]
+
 theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -833,28 +884,15 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
-  apply Block.of_step (by
-    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
-        fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
-  intro choice
-  rw [one fetched location choice]
-  subst named
-  simp only [stepOp, number, readable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-  have allowed : writeReturns (initial.registers .rdx).toNat
-      (if writeReturns (initial.registers .rdx).toNat choice.returned = true then choice.returned
-        else 0xfffffffffffffffb#64) = true := by
-    split <;> simp_all [writeReturns]
-  generalize (if writeReturns (initial.registers .rdx).toNat choice.returned = true then choice.returned
-    else 0xfffffffffffffffb#64) = returned at allowed ⊢
-  by_cases failed : 0xfffffffffffff001#64 ≤ returned
-  · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
-    simp only [failed, ite_true, readSlice, List.range_zero, List.map_nil, List.append_nil, MachineState.write]
-    congr 1
-    funext other
-    split <;> simp_all
-  · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
-    simp_all [writeReturns, BitVec.le_def, ← BitVec.toNat_inj]
+  refine (writeSlices_block address descriptor initial [(initial.registers .rsi, (initial.registers .rdx).toNat)]
+    location fetched named (by simp [readable]) fun choice => by
+      simp [stepOp, number, BitVec.reduceBEq]).then fun final kept result => Block.done ?_ kept
+  rcases result with ⟨rcx, r11, returned, ⟨le, cap, nz⟩, rfl⟩ | failed
+  · simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at le nz
+    refine .inl ⟨rcx, r11, returned, ⟨BitVec.le_def.mpr le, cap, ?_⟩, ?_⟩
+    · rwa [← BitVec.toNat_inj]
+    · simp [readSlices, Nat.min_eq_right le]
+  · exact .inr failed
 
 theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
@@ -1048,28 +1086,26 @@ theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   exact ⟨choice.rcx, choice.r11, by simp [stepOp, number, code, user, next]⟩
 
--- The thread id, as Linux's `FUTEX_TID_MASK` bounds it. `rdi` is kept for a thread's exit, which
--- no single-threaded program sees.
+-- `set_tid_address`: keeps `rdi` for a thread's exit and returns the thread id.
 theorem Contract.sysSetTidAddress (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 218#64) :
     Block initial { registers := [.rax, .rcx, .r11] } (fun final =>
-      ∃ rcx r11 returned, (1#64 ≤ returned ∧ returned ≤ 0x3fffffff#64) ∧
+      ∃ rcx r11 returned,
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by
-    rintro _ ⟨_, _, _, _, rfl⟩ kept
+    rintro _ ⟨_, _, _, rfl⟩ kept
     exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
       fun _ _ => rfl, fun _ _ => rfl, kept⟩)
   intro choice
   rw [one fetched location choice]
-  refine ⟨choice.rcx, choice.r11, _, ?_, by simp only [stepOp, number, next]; rfl⟩
-  split <;> simp_all
+  exact ⟨choice.rcx, choice.r11, choice.returned, by simp [stepOp, number, next]⟩
 
--- `TIOCGWINSZ`: the terminal's 8-byte `struct winsize` goes to `rdx`, or Linux fails, as it does
--- for a descriptor that is not a terminal.
+-- `TIOCGWINSZ`: writes the terminal's 8-byte `struct winsize` to `rdx`, or fails (`-ENOTTY` when
+-- the descriptor is not a terminal).
 theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1079,9 +1115,9 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
     (writable : permits initial.kernel Access.writable (initial.registers .rdx) 8 = true) :
     let buffer := initial.registers .rdx
     Block initial { registers := [.rax, .rcx, .r11], memory := [(buffer.toNat, buffer.toNat + 8)] } (fun final =>
-      (∃ (rcx r11 winsize : BitVec 64),
+      (∃ rcx r11 bytes,
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
-          memory := initial.memory.storeBytes buffer 8 (littleEndianAt winsize buffer)
+          memory := initial.memory.storeBytes buffer 8 bytes
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
@@ -1095,38 +1131,15 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
         fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
-  simp only [stepOp, number, request, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  simp only [stepOp, number, request, writable, next, BitVec.reduceBEq, Bool.false_eq_true, Bool.and_self, ↓reduceIte]
   by_cases zero : choice.returned = 0#64
-  · exact .inl ⟨choice.rcx, choice.r11, choice.data, by simp [zero]⟩
+  · exact .inl ⟨choice.rcx, choice.r11, choice.bytes, by simp [zero]⟩
   by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe7#64, by decide, by simp [zero, failed]⟩
 
-namespace Internal
-
--- What the last `struct iovec` of a known count leaves.
-attribute [rivet] Nat.add_zero List.append_nil
-
-@[rivet] theorem iovecLength_zero (memory : Memory) (iov : BitVec 64) : iovecLength memory iov 0 = 0 := rfl
-@[rivet] theorem iovecLength_succ (memory : Memory) (iov : BitVec 64) (count : Nat) :
-    iovecLength memory iov (count + 1) =
-      (readBytes memory (iov + 8#64) 8).toNat + iovecLength memory (iov + 16#64) count := rfl
-@[rivet] theorem permitsIovecs_zero (kernel : Kernel) (memory : Memory) (iov : BitVec 64) :
-    permitsIovecs kernel memory iov 0 = true := rfl
-@[rivet] theorem permitsIovecs_succ (kernel : Kernel) (memory : Memory) (iov : BitVec 64) (count : Nat) :
-    permitsIovecs kernel memory iov (count + 1) =
-      (permits kernel Access.readable (readBytes memory iov 8) (readBytes memory (iov + 8#64) 8).toNat &&
-        permitsIovecs kernel memory (iov + 16#64) count) := rfl
-@[rivet] theorem readIovecs_zero (memory : Memory) (iov : BitVec 64) (remaining : Nat) :
-    readIovecs memory iov 0 remaining = [] := rfl
-@[rivet] theorem readIovecs_succ (memory : Memory) (iov : BitVec 64) (count remaining : Nat) :
-    readIovecs memory iov (count + 1) remaining =
-      readSlice memory (readBytes memory iov 8) (min (readBytes memory (iov + 8#64) 8).toNat remaining) ++
-        readIovecs memory (iov + 16#64) count (remaining - min (readBytes memory (iov + 8#64) 8).toNat remaining) := by
-  have none (count : Nat) (iov : BitVec 64) : readIovecs memory iov count 0 = [] := by cases count <;> rfl
-  by_cases zero : remaining = 0 <;> simp [readIovecs, zero, none, readSlice]
-
-end Internal
+attribute [rivet] iovecs readSlices List.all_nil List.all_cons List.map_nil List.map_cons
+  List.sum_nil List.sum_cons Bool.and_true Nat.add_zero
 
 -- `write` of the buffers the `rdx` `struct iovec`s at `rsi` list (up to `UIO_MAXIOV`, 1024).
 theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1138,10 +1151,10 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
     (count : (initial.registers .rdx).toNat ≤ 1024)
     (table : permits initial.kernel Access.readable (initial.registers .rsi)
       (16 * (initial.registers .rdx).toNat) = true)
-    (buffers : permitsIovecs initial.kernel initial.memory (initial.registers .rsi)
-      (initial.registers .rdx).toNat = true) :
-    let iov := initial.registers .rsi
-    let total := iovecLength initial.memory iov (initial.registers .rdx).toNat
+    (buffers : ((iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat).all fun slice =>
+      permits initial.kernel Access.readable slice.1 slice.2) = true) :
+    let slices := iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat
+    let total := (slices.map Prod.snd).sum
     Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ (total = 0 ∨ returned ≠ 0#64)) ∧
@@ -1149,38 +1162,17 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
           files := fun other =>
             if other = descriptor then
               { initial.files descriptor with
-                written := (initial.files descriptor).written ++
-                  readIovecs initial.memory iov (initial.registers .rdx).toNat returned.toNat }
+                written := (initial.files descriptor).written ++ readSlices initial.memory slices returned.toNat }
             else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
-          status := .running (address + BitVec.ofNat 64 length) })) := by
-  apply Block.of_step (by
-    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
-        fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
-  intro choice
-  rw [one fetched location choice]
-  subst file
-  have small : decide ((initial.registers .rdx).toNat ≤ 1024) = true := decide_eq_true count
-  simp only [stepOp, number, small, table, buffers, next, BitVec.reduceBEq, Bool.false_eq_true, Bool.and_self,
-    ↓reduceIte]
-  generalize iovecLength initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat = total
-  have allowed : writeReturns total
-      (if writeReturns total choice.returned = true then choice.returned else 0xfffffffffffffffb#64) = true := by
-    split <;> simp_all [writeReturns]
-  generalize (if writeReturns total choice.returned = true then choice.returned
-    else 0xfffffffffffffffb#64) = returned at allowed ⊢
-  by_cases failed : 0xfffffffffffff001#64 ≤ returned
-  · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
-    have none (count : Nat) (iov : BitVec 64) : readIovecs initial.memory iov count 0 = [] := by cases count <;> rfl
-    simp only [failed, ite_true, none, List.append_nil, MachineState.write]
-    congr 1
-    funext other
-    split <;> simp_all
-  · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
-    simp_all [writeReturns]
+          status := .running (address + BitVec.ofNat 64 length) })) :=
+  writeSlices_block address descriptor initial
+    (iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat)
+    location fetched file buffers fun choice => by
+      have small : decide ((initial.registers .rdx).toNat ≤ 1024) = true := decide_eq_true count
+      simp [stepOp, number, small, table, BitVec.reduceBEq]
 
 theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initial : MachineState)
     {length : Nat}
