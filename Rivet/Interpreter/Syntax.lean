@@ -6,6 +6,7 @@ namespace Rivet
 inductive Reg where
   | rax | rbx | rcx | rdx | rsi | rdi | rbp | rsp
   | r8 | r9 | r10 | r11 | r12 | r13 | r14 | r15
+  | fsBase
   deriving DecidableEq
 -- Widths are expressed by x86 register aliases and the memory operand type.
 inductive Reg32 where
@@ -102,6 +103,7 @@ structure Address where
   index : Option Reg := none
   scale : Scale := .one
   displacement : Int := 0
+  fs : Bool := false
   deriving DecidableEq
 
 inductive Operand where

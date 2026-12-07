@@ -160,6 +160,12 @@ attribute [rivet] Reg8.parent Reg16.parent Reg32.parent
       BitVec.ofInt 64 displacement := by
   simp [evaluate]
 
+@[rivet] theorem Address.evaluate_fs (base index : Option Reg) (scale : Scale) (displacement : Int)
+    (registers : Reg → BitVec 64) :
+    Address.evaluate { base, index, scale, displacement, fs := true } registers =
+      registers .fsBase + Address.evaluate { base, index, scale, displacement } registers := by
+  simp [evaluate, BitVec.add_assoc]
+
 -- Access sizes as numbers of bytes.
 attribute [rivet] Width.bytes
 
