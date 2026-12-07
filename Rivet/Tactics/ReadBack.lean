@@ -272,12 +272,11 @@ meta def finish (w : Walk) (goal : MVarId) (facts : Array (Expr × Expr)) : Tact
     goal.withContext do
   if ← withReducible goal.assumptionCore then return true
   let type ← instantiateMVars (← goal.getType)
-  -- A place, a permission of the kernel, and two regions apart: lookups.
-  let found ← match_expr type with
+  -- A place, what the kernel allows, and two regions apart: lookups.
+  let found ← match_expr ← whnfR type with
     | Region.Has r pointer size => Places.has? (← w.places) r pointer size
     | Region.Apart r other => Places.apart? (← w.places) r other
-    | Kernel.Reads kernel r => Places.grant? (← w.places) false kernel r
-    | Kernel.Writes kernel r => Places.grant? (← w.places) true kernel r
+    | Kernel.All kernel r test => Places.all? (← w.places) kernel r test
     | _ => pure none
   if let some proof := found then
     goal.assign proof

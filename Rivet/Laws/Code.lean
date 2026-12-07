@@ -38,38 +38,36 @@ theorem MachineState.Holds.fetch {s : MachineState} {code : Code} {address : Bit
       simp [Code.fetch.read, hb, holds _ _ hb] at h ⊢
       cases reply : feed front byte <;> rw [reply] at h <;> first | exact h | exact ih _ _ h
 
-private theorem outside {s : MachineState} {permission : BitVec 64 → Bool}
-    (plain : ∀ address, permission address = true → s.kernel.executable address = false)
-    (allowed : permits permission base size = true) (exec : s.kernel.executable address = true) :
+private theorem outside {s : MachineState} {test : Access → Bool}
+    (plain : ∀ access, test access = true → access.executable = false)
+    (allowed : permits s.kernel test base size = true) (exec : (s.kernel.access address).executable = true) :
     ¬(base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + size) := fun inside => by
   simp [plain _ ((Internal.permits_iff.mp allowed).2 address inside.1 inside.2)] at exec
 
-private theorem storeKept {s : MachineState} {permission : BitVec 64 → Bool}
-    (plain : ∀ address, permission address = true → s.kernel.executable address = false)
-    (allowed : permits permission base size = true) (exec : s.kernel.executable address = true) :
+private theorem storeKept {s : MachineState} {test : Access → Bool}
+    (plain : ∀ access, test access = true → access.executable = false)
+    (allowed : permits s.kernel test base size = true) (exec : (s.kernel.access address).executable = true) :
     s.memory.storeBytes base size bytes address = s.memory address := by
   simp [Memory.storeBytes, outside plain allowed exec]
 
-private theorem accessKept {s : MachineState} {permission : BitVec 64 → Bool}
-    (plain : ∀ address, permission address = true → s.kernel.executable address = false)
-    (allowed : permits permission base size = true) (noExec : access.executable = false) :
-    (s.kernel.setAccess base size access).executable address = s.kernel.executable address := by
-  by_cases exec : s.kernel.executable address
-  · simp [Kernel.setAccess, Kernel.executable, outside plain allowed exec]
-  · simp only [Kernel.setAccess, Kernel.executable] at *
+private theorem accessKept {s : MachineState} {test : Access → Bool}
+    (plain : ∀ access, test access = true → access.executable = false)
+    (allowed : permits s.kernel test base size = true) (noExec : access.executable = false) :
+    ((s.kernel.setAccess base size access).access address).executable = (s.kernel.access address).executable := by
+  by_cases exec : (s.kernel.access address).executable
+  · simp [Kernel.setAccess, outside plain allowed exec]
+  · simp only [Kernel.setAccess] at *
     split <;> simp_all
 
-private theorem keptByte {s : MachineState} (allowed : permits s.kernel.writable base size = true)
-    (exec : s.kernel.executable address = true) :
+private theorem keptByte {s : MachineState} (allowed : permits s.kernel Access.writable base size = true)
+    (exec : (s.kernel.access address).executable = true) :
     s.memory.storeBytes base size bytes address = s.memory address :=
-  storeKept (fun address writable => by
-    cases access : s.kernel.access address <;>
-      simp_all [Kernel.writable, Kernel.executable, Access.writable, Access.executable]) allowed exec
+  storeKept (fun access writable => by cases access <;> simp_all [Access.writable, Access.executable]) allowed exec
 
 -- What the kernel says is executable is kept, and so is the byte at `address` when it is executable.
 private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
-  t.kernel.executable address = s.kernel.executable address ∧
-    (s.kernel.executable address = true → t.memory address = s.memory address)
+  (t.kernel.access address).executable = (s.kernel.access address).executable ∧
+    ((s.kernel.access address).executable = true → t.memory address = s.memory address)
 
 private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec 64)
     (allowed : s.canWrite dest = true) : Kept (s.writeOperand64 dest value) s address := by
@@ -95,18 +93,17 @@ private theorem noExec (protection : Access.ofProtection p = some access) : acce
   grind [Access.ofProtection, Access.executable]
 
 private theorem mmapFresh {c : Prop} [Decidable c]
-    (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns unmapped size offset chosen = true then chosen
+    (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns kernel size offset chosen = true then chosen
       else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64)) :
-    permits unmapped (if mmapReturns unmapped size offset chosen = true then chosen
+    permits kernel (· == .unmapped) (if mmapReturns kernel size offset chosen = true then chosen
       else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64) size = true := by
   split at *
   · simp_all [mmapReturns]
   · split at fresh <;> simp at fresh
 
-private theorem unmappedPlain {s : MachineState} (address : BitVec 64) (unmapped : (!s.kernel.mapped address) = true) :
-    s.kernel.executable address = false := by
-  cases access : s.kernel.access address <;>
-    simp_all [Kernel.mapped, Kernel.executable, Access.mapped, Access.executable]
+private theorem unmappedPlain (access : Access) (unmapped : (access == .unmapped) = true) :
+    access.executable = false := by
+  cases access <;> simp_all [Access.executable]
 
 private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   cases op

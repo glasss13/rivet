@@ -46,6 +46,32 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   | #[(_, message)] => throwError message
   | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 
+-- The system calls Rivet models: the number, the name, the contract, and, for one that may fail, the
+-- tag of the goal where it succeeds.
+meta def syscalls : List (Nat × String × Name × Option Name) :=
+  [(0, "read", ``Rivet.Contract.sysRead, some `read), (1, "write", ``Rivet.Contract.sysWrite, some `written),
+    (9, "mmap", ``Rivet.Contract.sysMmap, some `mapped),
+    (10, "mprotect", ``Rivet.Contract.sysMprotect, some `reprotected),
+    (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped),
+    (231, "exit_group", ``Rivet.Contract.sysExitGroup, none)]
+
+-- A system call's operands, the contract's arguments between its address and its state: each is what
+-- the model computes from the state, the left side of one of the contract's hypotheses, read back.
+private meta def syscallOperands (scope : ReadBack.Walk) (state : Expr) (contract : Name) (at_ : MessageData) :
+    MetaM (Array Expr) := do
+  let (args, _, _) ← forallMetaTelescope (← inferType (mkConst contract))
+  let some initial ← args.findIdxM? fun arg => return (← inferType arg).isConstOf ``MachineState | unreachable!
+  args[initial]!.mvarId!.assign state
+  let operands := args.extract 1 initial
+  for arg in args.extract (initial + 1) args.size do
+    let some (_, lhs, rhs) := (← instantiateMVars (← inferType arg)).eq? | continue
+    unless operands.any fun operand => (rhs.find? (· == operand)).isSome do continue
+    let walked ← scope.walk lhs
+    unless ← isDefEq rhs walked.expr do
+      throwError "{at_}, and Rivet reads back{indentExpr lhs}\nas{indentExpr walked.expr}\nwhich is not of the \
+        form `{contract}` asks:{indentExpr rhs}"
+  operands.mapM instantiateMVars
+
 private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (operation : Expr) :
     MetaM (Name × Array Expr) := do
   let args := operation.getAppArgs
@@ -73,22 +99,15 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     -- A system call's contract is chosen by its number, `rax` read back.
     | ``Op.syscall =>
       let at_ := m!"rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`"
+      let modeled := MessageData.joinSep (syscalls.map fun (number, call, _) => m!"`{call}`, {number}") ", "
       let number ← scope.walk (mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rax))
-      match ← getBitVecValue? number.expr with
-      | some ⟨_, value⟩ =>
-        if value.toNat == 231 then pure ``Rivet.Contract.sysExitGroup
-        else if value.toNat == 1 then pure ``Rivet.Contract.sysWrite
-        else if value.toNat == 0 then pure ``Rivet.Contract.sysRead
-        else throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. \
-            It models only `exit_group`, 231, `write`, 1, and `read`, 0."
-      | none => throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
-          Rivet models only `exit_group`, `write` and `read`: `rax` must be 231, 1 or 0 here."
+      let some ⟨_, value⟩ ← getBitVecValue? number.expr
+        | throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
+            Rivet models only {modeled}."
+      let some (_, _, contract, _) := syscalls.find? (·.1 == value.toNat)
+        | throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. It models only {modeled}."
+      return (contract, ← syscallOperands scope state contract at_)
     | _ => throwError "rivet_step: unsupported operation {operation}"
-  -- `write`'s and `read`'s descriptor is passed read back, so its files update is stated without the
-  -- state before it.
-  if name == ``Rivet.Contract.sysWrite || name == ``Rivet.Contract.sysRead then
-    let rdi := mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rdi)
-    return (name, #[(← scope.walk (← mkAppM ``BitVec.setWidth #[toExpr (32 : Nat), rdi])).expr])
   return (name, if ctor == ``Op.binary then args.extract 1 3 else args)
 
 private meta def instantiate (name : Name) (explicit : Array Expr) : MetaM (Expr × Array MVarId) := do
@@ -278,68 +297,58 @@ meta def closes (tactic : TSyntax `tactic) (goal : MVarId) : TacticM Bool := do
   saved.restore
   return false
 
--- A memory access is placed: `r.Has pointer size` for the first region it is placed in that the kernel,
--- read back, grants. It is never left open.
-private meta def place (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : MVarId) (writes : Bool) (kernel pointer size : Expr) :
+-- `permits kernel test pointer size = true`, read back: a place of the access in a region the kernel
+-- allows the test. It is never left open.
+private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : MVarId) (asked : Expr) :
     TacticM Unit := goal.withContext do
   let at_ := m!"the instruction at 0x{Fetch.hex pc}"
-  let result ← scope.walk pointer
-  let address := result.expr
-  let bytes ← scope.walk size
-  if (← getNatValue? bytes.expr) == some 0 then
-    let permission := mkApp (mkConst (if writes then ``Kernel.writable else ``Kernel.readable)) kernel
-    let mut granted ← mkAppM ``Internal.permits_zero #[permission, pointer]
-    if let some equal := bytes.proof? then
-      let f ← withLocalDeclD `n (mkConst ``Nat) fun n => do
-        mkLambdaFVars #[n] (← mkEq (mkApp3 (mkConst ``permits) permission pointer n) (mkConst ``Bool.true))
-      granted ← mkEqMPR (← mkCongrArg f equal) granted
-    goal.assign granted
-    return
-  let held ← scope.walk kernel
+  let walked ← scope.walk asked
+  let_expr permits kernel test pointer size := walked.expr
+    | throwError "rivet_step: the access `{tag}` of {at_} reads back as{indentExpr walked.expr}"
+  let granted (proof : Expr) := do goal.assign (← mkEqTrans (← walked.getProof' asked) proof)
+  if (← getNatValue? size) == some 0 then
+    return ← granted (mkApp3 (mkConst ``Internal.permits_zero) kernel test pointer)
   let known ← scope.places
-  let places ← scope.placements address bytes.expr
+  let places ← scope.placements pointer size
   let some (first, _) := places[0]?
     | throwError "rivet_step: the access `{tag}` of {at_} is not placed. State its place before this step, \
         from one you have (`placed.part`) or from its two bounds:\
-        {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) address bytes.expr)}\nfor the region `r` it lies in; \
-        `r.Has p r.length` places every part of `r`. {← Places.named known}{← scope.notes pointer address}"
+        {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) pointer size)}\nfor the region `r` it lies in; \
+        `r.Has p r.length` places every part of `r`. {← Places.named known}{← scope.notes asked pointer}"
   for (region, placed) in places do
-    let some grant ← Places.grant? known writes held.expr region | continue
-    let mut proof := placed
-    if result.proof?.isSome || bytes.proof?.isSome then
-      let same ← mkCongr (← mkCongrArg (mkApp (mkConst ``Region.Has) region) (← result.getProof' pointer))
-        (← bytes.getProof' size)
-      proof ← mkEqMPR same placed
-    let mut granted ← mkAppM (if writes then ``Kernel.Writes.permits else ``Kernel.Reads.permits) #[grant, proof]
-    if let some equal := held.proof? then
-      let f ← withLocalDeclD `k (mkConst ``Kernel) fun k => do
-        let permission := mkApp (mkConst (if writes then ``Kernel.writable else ``Kernel.readable)) k
-        mkLambdaFVars #[k] (← mkEq (mkApp3 (mkConst ``permits) permission pointer size) (mkConst ``Bool.true))
-      granted ← mkEqMPR (← mkCongrArg f equal) granted
-    goal.assign granted
-    return
-  throwError "rivet_step: the kernel is not known to grant the access `{tag}` of {at_}: there is no hypothesis\
-    {indentExpr (mkApp2 (mkConst (if writes then ``Kernel.Writes else ``Kernel.Reads)) held.expr first)}"
+    let some holds ← Places.all? known kernel region test | continue
+    return ← granted (← mkAppM ``Kernel.All.permits #[holds, placed])
+  throwError "rivet_step: the kernel is not known to allow the access `{tag}` of {at_}: nothing says\
+    {indentExpr (mkApp3 (mkConst ``Kernel.All) kernel first test)}"
 
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
   setGoals [goal]
   evalTactic (← `(tactic| try simp only [rivet]))
   let [reduced] ← getGoals | return none
-  let access? ← reduced.withContext do
+  let asked ← reduced.withContext do
     let some (_, lhs, _) := (← instantiateMVars (← reduced.getType)).eq? | return none
-    let_expr permits permission pointer size := lhs | return none
-    if let some kernel := permission.app1? ``Kernel.readable then return some (false, kernel, pointer, size)
-    if let some kernel := permission.app1? ``Kernel.writable then return some (true, kernel, pointer, size)
+    return if lhs.isAppOfArity ``permits 4 then some lhs else none
+  if let some asked := asked then
+    permit scope pc tag reduced asked
     return none
-  if let some (writes, kernel, pointer, size) := access? then
-    place scope pc tag reduced writes kernel pointer size
-    return none
-  if ← closes (← `(tactic| first | rfl | decide +kernel | with_reducible assumption)) reduced then return none
+  let plain := #[← `(tactic| with_reducible rfl), ← `(tactic| decide +kernel), ← `(tactic| with_reducible assumption)]
+  if ← plain.anyM (closes · reduced) then return none
   let some named ← scope.readBack reduced | return none
   named.setTag tag
-  if ← closes (← `(tactic| with_reducible assumption)) named then return none
-  return some named
+  if ← plain.anyM (closes · named) then return none
+  -- A part of a hypothesis, read back as this is.
+  let found ← named.withContext do
+    let shown ← instantiateMVars (← named.getType)
+    for (source, part) in ← scope.parts do
+      let result ← scope.walk part
+      unless ← Places.same result.expr shown do continue
+      named.assign (← match result.proof? with
+        | some equal => mkEqMP equal source
+        | none => mkExpectedTypeHint source shown)
+      return true
+    return false
+  return if found then none else some named
 
 -- Instantiate the step with symbolic continuations while its binders enclose just one instruction.
 -- Their real proofs stay outside those binders, in the caller's local context.
@@ -385,21 +394,19 @@ open Step in
   let (name, operands) ← contractFor scope old pc operation
   -- A step that splits the proof in two says so.
   let isBranch := operation.isAppOfArity ``Op.jcc 2
-  let call? : Option (String × Name) :=
-    if name == ``Rivet.Contract.sysRead then some ("read", `read)
-    else if name == ``Rivet.Contract.sysWrite then some ("write", `written) else none
+  let call? : Option (String × Name) := syscalls.findSome? fun (_, call, contract, tag?) =>
+    if contract == name then tag?.map (call, ·) else none
   if isBranch && condition?.isNone then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is a conditional jump. \
       Step it with `rivet_step if h`: it splits the proof in two, `taken` and `fallthrough`, with its \
       condition as `h` in each."
   if let (some (call, tag), none) := (call?, condition?) then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `{call}`. \
-      Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`, with what bounds \
-      its return value as `h` in each."
+      Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`."
   if let some condition := condition? then
     unless isBranch || call?.isSome do
       throwError "rivet_step: `if {condition}` names a branch condition, and the instruction at \
-        0x{Fetch.hex pc} is neither a conditional jump nor a `write` or `read`"
+        0x{Fetch.hex pc} is neither a conditional jump nor a system call that may fail"
   -- 1. The contract, with side conditions as goals; discharge what we can.
   let mut unsolved : Array MVarId := #[]
   -- Goals left open by earlier steps (unproved side conditions) stay open, after ours.
@@ -444,7 +451,7 @@ open Step in
   setGoals [next]
   let equation := mkIdent `rivet_step_equation
   let path := mkIdent `rivet_fact_path
-  -- A `write` or `read` that Linux may fail: two goals, `written` or `read`, and `failed`.
+  -- A system call that Linux may fail: two goals, where it succeeds and `failed`.
   if call?.isSome then evalTactic (← `(tactic| rcases $equation:ident with $equation:ident | $equation:ident))
   let internal := fields.toArray.map fun field => Name.mkSimple s!"rivet_fact_{field}"
   let locations : Array (TSyntax `term) := internal.map (⟨mkIdent ·⟩)

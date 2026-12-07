@@ -64,18 +64,22 @@ theorem fill (dst : Region) (s : MachineState) (loaded : s.Holds code) (writes :
 
 Executes instructions at the current PC:
 - `rivet_step` / `rivet_step as t` / `rivet_step if h` / `rivet_step as t if h`
-- `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches, `write` and `read`).
+- `rivet_step to <addr>` / `rivet_step to <addr> as t` — steps until PC is `<addr>` (stops before branches and system calls that may fail).
 
 Details:
 - Decodes from the code a hypothesis says the block's start holds: `loaded : s.Holds code` (or a public field of a `Prop` `structure` hypothesis), or `starts : Starts file layout args stack s`.
 - `as t` names the next state `t`, equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_files`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, and `t_code : t.code = s.code` (anonymous without `as`). Unused prior states are auto-cleared.
 - Every instruction store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes p n (littleEndianAt v p)`.
-- Conditional jumps (`jcc`), `write` and `read` require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch, a `write` or a `read`.
+- Conditional jumps (`jcc`) and the system calls that may fail (`read`, `write`, `mmap`, `mprotect`, `munmap`) require `if h` (and only they allow it). A `jcc` produces goals `taken` (with `h`) and `fallthrough` (with `¬h`) as word comparisons. A system call produces its success goal and `failed`, each with what it learns of the return value as `h`. Unreachable branches get `h : False` (`exact h.elim`). `iterate`, `repeat`, and `rivet_step to` never cross a branch or such a system call.
 - `ret` sets `status = .running (readBytes m rsp 8)`.
 - `syscall` dispatches on `rax`, which must trace back to a literal (e.g. `mov eax, 231` or `s.registers .rax = 231#64`). `exit_group` (231) sets `status = .exited ((t.registers .rdi).setWidth 8)` and ends execution (`exact Block.done`).
 - `write` (1) assumes a returning call (no `SIGPIPE`/indefinite blocking, and no 0-byte return when `rdx > 0`). It needs `r.Has rsi rdx.toNat` and `Reads` (0-length writes need none); the descriptor is `d := (rdi).setWidth 32` (write literals as `1#32`). It sets `rax` to a fresh `ret` (use `rivet_step as u if h`, then `rename_i ret`) and `rcx`, `r11` to unknowns, and splits into `written`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ (rdx = 0#64 ∨ ret ≠ 0#64)` with `(t.files d).written = (s.files d).written ++ readSlice s.memory rsi ret.toNat` (`unread` unchanged), and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with the files unchanged. To carry `readSlice m rsi ret.toNat` across later stores, state `have : r.Has rsi ret.toNat := has.part (Nat.le_refl _) (by rivet_arith [h])`; unequal symbolic descriptors close with `rivet_arith [ne]`. The block's change must list `.rax, .rcx, .r11` and `files := true` (`Contract.sysWrite`).
 - `read` (0) assumes a returning call, as `write`, and a 0-byte return only at the end of the file (`unread = []`) or when `rdx = 0`. It needs `r.Has rsi rdx.toNat` and `Writes` (0-length reads need none); the descriptor is `d` as for `write`. It sets `rax`, `rcx`, `r11` as `write` does and splits into `read`, `h : ret ≤ rdx ∧ ret ≤ 0x7ffff000#64 ∧ ret.toNat ≤ (s.files d).unread.length ∧ (rdx = 0#64 ∨ (s.files d).unread = [] ∨ ret ≠ 0#64)` with `(t.files d).unread = ((s.files d).unread).drop ret.toNat` (`written` unchanged), and `failed`, `h : 0xfffffffffffff001#64 ≤ ret` with memory and files unchanged. Unless `rdx` is known to be 0, the `read` goal names a store `mₙ` of `rdx.toNat` bytes, `mₙ_def : mₙ = m.storeBytes rsi rdx.toNat (bytesAt ((s.files d).unread.take ret.toNat) rsi m)`: the bytes read, then the buffer as it was. To read them back, rewrite with `rw [t_memory, mₙ_def]` and apply `Memory.readSlice_stored` (giving `whole` from `ret.toNat ≤ unread.length`, `inside` from `ret ≤ rdx`, and `fits`). The block's change must list `.rax, .rcx, .r11`, the buffer's region, and `files := true` (`Contract.sysRead`).
-- Memory accesses require an in-bounds `r.Has p n` and a `s.kernel.Reads r` / `s.kernel.Writes r` hypothesis (errors otherwise). State it at the block's start `s`: no instruction changes the kernel, so it holds at every step. Other side conditions try `rfl`/`decide`/`assumption`; any remainder becomes a subgoal.
+- `mmap` (9) models private anonymous memory: `r10 = 0x22#64` (`MAP_PRIVATE | MAP_ANONYMOUS`) and `rdx` one of `PROT_NONE`, `PROT_READ`, `PROT_READ | PROT_WRITE` (0, 1, 3), both read back to literals. With `size := ((rsi).toNat + 4095) / 4096 * 4096` (a literal when `rsi` is), it splits into `mapped`, `h : s.kernel.Mapped ret size ∧ (s.registers .r9 &&& 4095#64) = 0#64`, where `ret` is the returned address (`rivet_step as t if h`, then `rename_i ret`), the `size` bytes at `ret` are zeroed (`mₙ_def : mₙ = m.storeBytes ret size (fun _ => 0)`) and `t.kernel = s.kernel.setAccess ret size access`; and `failed`, `h : 0xfffffffffffff001#64 ≤ ret`, with memory and kernel unchanged. `Kernel.Mapped` has fields `positive : 0 < size`, `low : 4096 ≤ ret.toNat`, `aligned : ret.toNat % 4096 = 0`, `below : ret.toNat + size ≤ 2^63` and `free : s.kernel.Free (Region.root ret size _)`: the new region places `ret` and is apart from every region the kernel mapped (`Contract.sysMmap`).
+- `mprotect` (10) changes one page: `rdi` aligned, `rsi` rounding up to 4096, `rdx` as for `mmap`, and the page mapped and not executable. It splits into `reprotected` (no `h`) with `t.kernel = s.kernel.setAccess rdi 4096 access` and `rax = 0`, and `failed` with `h` and the kernel unchanged (`Contract.sysMprotect`).
+- `munmap` (11) needs `rdi` aligned, a positive `size` (rounded as for `mmap`), `rdi.toNat + size ≤ 2^63` and no executable byte in it. It splits into `unmapped` (no `h`) with `t.kernel = s.kernel.setAccess rdi size .unmapped`, and `failed` with `h` and the kernel unchanged (`Contract.sysMunmap`).
+- A block that runs `mmap` zeroes memory no region at its start names, so its change must be `.all`; `mprotect` and `munmap` change `rax`, `rcx`, `r11` and the kernel (`kernel := true`). Their side conditions close from what is read back: `Kernel.Mapped`'s fields are facts, so a buffer `mmap` returned can be passed to `mprotect` and `munmap` with nothing stated.
+- Memory accesses require an in-bounds `r.Has p n` and that the kernel allows the access on `r`: a hypothesis `s.kernel.Reads r` / `s.kernel.Writes r` at the block's start, or an access `mmap` or `mprotect` set on a region `r` lies in (errors otherwise). Only `mmap`, `mprotect` and `munmap` change the kernel; Rivet reads it back through them. Other side conditions try `rfl`/`decide`/`assumption`, then a hypothesis or field read back the same way; any remainder becomes a subgoal.
 
 ### `rivet_call`
 
@@ -93,7 +97,7 @@ rivet_call lemma arg1 arg2 (precond := proof) as q
 Closes goals with no arithmetic and no search. Splits `∧`, `∀`, and `Prop` `structure`s; tries both sides of `∨` (provide witnesses for `∃`). After tracing values back to start, closes a subgoal if it:
 - matches a hypothesis (or a `∀` hypothesis whose premises are in scope),
 - is reflexive (`x = x`, `x ≤ x`) or a closed literal,
-- resolves via region rules (`Has`, `Apart`, `Reads`, `Writes`, `Same`),
+- resolves via region rules (`Has`, `Apart`, `Kernel.All` with `Reads`, `Writes` and `Free`, `Same`),
 - or is `t.Holds code` when a hypothesis gives `u.Holds code` (or `Starts`) with `u.code` tracing to the same code.
 
 ### `rivet_arith [h₁, h₂, ...]`
@@ -143,14 +147,15 @@ Rules:
 Name every region with `abbrev` (not `def`):
 - `Region.root start len fits` — root region (`start.toNat + len ≤ 2^64`).
 - `r.part offset len inside` — sub-region at `[r.base + offset, r.base + offset + len)`.
-- Predicates: `r.Has p n` (`n` bytes at `p` are in `r`), `r.Apart r'` (disjoint), `r.Same m₁ m₂` (byte-equal on `r`), `k.Reads r`, `k.Writes r` (the kernel `k`, usually `s.kernel`, lets the process read or write all of `r`).
+- Predicates: `r.Has p n` (`n` bytes at `p` are in `r`), `r.Apart r'` (disjoint), `r.Same m₁ m₂` (byte-equal on `r`), `k.All r test` (every byte of `r` has an access `test` allows), with `k.Reads r`, `k.Writes r` and `k.Free r` its `abbrev`s for `Access.readable`, `Access.writable` and `(· == .unmapped)`.
 
 `Region.root` and `Region.part` are opaque: `rfl`/`dsimp`/`decide`/`omega` do not unfold `.base` or `.length` — rewrite with the accessor lemmas below. (`rivet_arith` auto-applies `Region.root_base` and length laws, but not `Region.part_base`.)
 
 ### What Rivet resolves automatically (literal offsets/sizes only)
 
 - **Sub-regions of one root**: containment and `Apart` are checked numerically regardless of `.part` nesting.
-- **Distinct roots**: state `r.Apart r'` and `s.kernel.Reads r` / `s.kernel.Writes r` on whole buffers/stack; sub-regions inherit them.
+- **Distinct roots**: state `r.Apart r'` and `s.kernel.Reads r` / `s.kernel.Writes r` on whole buffers/stack; sub-regions inherit them. A region a kernel holds `Free` is apart from one it holds mapped, when both are nonempty (a literal length, or a place `r.Has p n` of a literal `n > 0`): so each buffer `mmap` returns is apart from earlier buffers and from regions a hypothesis says the kernel maps, such as the stack.
+- **The kernel**: an access set by `setAccess` on a region `q` placed by `q.Has p n` and filled by it decides `All` on parts of `q`, and passes `All` through when the new access also satisfies the test or the region is apart from `q`. Setting the same bytes consecutively keeps the second; setting an access a region already has changes nothing. So after `mmap`, `mprotect` and `munmap` of one buffer (or LIFO unmapping), `t.kernel = s.kernel` by `rivet_known`.
 - **Bounds (`r.Has p n`)**:
   - `Region.root` automatically satisfies `r.Has start len`.
   - A literal-sized `r.Has base len` automatically covers literal-offset accesses inside `[base, base + len)` (narrowing to the exact `r.part` when `len` matches `r`'s length). With `r.Has base r.length` (or `r`'s length), `rivet_known` also proves `(r.part off k).Has (base + off) k` for any `off` and literal `k`.
@@ -208,12 +213,12 @@ Recipes:
 ## Machine, Contracts & Importer
 
 - `MachineState`: `registers`, `xmmRegisters`, `signFlag`, `zeroFlag`, `carryFlag`, `overflowFlag`, `memory`, `kernel`, `files` (`BitVec 32 → File`: each descriptor's `File`, `{ unread, written : List (Fin 256) }`, the bytes a `read` has yet to return and the bytes written to it), `status` (`ExecutionStatus.running addr | .exited code | .fault`; `code : BitVec 8` is the process's exit code). `s.returnAddress := readBytes s.memory (s.registers .rsp) 8`.
-- `Access`: `.unmapped | .protNone | .readOnly | .readExec | .readWrite`.
-- `Kernel`: `{ access : BitVec 64 → Access }`, with projections `mapped`, `readable`, `writable`, `executable`. An instruction faults on an access `readable` / `writable` does not allow, and none changes the kernel. `Kernel.Writes` implies `Kernel.Reads`.
+- `Access`: `.unmapped | .protNone | .readOnly | .readExec | .readWrite`, with tests `mapped`, `readable`, `writable`, `executable`. `Access.ofProtection p : Option Access` is the access `mmap` and `mprotect` give `PROT_*` `p`: `some` for 0, 1 and 3, read back to `.protNone`, `.readOnly`, `.readWrite`.
+- `Kernel`: `{ access : BitVec 64 → Access }`. `k.setAccess p n a` gives the `n` bytes at `p` access `a`. An instruction faults on an access `Access.readable` / `Access.writable` does not allow; only `mmap`, `mprotect` and `munmap` change the kernel. `Kernel.Writes` implies `Kernel.Reads`.
 - Syntax types: `Reg`, `Reg32`, `Reg16`, `Reg8`, `Xmm`, `Width`, `Address`, `Operand`, `Op`.
 - `Code := BitVec 64 → Option (Fin 256)`. Handwritten bytes: `Code.ofBytes 0x1000 [0x53, 0xc3]`.
 - Instruction specs: `Rivet.Contract.<op>` (`Contract.mov`, `Contract.add`, `Contract.cmp`, etc.). Note: `not` is `-x - 1`; `movsxd` is a sum with `if`.
-- `Op.syscall` has one spec per system call (`Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`).
+- `Op.syscall` has one spec per system call (`Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`, `Contract.sysMprotect`, `Contract.sysMunmap`).
 - `step`, `execute`, `ArbitraryChoices` define `Block` (proofs never call them).
 - Importer:
   ```sh

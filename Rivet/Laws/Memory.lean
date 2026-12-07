@@ -166,9 +166,9 @@ namespace Internal
 @[lia =] theorem toNat_ofNat_of_lt {w n : Nat} (small : n < 2^w) : (BitVec.ofNat w n).toNat = n := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
 
-private theorem allPermitted_eq_true {permission : BitVec 64 → Bool} {base : BitVec 64} {start count : Nat} :
-    allPermitted permission base start count = true ↔
-      ∀ offset < count, permission (base + BitVec.ofNat 64 (start + offset)) = true := by
+private theorem allPermitted_eq_true {kernel : Kernel} {test : Access → Bool} {base : BitVec 64} {start count : Nat} :
+    allPermitted kernel test base start count = true ↔
+      ∀ offset < count, test (kernel.access (base + BitVec.ofNat 64 (start + offset))) = true := by
   induction count generalizing start with
   | zero => simp [allPermitted]
   | succ count ih =>
@@ -185,14 +185,15 @@ private theorem allPermitted_eq_true {permission : BitVec 64 → Bool} {base : B
       have := each (offset + 1) (by omega)
       rwa [show start + 1 + offset = start + (offset + 1) by omega]
 
-theorem permits_zero (permission : BitVec 64 → Bool) (base : BitVec 64) :
-    permits permission base 0 = true := by
+theorem permits_zero (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) :
+    permits kernel test base 0 = true := by
   simp [permits, allPermitted, Nat.le_of_lt base.isLt]
 
-theorem permits_iff {permission : BitVec 64 → Bool} {base : BitVec 64} {length : Nat} :
-    permits permission base length = true ↔
+theorem permits_iff {kernel : Kernel} {test : Access → Bool} {base : BitVec 64} {length : Nat} :
+    permits kernel test base length = true ↔
       base.toNat + length ≤ 2^64 ∧
-        ∀ address, base.toNat ≤ address.toNat → address.toNat < base.toNat + length → permission address = true := by
+        ∀ address, base.toNat ≤ address.toNat → address.toNat < base.toNat + length →
+          test (kernel.access address) = true := by
   simp only [permits, Bool.and_eq_true, decide_eq_true_eq, allPermitted_eq_true, Nat.zero_add]
   constructor
   · intro ⟨fits, each⟩

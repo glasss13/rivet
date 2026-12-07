@@ -36,7 +36,7 @@ theorem Starts.reads {file : Exe} {layout : Layout} {args : List (List (Fin 256)
     s.kernel.Reads segment.region := by
   intro address inside
   have h := starts.access segment member address inside
-  simp only [Kernel.readable, h]
+  simp only [h]
   cases segment.writable <;> cases segment.executable <;> rfl
 
 theorem Starts.writes {file : Exe} {layout : Layout} {args : List (List (Fin 256))}
@@ -45,7 +45,7 @@ theorem Starts.writes {file : Exe} {layout : Layout} {args : List (List (Fin 256
     (writable : segment.writable = true) : s.kernel.Writes segment.region := by
   intro address inside
   have h := starts.access segment member address inside
-  simp [Kernel.writable, h, writable, Access.writable]
+  simp [h, writable, Access.writable]
 
 theorem Starts.holds {file : Exe} {layout : Layout} {args : List (List (Fin 256))}
     {stack : Region} {s : MachineState}
@@ -68,7 +68,7 @@ theorem Starts.holds {file : Exe} {layout : Layout} {args : List (List (Fin 256)
       omega
     have access := starts.access segment member address mapped
     simp only [exec, ro] at access
-    simpa [MachineState.code, Kernel.executable, Access.executable, access,
+    simpa [MachineState.code, Access.executable, access,
       starts.same segment member address inside] using fetched
   next => contradiction
 

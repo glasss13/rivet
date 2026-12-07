@@ -321,6 +321,20 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       w.used.modify (·.push (source, sub, right.expr))
       return .visit { expr := right.expr, proof? := some proof }
     return .continue))
+  -- An access set again on the same bytes replaces the first; an access set on a region that has it
+  -- already changes nothing.
+  let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetKernel true (.inl fun sub => do
+    let_expr Kernel.setAccess kernel pointer size access := sub | return .continue
+    if let some (earlier, first, firstSize, firstAccess) := kernel.app4? ``Kernel.setAccess then
+      if (← Places.same first pointer) && (← Places.same firstSize size) then
+        let proof := mkApp5 (mkConst ``Kernel.setAccess_overwrite) earlier pointer size firstAccess access
+        return .visit { expr := mkApp4 (mkConst ``Kernel.setAccess) earlier pointer size access, proof? := some proof }
+    let known ← w.places
+    let test ← Places.equals access
+    for (q, placed) in ← w.placements pointer size do
+      let some same ← Places.all? known kernel q test | continue
+      return .visit { expr := kernel, proof? := some (← mkAppM ``Kernel.setAccess_same #[placed, same]) }
+    return .continue))
   let result := (← Meta.simp e w.context procs).1
   let result := { result with expr := ← instantiateMVars result.expr }
   if !e.hasMVar && !result.expr.hasMVar then w.answers.modify (·.insert (limit, e) result)
@@ -392,7 +406,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
   let mut skipped := #[]
   let mut fields := #[]
   for decl in history.users do
-    for (source, part) in ← ReadBack.parts decl.toExpr decl.type #[``Region.Has, ``Region.Apart, ``Kernel.Reads, ``Kernel.Writes] do
+    for (source, part) in ← ReadBack.parts decl.toExpr decl.type #[``Region.Has] do
       fields := fields.push (source, part)
       if except.contains decl.fvarId then continue
       let some (_, lhs, rhs) := part.eq? | continue

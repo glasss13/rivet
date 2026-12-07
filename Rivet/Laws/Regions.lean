@@ -47,18 +47,26 @@ instance : Coe Region (Nat × Nat) := ⟨Region.range⟩
 def Region.Same (r : Region) (earlier later : Memory) : Prop :=
   ∀ address, r.Contains address → earlier address = later address
 
--- The kernel lets the process read, or write, every byte of the region.
-def Kernel.Reads (kernel : Kernel) (r : Region) : Prop := ∀ address, r.Contains address → kernel.readable address = true
+-- Every byte of the region has an access the test allows.
+def Kernel.All (kernel : Kernel) (region : Region) (test : Access → Bool) : Prop :=
+  ∀ address, region.Contains address → test (kernel.access address) = true
 
-def Kernel.Writes (kernel : Kernel) (r : Region) : Prop := ∀ address, r.Contains address → kernel.writable address = true
-
-def Kernel.Free (kernel : Kernel) (r : Region) : Prop := ∀ address, r.Contains address → kernel.mapped address = false
+abbrev Kernel.Reads (kernel : Kernel) (region : Region) : Prop := kernel.All region Access.readable
+abbrev Kernel.Writes (kernel : Kernel) (region : Region) : Prop := kernel.All region Access.writable
+abbrev Kernel.Free (kernel : Kernel) (region : Region) : Prop := kernel.All region (· == .unmapped)
 
 theorem Kernel.Writes.reads {kernel : Kernel} {r : Region} (writes : kernel.Writes r) : kernel.Reads r := by
   intro address inside
   have h := writes address inside
-  simp only [Kernel.writable, Kernel.readable] at h ⊢
-  cases hacc : kernel.access address <;> simp [Access.writable, Access.readable, hacc] at h ⊢
+  cases hacc : kernel.access address <;> simp_all [Access.writable, Access.readable]
+
+-- What a successful `mmap` returns: `size` bytes from `base` that were free.
+structure Kernel.Mapped (kernel : Kernel) (base : BitVec 64) (size : Nat) : Prop where
+  positive : 0 < size
+  low : 4096 ≤ base.toNat
+  aligned : base.toNat % 4096 = 0
+  below : base.toNat + size ≤ 2^63
+  free : kernel.Free (Region.root base size (by omega))
 
 theorem Region.Has.part {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
     {inner : BitVec 64} {less : Nat} (start : pointer.toNat ≤ inner.toNat)
@@ -140,19 +148,91 @@ theorem Region.Has.inside {a b : Region} {pointer : BitVec 64} {size : Nat} (pla
   simp only [Region.Inside] at inside
   exact ⟨by omega, by omega⟩
 
-theorem Kernel.Reads.inside {kernel : Kernel} {a b : Region} (reads : kernel.Reads b) (inside : Region.Inside a b) :
-    kernel.Reads a := by
+theorem Kernel.All.inside {kernel : Kernel} {a b : Region} {test : Access → Bool} (holds : kernel.All b test)
+    (inside : Region.Inside a b) : kernel.All a test := by
   intro address within
-  apply reads
+  apply holds
   simp only [Region.Contains, Region.Inside] at *
   omega
 
-theorem Kernel.Writes.inside {kernel : Kernel} {a b : Region} (writes : kernel.Writes b) (inside : Region.Inside a b) :
-    kernel.Writes a := by
+-- `implies` is decided over the five accesses.
+theorem Kernel.All.weaken {kernel : Kernel} {r : Region} {test weaker : Access → Bool} (holds : kernel.All r test)
+    (implies : [Access.unmapped, .protNone, .readOnly, .readExec, .readWrite].all (fun a => !test a || weaker a) = true) :
+    kernel.All r weaker := by
+  intro address inside
+  have := holds address inside
+  cases h : kernel.access address <;> simp_all
+
+theorem Kernel.All.setAccess_both {kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat}
+    {access : Access} {test : Access → Bool} (allowed : test access = true) (holds : kernel.All r test) :
+    (kernel.setAccess pointer size access).All r test := by
   intro address within
-  apply writes
-  simp only [Region.Contains, Region.Inside] at *
+  simp only [Kernel.setAccess]
+  split
+  · exact allowed
+  · exact holds address within
+
+theorem Kernel.All.setAccess_inside {kernel : Kernel} {q r : Region} {pointer : BitVec 64} {size : Nat}
+    {access : Access} {test : Access → Bool} (placed : q.Has pointer size) (fills : q.length ≤ size)
+    (inside : Region.Inside r q) (allowed : test access = true) : (kernel.setAccess pointer size access).All r test := by
+  intro address within
+  have := placed.start
+  have := placed.finish
+  simp only [Region.Contains, Region.Inside] at within inside
+  simp only [Kernel.setAccess, show pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size by omega,
+    and_self, ↓reduceIte, allowed]
+
+theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : BitVec 64} {size : Nat}
+    {access : Access} {test : Access → Bool} (placed : q.Has pointer size) (apart : r.Apart q)
+    (holds : kernel.All r test) : (kernel.setAccess pointer size access).All r test := by
+  intro address within
+  have := placed.start
+  have := placed.finish
+  simp only [Region.Contains, Region.Apart] at within apart
+  simp only [Kernel.setAccess, show ¬(pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size) by omega,
+    ↓reduceIte]
+  exact holds address within
+
+theorem Region.Has.nonempty {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
+    (positive : 0 < size) : 0 < r.length := by
+  have := placed.start
+  have := placed.finish
   omega
+
+-- No byte of a free region is a byte of one whose every byte has an access the test allows of none.
+theorem Region.Apart.of_free {kernel : Kernel} {a b : Region} {test : Access → Bool} (free : kernel.Free a)
+    (holds : kernel.All b test) (unmapped : test .unmapped = false) (first : 0 < a.length) (second : 0 < b.length) :
+    a.Apart b := by
+  have := a.fits
+  have := b.fits
+  refine Classical.byContradiction fun meet => ?_
+  simp only [Region.Apart] at meet
+  have inA : a.Contains (BitVec.ofNat 64 (max a.base b.base)) := by
+    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
+  have inB : b.Contains (BitVec.ofNat 64 (max a.base b.base)) := by
+    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
+  have := free _ inA
+  have := holds _ inB
+  simp_all
+
+theorem Kernel.setAccess_overwrite (kernel : Kernel) (pointer : BitVec 64) (size : Nat) (first second : Access) :
+    (kernel.setAccess pointer size first).setAccess pointer size second = kernel.setAccess pointer size second := by
+  simp only [Kernel.setAccess]
+  congr 1
+  funext address
+  split <;> rfl
+
+theorem Kernel.setAccess_same {kernel : Kernel} {q : Region} {pointer : BitVec 64} {size : Nat} {access : Access}
+    (placed : q.Has pointer size) (same : kernel.All q (· == access)) :
+    kernel.setAccess pointer size access = kernel := by
+  have := placed.start
+  have := placed.finish
+  simp only [Kernel.setAccess]
+  congr 1
+  funext address
+  split
+  · next inside => exact (beq_iff_eq.mp (same address (by simp only [Region.Contains]; omega))).symm
+  · rfl
 
 -- A place that fills its region puts an access a literal distance into it in exactly those bytes of it.
 theorem Region.Has.exact {r : Region} {pointer inner : BitVec 64} {size distance less : Nat}
@@ -160,21 +240,13 @@ theorem Region.Has.exact {r : Region} {pointer inner : BitVec 64} {size distance
     (inside : distance + less ≤ r.length) (positive : 0 < less) : (r.part distance less inside).Has inner less :=
   place ▸ Region.Has.part_at placed fills distance less inside positive
 
-theorem Kernel.Reads.permits {kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat}
-    (reads : kernel.Reads r) (placed : r.Has pointer size) : permits kernel.readable pointer size = true := by
+theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Bool} {pointer : BitVec 64} {size : Nat}
+    (holds : kernel.All r test) (placed : r.Has pointer size) : permits kernel test pointer size = true := by
   rw [permits_iff]
   have := r.fits
   have := placed.start
   have := placed.finish
-  exact ⟨by omega, fun address low high => reads address ⟨by omega, by omega⟩⟩
-
-theorem Kernel.Writes.permits {kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat}
-    (writes : kernel.Writes r) (placed : r.Has pointer size) : permits kernel.writable pointer size = true := by
-  rw [permits_iff]
-  have := r.fits
-  have := placed.start
-  have := placed.finish
-  exact ⟨by omega, fun address low high => writes address ⟨by omega, by omega⟩⟩
+  exact ⟨by omega, fun address low high => holds address ⟨by omega, by omega⟩⟩
 
 namespace Region.Same
 
