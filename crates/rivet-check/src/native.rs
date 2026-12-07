@@ -158,10 +158,15 @@ pub struct TracedChild {
 impl TracedChild {
     /// Stop at the ELF entry point after Linux loads the program, reading `stdin` from a
     /// read-only descriptor 0 and with no descriptors beyond 0, 1 and 2.
-    pub fn start(program: &CStr, args: &[CString], stdin: &[u8]) -> Result<Self> {
+    pub fn start(program: &CStr, args: &[CString], env: &[CString], stdin: &[u8]) -> Result<Self> {
         let parent = getpid();
         let arguments: Vec<_> = std::iter::once(program.as_ptr())
             .chain(args.iter().map(|arg| arg.as_ptr()))
+            .chain([std::ptr::null()])
+            .collect();
+        let environment: Vec<_> = env
+            .iter()
+            .map(|variable| variable.as_ptr())
             .chain([std::ptr::null()])
             .collect();
         let mem = memfd(c"stdin")?;
@@ -193,7 +198,7 @@ impl TracedChild {
                 {
                     libc::_exit(120);
                 }
-                libc::execv(program.as_ptr(), arguments.as_ptr());
+                libc::execve(program.as_ptr(), arguments.as_ptr(), environment.as_ptr());
                 libc::_exit(121);
             },
         };
