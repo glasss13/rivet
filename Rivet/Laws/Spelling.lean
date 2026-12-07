@@ -12,6 +12,7 @@ attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
   and_self Bool.false_eq_true Bool.true_eq_false
   decide_eq_true_eq decide_eq_false_iff_not beq_iff_eq beq_eq_false_iff_ne ne_eq Classical.not_not
   Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true BitVec.not_lt BitVec.not_le
+  true_implies false_implies
 
 -- A read of a register the step did not write skips the `if`s for the ones it did. Lean's own
 -- `reduceCtorEq` and `reduceIte` are not `meta`, so a module cannot add them to a set directly.

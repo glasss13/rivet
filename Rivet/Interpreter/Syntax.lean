@@ -76,8 +76,8 @@ inductive Xmm where
   | xmm8 | xmm9 | xmm10 | xmm11 | xmm12 | xmm13 | xmm14 | xmm15
   deriving DecidableEq
 
-inductive XmmMove where
-  | movups | movdqu
+inductive XmmOp where
+  | xorps | punpcklbw | pshufd (order : BitVec 8) | pshuflw (order : BitVec 8)
   deriving DecidableEq
 
 inductive Width where
@@ -140,7 +140,7 @@ def validBinary (operation : BinaryOp) (destination source : Operand) : Bool :=
     (match operation, source with | .test, .memory _ _ => false | _, _ => true)
 
 inductive Condition where
-  | equal | notEqual | below | aboveOrEqual | belowOrEqual | above | sign
+  | equal | notEqual | below | aboveOrEqual | belowOrEqual | above | sign | notSign
   | less | greaterOrEqual | lessOrEqual | greater
   deriving DecidableEq
 
@@ -156,7 +156,7 @@ def validImul (destination source : Operand) (immediate : Option Int) : Bool :=
     | some value => validBinary .add destination (.immediate value)
 
 inductive ShiftOp where
-  | shl | shr
+  | shl | shr | sar
   deriving DecidableEq
 
 def validShift (destination : Operand) (count : Nat) : Bool :=
@@ -170,9 +170,9 @@ def validLea (destination : Operand) : Bool :=
 inductive Op where
   | nop
   | movd (destination : Xmm) (source : Reg32)
-  | pshufd (destination source : Xmm) (order : Nat)
-  | loadXmm (operation : XmmMove) (destination : Xmm) (source : Address)
-  | storeXmm (operation : XmmMove) (destination : Address) (source : Xmm)
+  | xmm (operation : XmmOp) (destination source : Xmm)
+  | loadXmm (aligned : Bool) (destination : Xmm) (source : Address)
+  | storeXmm (aligned : Bool) (destination : Address) (source : Xmm)
   | binary (operation : BinaryOp) (destination source : Operand)
   | lea (destination : Operand) (source : Address)
   | movzx (destination : Reg32) (source : Operand)
@@ -183,15 +183,16 @@ inductive Op where
   | mul (source : Reg)
   | tzcnt (destination source : Operand)
   | not (destination : Operand)
+  | neg (destination : Operand)
   | inc (destination : Operand)
   | dec (destination : Operand)
-  | jmp (target : BitVec 64)
+  | jmp (target : Operand)
   | jcc (condition : Condition) (target : BitVec 64)
   | setcc (condition : Condition) (destination : Operand)
   | cmovcc (condition : Condition) (destination source : Operand)
   | push (source : Reg)
   | pop (destination : Reg)
-  | call (target : BitVec 64)
+  | call (target : Operand)
   | ret
   | syscall
   deriving DecidableEq

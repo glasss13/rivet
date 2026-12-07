@@ -166,4 +166,7 @@ attribute [rivet] Width.bytes
 -- A condition as the flags it tests, and a status as its address or its exit code.
 attribute [rivet] Condition.holds ExecutionStatus.running.injEq ExecutionStatus.exited.injEq
 
+-- An XMM operation as the lanes it moves.
+attribute [rivet] XmmOp.result
+
 end Rivet.Internal

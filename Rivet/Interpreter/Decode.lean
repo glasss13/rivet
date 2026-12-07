@@ -12,6 +12,7 @@ def Code.ofBytes (base : BitVec 64) (bytes : List (Fin 256)) : Code := fun addre
 structure DecodePrefixes where
   word : Bool := false
   rep : Bool := false
+  repne : Bool := false
   segment : Bool := false
   addr32 : Bool := false
   rex : Nat := 0
@@ -132,7 +133,7 @@ def group : Nat → Option BinaryOp
 
 def condition : Nat → Option Condition
   | 2 => some .below | 3 => some .aboveOrEqual | 4 => some .equal | 5 => some .notEqual
-  | 6 => some .belowOrEqual | 7 => some .above | 8 => some .sign
+  | 6 => some .belowOrEqual | 7 => some .above | 8 => some .sign | 9 => some .notSign
   | 12 => some .less | 13 => some .greaterOrEqual | 14 => some .lessOrEqual
   | 15 => some .greater | _ => none
 
@@ -144,20 +145,28 @@ def ordinaryImm (width : Width) (next : Int → Reply) : Reply :=
 
 def extended (p : DecodePrefixes) (b : Nat) : Reply := Id.run do
   let width := operandWidth p
-  if b == 0x1f && !p.rep then return modRM p fun ext _ =>
-    if ext % 8 == 0 then .done fun _ => .nop else .reject
-  if p.segment || p.addr32 then return .reject
+  if b == 0x1f && !p.rep && !p.repne then
+    return modRM p fun ext _ => if ext % 8 == 0 then .done fun _ => .nop else .reject
+  if p.segment || p.addr32 || (p.repne && b != 0x70) then return .reject
   if p.rep && b == 0xbc then return pair p width true .tzcnt
-  if b == 0x10 || b == 0x11 || b == 0x6f || b == 0x7f then
-    let dqu := b == 0x6f || b == 0x7f
-    if p.rep != dqu || p.word then return .reject
-    let kind := if dqu then XmmMove.movdqu else .movups
+  if b == 0x10 || b == 0x11 || b == 0x28 || b == 0x29 || b == 0x6f || b == 0x7f then
+    let integer := b == 0x6f || b == 0x7f
+    if (if integer then p.rep == p.word else p.rep || p.word) then return .reject
+    let aligned := b == 0x28 || b == 0x29 || p.word
     return modRM p fun r rm => match rm with
       | .mem addr => .done fun rip =>
-        if b == 0x10 || b == 0x6f then .loadXmm kind (xmm r) (addr rip)
-        else .storeXmm kind (addr rip) (xmm r)
+        if b == 0x10 || b == 0x28 || b == 0x6f then .loadXmm aligned (xmm r) (addr rip)
+        else .storeXmm aligned (addr rip) (xmm r)
       | _ => .reject
   if p.rep then return .reject
+  if (b == 0x57 && !p.word) || (b == 0x60 && p.word) || (b == 0x70 && (p.word || p.repne)) then
+    return modRM p fun r rm => match rm with
+      | .reg s =>
+        let finish := fun operation => DecodeReply.done fun _ => .xmm operation (xmm r) (xmm s)
+        if b == 0x57 then finish .xorps
+        else if b == 0x60 then finish .punpcklbw
+        else byte fun order => finish (if p.word then .pshufd (.ofNat 8 order) else .pshuflw (.ofNat 8 order))
+      | _ => .reject
   if b == 0x05 then return if p.word then .reject else .done fun _ => .syscall
   if b == 0xaf then return pair p width true fun d s => .imul d s none
   if b == 0xb6 || b == 0xb7 then
@@ -167,10 +176,6 @@ def extended (p : DecodePrefixes) (b : Nat) : Reply := Id.run do
   if p.word && b == 0x6e && !p.rex.testBit 3 then
     return modRM p fun r rm => match rm with
       | .reg s => .done fun _ => .movd (xmm r) (gpr32 s)
-      | _ => .reject
-  if p.word && b == 0x70 then
-    return modRM p fun r rm => match rm with
-      | .reg s => byte fun order => .done fun _ => .pshufd (xmm r) (xmm s) order
       | _ => .reject
   let some cc := condition (b % 16) | return .reject
   match b / 16 with
@@ -188,14 +193,18 @@ def grouped (p : DecodePrefixes) (b : Nat) : Reply :=
       if (b == 0x8f && ext != 0) || operandWidth p == .word then return .reject
       let .reg n := rm | return .reject
       return .done fun _ => if b == 0x8f then .pop (gpr n) else .push (gpr n)
+    if b == 0xff && (ext == 2 || ext == 4) then
+      if p.word then return .reject
+      return scalar p .qword rm fun target => .done fun rip =>
+        if ext == 2 then .call (target rip) else .jmp (target rip)
     if b == 0xf7 && ext == 4 && w == .qword then
       let .reg n := rm | return .reject
       return .done fun _ => .mul (gpr n)
     if b == 0xc0 || b == 0xc1 || b == 0xd0 || b == 0xd1 then
       let .reg n := rm | return .reject
       let some d := register p w n | return .reject
-      if ext != 4 && ext != 5 then return .reject
-      let shift := if ext == 5 then ShiftOp.shr else .shl
+      let some shift := (match ext with | 4 => some ShiftOp.shl | 5 => some .shr | 7 => some .sar | _ => none)
+        | return .reject
       let finish := fun count => if validShift d count then DecodeReply.done fun _ => .shift shift d count
                                  else .reject
       return if b ≥ 0xd0 then finish 1 else byte finish
@@ -210,6 +219,7 @@ def grouped (p : DecodePrefixes) (b : Nat) : Reply :=
         return ordinaryImm w fun i => .done fun rip => .mov (d rip) (.immediate i)
       | 0xf6 | 0xf7 =>
         if ext == 2 then return .done fun rip => .not (d rip)
+        if ext == 3 then return .done fun rip => .neg (d rip)
         if ext > 1 then return .reject
         return ordinaryImm w fun i => .done fun rip => .binary .test (d rip) (.immediate i)
       | 0xfe | 0xff =>
@@ -219,8 +229,8 @@ def grouped (p : DecodePrefixes) (b : Nat) : Reply :=
 
 def opcode (p : DecodePrefixes) (b : Nat) : Reply := Id.run do
   if b == 0x0f then return byte (extended p)
-  if b == 0x90 && p.rex % 2 == 0 && !p.rep then return .done fun _ => .nop
-  if p.rep || p.segment || p.addr32 then return .reject
+  if b == 0x90 && p.rex % 2 == 0 && !p.rep && !p.repne then return .done fun _ => .nop
+  if p.rep || p.repne || p.segment || p.addr32 then return .reject
   let width := operandWidth p
   let w := if b % 2 == 0 then Width.byte else width
   if b < 0x40 then
@@ -266,17 +276,18 @@ def opcode (p : DecodePrefixes) (b : Nat) : Reply := Id.run do
     let some acc := register p w 0 | return .reject
     return ordinaryImm w fun i => .done fun _ => .binary .test acc (.immediate i)
   | 0xc3 => return if width == .word then .reject else .done fun _ => .ret
-  | 0xe8 => return if width == .word then .reject else branch 4 .call
-  | 0xe9 => return if width == .word then .reject else branch 4 .jmp
-  | 0xeb => return if width == .word then .reject else branch 1 .jmp
+  | 0xe8 => return if width == .word then .reject else branch 4 fun t => .call (.immediate t.toNat)
+  | 0xe9 => return if width == .word then .reject else branch 4 fun t => .jmp (.immediate t.toNat)
+  | 0xeb => return if width == .word then .reject else branch 1 fun t => .jmp (.immediate t.toNat)
   | 0x80 | 0x81 | 0x83 | 0x8f | 0xc0 | 0xc1 | 0xc6 | 0xc7
   | 0xd0 | 0xd1 | 0xf6 | 0xf7 | 0xfe | 0xff => return grouped p b
   | _ => return .reject
 
 def scan (p : DecodePrefixes) (b : Nat) : Reply :=
   match b with
-  | 0x66 => if p.word || p.rex != 0 then .reject else .more (.opcode { p with word := true })
-  | 0xf3 => if p.rep || p.rex != 0 then .reject else .more (.opcode { p with rep := true })
+  | 0x66 => if p.word || p.repne || p.rex != 0 then .reject else .more (.opcode { p with word := true })
+  | 0xf3 => if p.rep || p.repne || p.rex != 0 then .reject else .more (.opcode { p with rep := true })
+  | 0xf2 => if p.rep || p.repne || p.word || p.rex != 0 then .reject else .more (.opcode { p with repne := true })
   | 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 =>
     if p.segment || p.rex != 0 then .reject else .more (.opcode { p with segment := true })
   | 0x67 => if p.addr32 || p.rex != 0 then .reject else .more (.opcode { p with addr32 := true })

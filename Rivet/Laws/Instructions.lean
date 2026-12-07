@@ -106,28 +106,6 @@ private theorem writeOperand_except (state : MachineState) (width : Width) (dest
   | memory width address => exact store_except _ _ _ _
   | immediate => exact fun _ => Internal.MachineState.Except.refl
 
-private theorem append_nat (a : BitVec m) (b : BitVec n) :
-    (a ++ b).toNat = a.toNat * 2^n + b.toNat := by
-  rw [BitVec.toNat_append, ← Nat.shiftLeft_add_eq_or_of_lt b.isLt, Nat.shiftLeft_eq]
-
-private theorem shuffle_value (original : BitVec 128) (order : Nat) :
-    BitVec.ofNat 128 ((List.range 4).foldr (fun lane result =>
-      let selected := order / 4^lane % 4
-      (original.toNat / 2^(32 * selected)) % 2^32 + 2^32 * result) 0) =
-    (original.extractLsb' (32 * (order / 4^3 % 4)) 32 ++
-     original.extractLsb' (32 * (order / 4^2 % 4)) 32 ++
-     original.extractLsb' (32 * (order / 4^1 % 4)) 32 ++
-     original.extractLsb' (32 * (order / 4^0 % 4)) 32) := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [append_nat, BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
-  simp only [List.range_succ, List.range_zero, List.foldr_append, List.foldr_cons, List.foldr_nil]
-  have bound (lane : Nat) : (original.toNat / 2^(32 * (order / 4^lane % 4))) % 2^32 < 2^32 := Nat.mod_lt _ (by decide)
-  have b0 := bound 0
-  have b1 := bound 1
-  have b2 := bound 2
-  have b3 := bound 3
-  omega
-
 theorem Contract.movd (address : BitVec 64) (destination : Xmm) (source : Reg32)
     (initial : MachineState)
     {length : Nat}
@@ -142,30 +120,26 @@ theorem Contract.movd (address : BitVec 64) (destination : Xmm) (source : Reg32)
   rw [one fetched location choice]
   simp [stepOp, next]
 
-theorem Contract.pshufd (address : BitVec 64) (destination source : Xmm) (order : Nat)
+theorem Contract.xmm (address : BitVec 64) (operation : XmmOp) (destination source : Xmm)
     (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
-    (fetched : InstructionAt initial.code address length (.pshufd destination source order))
-    (encoded : order < 256) :
-    let lane (index : Nat) : BitVec 32 :=
-      (initial.xmmRegisters source).extractLsb' (32 * (order / 4^index % 4)) 32
-    let value : BitVec 128 := lane 3 ++ lane 2 ++ lane 1 ++ lane 0
+    (fetched : InstructionAt initial.code address length (.xmm operation destination source)) :
+    let value := operation.result (initial.xmmRegisters destination) (initial.xmmRegisters source)
     Block initial { xmm := [destination] } (· = { initial with
       xmmRegisters := fun register => if register = destination then value else initial.xmmRegisters register
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
   intro choice
   rw [one fetched location choice]
-  simp only [stepOp, encoded, ite_true]
-  rw [shuffle_value]
-  simp [next]
+  simp [stepOp, next]
 
-theorem Contract.loadXmm (address : BitVec 64) (operation : XmmMove)
+theorem Contract.loadXmm (address : BitVec 64) (aligned : Bool)
     (destination : Xmm) (source : Address) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
-    (fetched : InstructionAt initial.code address length (.loadXmm operation destination source))
+    (fetched : InstructionAt initial.code address length (.loadXmm aligned destination source))
+    (alignment : aligned = true → (source.evaluate initial.registers).toNat % 16 = 0)
     (readable : permits initial.kernel Access.readable (source.evaluate initial.registers) 16 = true) :
     let pointer := source.evaluate initial.registers
     let value := readBytes initial.memory pointer 16
@@ -175,13 +149,14 @@ theorem Contract.loadXmm (address : BitVec 64) (operation : XmmMove)
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
   intro choice
   rw [one fetched location choice]
-  simp [stepOp, readable, next]
+  cases aligned <;> simp_all [stepOp, next]
 
-theorem Contract.storeXmm (address : BitVec 64) (operation : XmmMove)
+theorem Contract.storeXmm (address : BitVec 64) (aligned : Bool)
     (destination : Address) (source : Xmm) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
-    (fetched : InstructionAt initial.code address length (.storeXmm operation destination source))
+    (fetched : InstructionAt initial.code address length (.storeXmm aligned destination source))
+    (alignment : aligned = true → (destination.evaluate initial.registers).toNat % 16 = 0)
     (writable : permits initial.kernel Access.writable (destination.evaluate initial.registers) 16 = true) :
     let pointer := destination.evaluate initial.registers
     Block initial { memory := [(pointer.toNat, pointer.toNat + 16)] } (· = { initial with
@@ -190,7 +165,7 @@ theorem Contract.storeXmm (address : BitVec 64) (operation : XmmMove)
   apply Block.of_step (by rintro _ rfl; exact except_congr (store_except _ _ _ _))
   intro choice
   rw [one fetched location choice]
-  simp only [stepOp, writable, ite_true, next]
+  cases aligned <;> simp_all [stepOp, next]
 
 theorem Contract.lea (address : BitVec 64) (destination : Operand) (source : Address)
     (initial : MachineState)
@@ -573,15 +548,16 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp)
     let result : BitVec width.bits := match operation with
       | .shl => value <<< amount
       | .shr => value >>> amount
+      | .sar => value.sshiftRight amount
     Block initial (destination.changes initial) (fun final => ∃ overflow : Bool,
       final = { initial.writeOperand width destination result with
         status := .running (address + BitVec.ofNat 64 length)
         carryFlag := if amount = 0 then initial.carryFlag else
-          value.getLsbD (match operation with | .shl => width.bits - amount | .shr => amount - 1)
+          value.getLsbD (match operation with | .shl => width.bits - amount | .shr | .sar => amount - 1)
         zeroFlag := if amount = 0 then initial.zeroFlag else result == 0#width.bits
         signFlag := if amount = 0 then initial.signFlag else result.msb
         overflowFlag := if amount = 0 then initial.overflowFlag else if amount = 1 then
-            (match operation with | .shl => result.msb != value.msb | .shr => value.msb)
+            (match operation with | .shl => result.msb != value.msb | .shr => value.msb | .sar => false)
           else overflow }) := by
   apply Block.of_step (by rintro _ ⟨_, rfl⟩; exact except_congr (writeOperand_except _ _ _ _))
   intro choice
@@ -613,6 +589,29 @@ theorem Contract.not (address : BitVec 64) (destination : Operand)
   have narrow : width.bits ≤ 64 := by cases width <;> decide
   simp [stepOp, readable, writable, next, MachineState.readOperand, MachineState.writeOperand,
     ← BitVec.setWidth_not narrow, MachineState.writeOperand64_setWidth initial destination _ hasWidth]
+
+theorem Contract.neg (address : BitVec 64) (destination : Operand) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.neg destination))
+    (width : Width := match destination.width with
+      | some width => width
+      | none => .qword)
+    (hasWidth : destination.width = some width)
+    (readable : initial.canRead destination = true)
+    (writable : initial.canWrite destination = true) :
+    let value := initial.readOperand width destination
+    let result := 0#width.bits - value
+    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+      status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
+      carryFlag := 0#width.bits < value, overflowFlag := (0#width.bits).ssubOverflow value,
+      signFlag := result.msb }) := by
+  apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
+  intro choice
+  rw [one fetched location choice]
+  simp only [stepOp, readable, writable, Bool.and_self, ite_true]
+  rw [hasWidth]
+  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand]
 
 theorem Contract.setcc (address : BitVec 64) (condition : Condition) (destination : Operand)
     (initial : MachineState)
@@ -714,15 +713,17 @@ theorem Contract.nop (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   simp [stepOp, next]
 
-theorem Contract.jmp (address target : BitVec 64) (initial : MachineState)
+theorem Contract.jmp (address : BitVec 64) (target : Operand) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
-    (fetched : InstructionAt initial.code address length (.jmp target)) :
-    Block initial {} (· = { initial with status := .running target }) := by
+    (fetched : InstructionAt initial.code address length (.jmp target))
+    (valid : target.width.getD .qword = .qword)
+    (readable : initial.canRead target = true) :
+    Block initial {} (· = { initial with status := .running (initial.readOperand .qword target) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
   intro choice
   rw [one fetched location choice]
-  rfl
+  simp [stepOp, valid, readable, MachineState.readOperand]
 
 theorem Contract.jcc (address : BitVec 64) (condition : Condition) (target : BitVec 64)
     (initial : MachineState)
@@ -766,21 +767,22 @@ theorem Contract.pop (address : BitVec 64) (destination : Reg) (initial : Machin
   rw [one fetched location choice]
   simp [stepOp, readable, next, MachineState.write]
 
-theorem Contract.call (address target : BitVec 64) (initial : MachineState)
+theorem Contract.call (address : BitVec 64) (target : Operand) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.call target))
+    (valid : target.width.getD .qword = .qword)
+    (readable : initial.canRead target = true)
     (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
     Block initial { registers := [.rsp], memory := [((initial.registers .rsp - 8#64).toNat,
       (initial.registers .rsp - 8#64).toNat + 8)] } (· = {
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword
         (address + BitVec.ofNat 64 length)).write .rsp (initial.registers .rsp - 8#64) with
-      status := .running target }) := by
+      status := .running (initial.readOperand .qword target) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (push_except _ _))
   intro choice
   rw [one fetched location choice]
-  simp only [stepOp]
-  rw [ite_eq_left writable]
+  simp [stepOp, valid, readable, writable, MachineState.readOperand]
 
 theorem Contract.ret (address : BitVec 64) (initial : MachineState)
     {length : Nat}
