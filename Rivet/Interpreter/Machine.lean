@@ -486,7 +486,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     -- Linux `ioctl`, number 16, as `TIOCGWINSZ` (0x5413): the terminal's `struct winsize` goes to `rdx`,
     -- or it fails, `-ENOTTY` when the descriptor is not a terminal.
     else if state.registers .rax == 16#64 then
-      if state.registers .rsi == 0x5413#64 then
+      if (state.registers .rsi).setWidth 32 == 0x5413#32 then
         let buffer := state.registers .rdx
         if permits state.kernel Access.writable buffer 8 then
           let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
@@ -498,16 +498,12 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
         else { state with status := .fault }
       else { state with status := .fault }
-    -- Linux `writev`, number 20: `write` of the buffers `rsi` lists, as many as the low 32 bits of
-    -- `rdx` say. More than 1024 is `-EINVAL`.
+    -- Linux `writev`, number 20: `write` of the `rdx` buffers `rsi` lists, up to `UIO_MAXIOV` (1024).
     else if state.registers .rax == 20#64 then
       let descriptor := (state.registers .rdi).setWidth 32
       let iov := state.registers .rsi
-      let count := ((state.registers .rdx).setWidth 32).toNat
-      if 1024 < count then
-        let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned else 0xffffffffffffffea#64
-        next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
-      else if permits state.kernel Access.readable iov (16 * count) &&
+      let count := (state.registers .rdx).toNat
+      if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) &&
           permitsIovecs state.kernel state.memory iov count then
         let total := iovecLength state.memory iov count
         let returned := if writeReturns total choice.returned then choice.returned else 0xfffffffffffffffb#64

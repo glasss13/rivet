@@ -356,10 +356,6 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
   named.setTag tag
   if ← plain.anyM (closes · named) then return none
   let shown ← named.withContext do instantiateMVars (← named.getType)
-  if shown.isAppOfArity ``And 2 then
-    if let some proof ← named.withContext (permitAll scope pc tag shown) then
-      named.assign proof
-      return none
   -- A part of a hypothesis, read back as this is.
   let found ← named.withContext do
     for (source, part) in ← scope.parts do
@@ -370,7 +366,12 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
         | none => mkExpectedTypeHint source shown)
       return true
     return false
-  return if found then none else some named
+  if found then return none
+  if shown.isAppOfArity ``And 2 then
+    if let some proof ← named.withContext (permitAll scope pc tag shown) then
+      named.assign proof
+      return none
+  return some named
 
 -- Instantiate the step with symbolic continuations while its binders enclose just one instruction.
 -- Their real proofs stay outside those binders, in the caller's local context.

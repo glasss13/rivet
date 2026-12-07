@@ -1075,7 +1075,7 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 16#64)
-    (request : initial.registers .rsi = 0x5413#64)
+    (request : (initial.registers .rsi).setWidth 32 = 0x5413#32)
     (writable : permits initial.kernel Access.writable (initial.registers .rdx) 8 = true) :
     let buffer := initial.registers .rdx
     Block initial { registers := [.rax, .rcx, .r11], memory := [(buffer.toNat, buffer.toNat + 8)] } (fun final =>
@@ -1128,20 +1128,20 @@ attribute [rivet] Nat.add_zero List.append_nil
 
 end Internal
 
--- `write` of the buffers the `struct iovec`s at `rsi` list, as many as the low 32 bits of `rdx` say.
+-- `write` of the buffers the `rdx` `struct iovec`s at `rsi` list (up to `UIO_MAXIOV`, 1024).
 theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 20#64)
     (file : (initial.registers .rdi).setWidth 32 = descriptor)
-    (count : ((initial.registers .rdx).setWidth 32).toNat ≤ 1024)
+    (count : (initial.registers .rdx).toNat ≤ 1024)
     (table : permits initial.kernel Access.readable (initial.registers .rsi)
-      (16 * ((initial.registers .rdx).setWidth 32).toNat) = true)
+      (16 * (initial.registers .rdx).toNat) = true)
     (buffers : permitsIovecs initial.kernel initial.memory (initial.registers .rsi)
-      ((initial.registers .rdx).setWidth 32).toNat = true) :
+      (initial.registers .rdx).toNat = true) :
     let iov := initial.registers .rsi
-    let total := iovecLength initial.memory iov ((initial.registers .rdx).setWidth 32).toNat
+    let total := iovecLength initial.memory iov (initial.registers .rdx).toNat
     Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ (total = 0 ∨ returned ≠ 0#64)) ∧
@@ -1150,7 +1150,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
             if other = descriptor then
               { initial.files descriptor with
                 written := (initial.files descriptor).written ++
-                  readIovecs initial.memory iov ((initial.registers .rdx).setWidth 32).toNat returned.toNat }
+                  readIovecs initial.memory iov (initial.registers .rdx).toNat returned.toNat }
             else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
@@ -1163,10 +1163,10 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
   intro choice
   rw [one fetched location choice]
   subst file
-  have small : ¬1024 < ((initial.registers .rdx).setWidth 32).toNat := by omega
+  have small : decide ((initial.registers .rdx).toNat ≤ 1024) = true := decide_eq_true count
   simp only [stepOp, number, small, table, buffers, next, BitVec.reduceBEq, Bool.false_eq_true, Bool.and_self,
     ↓reduceIte]
-  generalize iovecLength initial.memory (initial.registers .rsi) ((initial.registers .rdx).setWidth 32).toNat = total
+  generalize iovecLength initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat = total
   have allowed : writeReturns total
       (if writeReturns total choice.returned = true then choice.returned else 0xfffffffffffffffb#64) = true := by
     split <;> simp_all [writeReturns]
