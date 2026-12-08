@@ -302,22 +302,17 @@ meta def closes (tactic : TSyntax `tactic) (goal : MVarId) : TacticM Bool := do
   saved.restore
   return false
 
--- `permits kernel test pointer size = true` (or a conjunction of them, as `writev` unfolds to):
--- each access placed in a region the kernel allows the test.
-private meta partial def permit? (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (type : Expr) :
-    TacticM (Option Expr) := do
-  if let some (left, right) := type.and? then
-    let (some first, some second) := (← permit? scope pc tag left, ← permit? scope pc tag right) | return none
-    return mkApp4 (mkConst ``And.intro) left right first second
-  let some (_, asked, granted) := type.eq? | return none
-  unless asked.isAppOfArity ``permits 4 && granted.isConstOf ``Bool.true do return none
+-- `permits kernel test pointer size = true`, read back: a place of the access in a region the kernel
+-- allows the test. It is never left open.
+private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : MVarId) (asked : Expr) :
+    TacticM Unit := goal.withContext do
   let at_ := m!"the instruction at 0x{Fetch.hex pc}"
   let walked ← scope.walk asked
   let_expr permits kernel test pointer size := walked.expr
     | throwError "rivet_step: the access `{tag}` of {at_} reads back as{indentExpr walked.expr}"
-  let wrap (proof : Expr) := do mkEqTrans (← walked.getProof' asked) proof
+  let granted (proof : Expr) := do goal.assign (← mkEqTrans (← walked.getProof' asked) proof)
   if (← getNatValue? size) == some 0 then
-    return some (← wrap (mkApp3 (mkConst ``Internal.permits_zero) kernel test pointer))
+    return ← granted (mkApp3 (mkConst ``Internal.permits_zero) kernel test pointer)
   let known ← scope.places
   let places ← scope.placements pointer size
   let some (first, _) := places[0]?
@@ -327,17 +322,31 @@ private meta partial def permit? (scope : ReadBack.Walk) (pc : Nat) (tag : Name)
         `r.Has p r.length` places every part of `r`. {← Places.named known}{← scope.notes asked pointer}"
   for (region, placed) in places do
     let some holds ← Places.all? known kernel region test | continue
-    return some (← wrap (← mkAppM ``Kernel.All.permits #[holds, placed]))
+    return ← granted (← mkAppM ``Kernel.All.permits #[holds, placed])
   throwError "rivet_step: the kernel is not known to allow the access `{tag}` of {at_}: nothing says\
     {indentExpr (mkApp3 (mkConst ``Kernel.All) kernel first test)}"
+
+private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (type : Expr) :
+    TacticM (Option Expr) := do
+  if let some (left, right) := type.and? then
+    let (some first, some second) := (← permitAll scope pc tag left, ← permitAll scope pc tag right) | return none
+    return mkApp4 (mkConst ``And.intro) left right first second
+  let some (_, asked, granted) := type.eq? | return none
+  unless asked.isAppOfArity ``permits 4 && granted.isConstOf ``Bool.true do return none
+  let goal ← mkFreshExprMVar type
+  permit scope pc tag goal.mvarId! asked
+  return goal
 
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
   setGoals [goal]
   evalTactic (← `(tactic| try simp only [rivet]))
   let [reduced] ← getGoals | return none
-  if let some proof ← reduced.withContext do permit? scope pc tag (← instantiateMVars (← reduced.getType)) then
-    reduced.assign proof
+  let asked ← reduced.withContext do
+    let some (_, lhs, _) := (← instantiateMVars (← reduced.getType)).eq? | return none
+    return if lhs.isAppOfArity ``permits 4 then some lhs else none
+  if let some asked := asked then
+    permit scope pc tag reduced asked
     return none
   let plain := #[← `(tactic| with_reducible rfl), ← `(tactic| decide +kernel), ← `(tactic| with_reducible assumption)]
   if ← plain.anyM (closes · reduced) then return none
@@ -356,7 +365,7 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
       return true
     return false
   if found then return none
-  if let some proof ← named.withContext (permit? scope pc tag shown) then
+  if let some proof ← named.withContext (permitAll scope pc tag shown) then
     named.assign proof
     return none
   return some named

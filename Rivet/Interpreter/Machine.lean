@@ -84,22 +84,6 @@ def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 6
 
 private def next (nextAddress : BitVec 64) (state : MachineState) : MachineState :=
   { state with status := .running nextAddress }
-
--- Shared by `write` and `writev`: writes the accepted prefix of `slices` to `edi`.
-private def writeSlices (state : MachineState) (nextAddress : BitVec 64) (choice : ArbitraryValues)
-    (slices : List (BitVec 64 × Nat)) : MachineState :=
-  let descriptor := (state.registers .rdi).setWidth 32
-  if slices.all fun slice => permits state.kernel Access.readable slice.1 slice.2 then
-    let total := (slices.map Prod.snd).sum
-    let returned := if writeReturns total choice.returned then choice.returned else 0xfffffffffffffffb#64
-    let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
-    next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
-      files := fun other =>
-        if other = descriptor then
-          { state.files descriptor with
-            written := (state.files descriptor).written ++ readSlices state.memory slices accepted }
-        else state.files other }
-  else { state with status := .fault }
 @[no_expose, irreducible] def Address.evaluate (address : Address) (registers : Reg → BitVec 64) : BitVec 64 :=
   (if address.fs then registers .fsBase else 0) + (address.base.map registers).getD 0 +
     (address.index.map registers).getD 0 * BitVec.ofNat 64 address.scale.value +
@@ -395,7 +379,19 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     -- unreadable buffer faults (conservative vs Linux `-EFAULT`/short count); a disallowed return is
     -- taken as `-EIO`.
     else if state.registers .rax == 1#64 then
-      writeSlices state nextAddress choice [(state.registers .rsi, (state.registers .rdx).toNat)]
+      let descriptor := (state.registers .rdi).setWidth 32
+      let buffer := state.registers .rsi
+      let count := state.registers .rdx
+      if permits state.kernel Access.readable buffer count.toNat then
+        let returned := if writeReturns count.toNat choice.returned then choice.returned else 0xfffffffffffffffb#64
+        let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
+        next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+          files := fun other =>
+            if other = descriptor then
+              { state.files descriptor with
+                written := (state.files descriptor).written ++ readSlice state.memory buffer accepted }
+            else state.files other }
+      else { state with status := .fault }
     -- Linux `read`, number 0: the bytes it returned from the descriptor in `edi` go to `rsi`. An
     -- unwritable buffer faults, as for `write`.
     else if state.registers .rax == 0#64 then
@@ -497,10 +493,21 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       else { state with status := .fault }
     -- Linux `writev`, number 20: `write` of the `rdx` buffers `rsi` lists, up to `UIO_MAXIOV` (1024).
     else if state.registers .rax == 20#64 then
+      let descriptor := (state.registers .rdi).setWidth 32
       let iov := state.registers .rsi
       let count := (state.registers .rdx).toNat
-      if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) then
-        writeSlices state nextAddress choice (iovecs state.memory iov count)
+      let slices := iovecs state.memory iov count
+      if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) &&
+          slices.all fun slice => permits state.kernel Access.readable slice.1 slice.2 then
+        let total := (slices.map Prod.snd).sum
+        let returned := if writeReturns total choice.returned then choice.returned else 0xfffffffffffffffb#64
+        let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
+        next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+          files := fun other =>
+            if other = descriptor then
+              { state.files descriptor with
+                written := (state.files descriptor).written ++ readSlices state.memory slices accepted }
+            else state.files other }
       else { state with status := .fault }
     else { state with status := .fault }
 

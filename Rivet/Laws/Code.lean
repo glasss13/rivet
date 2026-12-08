@@ -105,16 +105,12 @@ private theorem unmappedPlain (access : Access) (unmapped : (access == .unmapped
     access.executable = false := by
   cases access <;> simp_all [Access.executable]
 
-private theorem writeSlices_kept : Kept (writeSlices s pc flags slices) s address := by
-  unfold writeSlices
-  split <;> exact ⟨rfl, fun _ => rfl⟩
-
 private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   cases op
   case syscall =>
     simp only [stepOp]
     refine Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => writeSlices_kept) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, keptByte allowed⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
       Kept.ite (fun _ => ?munmap) fun _ =>
@@ -123,7 +119,7 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       Kept.ite (fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
         ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => writeSlices_kept) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       ⟨rfl, fun _ => rfl⟩
     case mmap =>
       split
