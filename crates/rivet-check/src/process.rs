@@ -328,7 +328,7 @@ pub fn check(
                 let [rax, _, _, rdx, rsi, rdi, _, _, _, _, r10, ..] = snapshot.registers;
                 let allowed = bytes.starts_with(&[0x0f, 0x05])
                     && match rax {
-                        0 | 1 | 231 => true,
+                        0 | 1 | 218 | 231 => true,
                         9 => {
                             r10 == 0x22
                                 && matches!(rdx, 0 | 1 | 3)
@@ -336,6 +336,8 @@ pub fn check(
                         }
                         10 => matches!(rdx, 0 | 1 | 3),
                         11 => rsi <= native::MAX_OBSERVED_BYTES,
+                        16 => rsi as u32 == 0x5413,
+                        20 => rdx <= 1024,
                         158 => rdi == 0x1002 && rsi < 0x7ffffffff000,
                         _ => false,
                     };

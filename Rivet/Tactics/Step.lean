@@ -53,7 +53,9 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
     (9, "mmap", ``Rivet.Contract.sysMmap, some `mapped),
     (10, "mprotect", ``Rivet.Contract.sysMprotect, some `reprotected),
     (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped),
+    (16, "ioctl", ``Rivet.Contract.sysIoctl, some `ioctl), (20, "writev", ``Rivet.Contract.sysWritev, some `written),
     (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, none),
+    (218, "set_tid_address", ``Rivet.Contract.sysSetTidAddress, none),
     (231, "exit_group", ``Rivet.Contract.sysExitGroup, none)]
 
 -- A system call's operands, the contract's arguments between its address and its state: each is what
@@ -324,6 +326,17 @@ private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : 
   throwError "rivet_step: the kernel is not known to allow the access `{tag}` of {at_}: nothing says\
     {indentExpr (mkApp3 (mkConst ``Kernel.All) kernel first test)}"
 
+private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (type : Expr) :
+    TacticM (Option Expr) := do
+  if let some (left, right) := type.and? then
+    let (some first, some second) := (← permitAll scope pc tag left, ← permitAll scope pc tag right) | return none
+    return mkApp4 (mkConst ``And.intro) left right first second
+  let some (_, asked, granted) := type.eq? | return none
+  unless asked.isAppOfArity ``permits 4 && granted.isConstOf ``Bool.true do return none
+  let goal ← mkFreshExprMVar type
+  permit scope pc tag goal.mvarId! asked
+  return goal
+
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
   setGoals [goal]
@@ -340,9 +353,9 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
   let some named ← scope.readBack reduced | return none
   named.setTag tag
   if ← plain.anyM (closes · named) then return none
+  let shown ← named.withContext do instantiateMVars (← named.getType)
   -- A part of a hypothesis, read back as this is.
   let found ← named.withContext do
-    let shown ← instantiateMVars (← named.getType)
     for (source, part) in ← scope.parts do
       let result ← scope.walk part
       unless ← Places.same result.expr shown do continue
@@ -351,7 +364,11 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
         | none => mkExpectedTypeHint source shown)
       return true
     return false
-  return if found then none else some named
+  if found then return none
+  if let some proof ← named.withContext (permitAll scope pc tag shown) then
+    named.assign proof
+    return none
+  return some named
 
 -- Instantiate the step with symbolic continuations while its binders enclose just one instruction.
 -- Their real proofs stay outside those binders, in the caller's local context.

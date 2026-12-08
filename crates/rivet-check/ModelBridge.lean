@@ -203,8 +203,11 @@ def evaluate (request : Request) : Outcome := Id.run do
       | _ => .ok
     -- Linux's values stand in for what the instruction leaves undefined.
     let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
+    let bytes (address : BitVec 64) := match observed.writes.find? (·.1 == address.toNat) with
+      | some (_, byte) => Fin.ofNat 256 byte
+      | none => current.memory address
     let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.overflowFlag,
-      linux .rcx, linux .r11, linux .rax⟩
+      linux .rcx, linux .r11, linux .rax, bytes⟩
     let (settled, writes, memory) := match request.maps.find? (·.1 == index) with
       | some (_, after) => (after, #[], differs mappings after next)
       | none =>
