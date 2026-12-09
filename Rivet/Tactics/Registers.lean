@@ -103,7 +103,7 @@ meta def splits (type : Expr) : CoreM Bool := do
   return isStructure env name && nameable name (getStructureCtor env name).name
 
 -- What a fact says, part by part: an `abbrev`'s body, and a record's fields; the records named in `whole` kept whole.
-meta partial def parts (proof type : Expr) (whole : Array Name := #[]) : MetaM (Array (Expr × Expr)) := do
+meta partial def parts (proof type : Expr) (whole : Array Name := #[]) (also : Array Name := #[]) : MetaM (Array (Expr × Expr)) := do
   let type ← whnfR (← instantiateMVars type)
   unless ← isProp type do return #[]
   let some name := type.getAppFn.constName? | return #[(proof, type)]
@@ -112,18 +112,10 @@ meta partial def parts (proof type : Expr) (whole : Array Name := #[]) : MetaM (
   let fields := (getStructureFields env name).filter fun field =>
     (getProjFnForField? env name field).any (nameable name)
   if fields.isEmpty then return #[(proof, type)]
-  fields.flatMapM fun field => do
+  let found ← fields.flatMapM fun field => do
     let part ← mkProjection proof field
-    parts part (← inferType part) whole
-
--- The code a hypothesis says a state holds: `holder.Holds code`, a record's field that says so, or a
--- program's `Starts`. The state, the code, and the proof.
-meta def History.loaded (h : History) : MetaM (Array (Expr × Expr × Expr)) :=
-  h.users.flatMapM fun decl => do
-    (← parts decl.toExpr decl.type #[``Starts]).filterMapM fun (proof, part) => do
-      if let some (holder, code) := part.app2? ``MachineState.Holds then return some (holder, code, proof)
-      let_expr Starts file layout _ _ _ holder := part | return none
-      return some (holder, mkApp2 (mkConst ``Exe.code) file layout, ← mkAppM ``Starts.holds #[proof])
+    parts part (← inferType part) whole also
+  return if also.contains name then #[(proof, type)] ++ found else found
 
 -- An `abbrev` applied to a state or to what a later state holds, unfolded where it is read back, so that
 -- what it reads is read back too and your facts reach inside it.

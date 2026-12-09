@@ -77,6 +77,13 @@ theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineSt
   obtain ⟨final, ⟨later, reached⟩, result⟩ := (rest _ kept holds).allChoices (choices.drop earlier)
   exact ⟨final, ⟨earlier + later, by simpa [execute_add] using reached⟩, result⟩
 
+-- An instruction's postcondition describes its successor completely. Of its frame, the walk
+-- only needs the equality linking the code of the two states.
+theorem Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
+    (step : Block t c₁ P) (rest : ∀ next, next.code = t.code → P next → Block s c Q next) :
+    Block s c Q t :=
+  Block.then step fun next kept => rest next kept.sameCode
+
 -- A loop whose head is `t`, as a block of its own. Each pass is the rest of that block from the
 -- state the last pass ended in.
 theorem Block.loop {t : MachineState} {c : Changes} {exit : MachineState → Prop}

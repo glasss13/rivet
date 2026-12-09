@@ -58,7 +58,7 @@ def prove (code address : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × 
       let op := finish (BitVec.ofNat 64 (pc + offset + 1))
       let result := toExpr (some (offset + 1, op))
       let fetch := mkApp2 (mkConst ``Code.fetch) code address
-      return .ok (toExpr op, ← mkExpectedTypeHint (← mkEqRefl result) (← mkEq fetch result))
+      return .ok (toExpr op, ← mkAuxTheorem (← mkEq fetch result) (← mkEqRefl result) (kind? := some `fetch))
   return .error m!"rivet_step: instruction at 0x{hex pc} exceeds 15 bytes"
 end
 
