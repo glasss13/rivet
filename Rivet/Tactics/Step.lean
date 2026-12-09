@@ -358,7 +358,7 @@ private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Nam
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
   let type ← instantiateMVars (← goal.getType)
-  if !type.hasMVar && (← withTransparency .all (observing? goal.refl)).isSome then
+  if !type.hasFVar && !type.hasMVar && (← withTransparency .default (observing? goal.refl)).isSome then
     return none
   let (some reduced, _) ← simpTarget goal scope.context scope.reductions | return none
   let asked ← reduced.withContext do
