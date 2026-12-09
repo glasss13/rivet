@@ -421,10 +421,19 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   let isBranch := operation.isAppOfArity ``Op.jcc 2
   let call? : Option (String × Name) := syscalls.findSome? fun (_, call, contract, tag?) =>
     if contract == name then tag?.map (call, ·) else none
+  let mut decidedBranch? : Option Expr := none
   if isBranch && condition?.isNone then
-    throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is a conditional jump. \
-      Step it with `rivet_step if h`: it splits the proof in two, `taken` and `fallthrough`, with its \
-      condition as `h` in each."
+    if target?.isSome then
+      let prop ← mkEq (mkApp2 (mkConst ``Condition.holds) operation.getAppArgs[0]! old) (mkConst ``Bool.true)
+      let walked ← scope.walk prop
+      if walked.expr.isConstOf ``True then
+        decidedBranch? := some (← mkEqMPR (← walked.getProof' prop) (mkConst ``True.intro))
+      else if walked.expr.isConstOf ``False then
+        decidedBranch? := some (Lean.mkLambda `h .default prop (← mkEqMP (← walked.getProof' prop) (.bvar 0)))
+    if decidedBranch?.isNone then
+      throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is a conditional jump. \
+        Step it with `rivet_step if h`: it splits the proof in two, `taken` and `fallthrough`, with its \
+        condition as `h` in each."
   if let (some (call, tag), none) := (call?, condition?) then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `{call}`. \
       Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`."
@@ -455,7 +464,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
       if let some remaining ← discharge scope pc side then unsolved := unsolved.push remaining
   -- 2. Continue from the successor, its preserved code, and the instruction postcondition.
   mainGoal.assign proof
-  if isBranch then
+  if isBranch && decidedBranch?.isNone then
     let test := mkApp2 (mkConst ``Condition.holds) operation.getAppArgs[0]! old
     let (yes, no) ← continuations[0]!.byCases (← mkEq test (mkConst ``Bool.true)) `rivet_fact_path
     continuations := #[yes.mvarId, no.mvarId]
@@ -468,7 +477,9 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     -- Share reductions across the projections. Spell register aliases before expanding a
     -- write, whose decidability instance retains the original register expression.
     let mut thms := scope.context.simpTheorems.push writes
-    if isBranch then
+    if let some decided := decidedBranch? then
+      thms := thms.push (← ({} : SimpTheorems).add (.other `_rivet_decided) #[] decided (post := false))
+    else if isBranch then
       let path ← getFVarFromUserName `rivet_fact_path
       thms := thms.push (← ({} : SimpTheorems).add (.fvar path.fvarId!) #[] path (post := false))
     let ctx := scope.context.setSimpTheorems thms
@@ -531,7 +542,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
           | none => mkFreshUserName `h)
     if let (some condition, some decl) := (condition?, lctx.findFromUserName? `rivet_fact_path) then
       renamed := renamed.setUserName decl.fvarId condition
-    if isBranch then goal.setTag (if index == 0 then `taken else `fallthrough)
+    if isBranch && decidedBranch?.isNone then goal.setTag (if index == 0 then `taken else `fallthrough)
     if let some (_, tag) := call? then goal.setTag (if index == 0 then tag else `failed)
     goal.modifyLCtx fun _ => renamed.foldl (init := { auxDeclToFullName := renamed.auxDeclToFullName }) LocalContext.addDecl
     finished := finished.push goal
@@ -544,8 +555,9 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
 
 syntax (name := rivetStepTo) "rivet_step" &" to " term (" as " ident)? : tactic
 
--- Steps until the block is at the address, the last step naming its state when asked. A conditional
--- jump on the way stops it, as a bare step does.
+-- Steps until the block is at the address, the last step naming its state when asked. Conditional
+-- jumps whose condition simplifies to `True` or `False` are followed automatically; an undecided
+-- branch or fallible system call stops it, as a bare step does.
 open Step in
 @[tactic rivetStepTo] meta def Step.evalRivetStepTo : Tactic := fun stx => withMainContext do
   let some target ← Fetch.addressValue? (← Term.elabTermAndSynthesize stx[2] (mkApp (mkConst ``BitVec) (mkNatLit 64)))
