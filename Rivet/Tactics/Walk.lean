@@ -53,14 +53,14 @@ meta def describeStore (history : History) (memory length base : Expr) : MetaM M
   return m!"the store of {length} bytes{by_}, to{indentExpr base}\n"
 
 -- A store: the memory before it, where it wrote, how many bytes, and which; behind its name when it has one.
-meta def store? (history : History) (memory : Expr) : MetaM (Option (Expr × Expr × Expr × Expr × Option Expr)) := do
+meta def store? (history : History) (memory : Expr) : MetaM (Option (Expr × Expr × Expr × Expr × Expr)) := do
   let (stored, fact?) ← match memory with
     | .fvar name => match history.stores[name]? with
       | some (stored, fact) => pure (stored, some fact)
       | none => return none
     | _ => pure (memory, none)
   let_expr Memory.storeBytes earlier base length bytes := stored | return none
-  return some (earlier, base, length, bytes, fact?)
+  return some (earlier, base, length, bytes, ← fact?.elim (mkEqRefl memory) pure)
 
 -- What to state for a store or a nested block into `other` that `r` is not known to be apart from.
 meta def notApart (r other : Expr) : MetaM MessageData := do
@@ -78,10 +78,14 @@ meta structure Walk where
   readPlaces : IO.Ref (Std.HashMap (Expr × Expr) (Array (Expr × Expr)))
   regions : IO.Ref (Std.HashMap (Expr × Expr) (Expr × Option Expr))
   apartness : IO.Ref (Std.HashMap (Expr × Expr) (Option Expr))
+  loaded : Array (Expr × Expr × Expr)
   placeCache : IO.Ref (Option (Array (Expr × Expr)))
-  answers : IO.Ref (Std.HashMap (Nat × Expr) Simp.Result)
+  answers : IO.Ref (Std.HashMap Nat Simp.State)
   used : IO.Ref (Array (Expr × Expr × Expr))
   skipped : IO.Ref (Array (Expr × Expr × MessageData))
+
+meta def caches (s : Simp.State) : Simp.State :=
+  { cache := s.cache.switch, congrCache := s.congrCache, dsimpCache := s.dsimpCache }
 
 -- What is read of one descriptor: its file, `state.files d`, or the file's unread or written bytes.
 -- The state's files and the descriptor.
@@ -146,38 +150,36 @@ private meta def Walk.select (w : Walk) (e : Expr) : MetaM (Option Simp.Result) 
     value := if left == right then yes else no
   return some { expr := value, proof? := some (← mkCongrFun proof register) }
 
-mutual
-meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) := do
-  let key := (a, b)
-  if let some result := (← w.apartness.get)[key]? then return result
-  let result ← Places.apart? (← w.places) a b
-  w.apartness.modify (·.insert key result)
+private meta def memo [BEq α] [Hashable α] (ref : IO.Ref (Std.HashMap α β)) (key : α) (compute : MetaM β) : MetaM β := do
+  if let some hit := (← ref.get)[key]? then return hit
+  let result ← compute
+  ref.modify (·.insert key result)
   return result
 
-meta partial def Walk.placements (w : Walk) (p n : Expr) := do
-  let key := (p, n)
-  if let some hit := (← w.readPlaces.get)[key]? then return hit
-  let found ← Places.places (← w.places) p n
-  w.readPlaces.modify (·.insert key found)
-  return found
+mutual
+meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
+  memo w.apartness (a, b) do Places.apart? (← w.places) a b
 
--- One memory transition, with its equality on the region or a delayed explanation of the stop.
-meta partial def Walk.regionStep (w : Walk) (r memory : Expr) :
+meta partial def Walk.placements (w : Walk) (p n : Expr) : MetaM (Array (Expr × Expr)) :=
+  memo w.readPlaces (p, n) do Places.places (← w.places) p n
+
+-- Extend equality on the region over a memory transition. When following the history,
+-- each law receives the equality already proved up to its predecessor.
+meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) :
     MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) := do
-  let next (earlier step : Expr) : MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) :=
-    pure (earlier, some step, none)
-  let here (earlier : Expr) := mkAppOptM ``Region.Same.refl #[r, earlier]
-  if let some (earlier, base, length, bytes, fact?) ← store? w.history memory then
+  let next (earlier : Expr) (extend : Expr → Expr → MetaM Expr) :
+      MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) := do
+    let (first, rest?) ← if follow then w.region r earlier else pure (earlier, none)
+    return (first, some (← extend first (rest?.getD (mkApp2 (mkConst ``Region.Same.refl) r earlier))), none)
+  if let some (earlier, base, length, bytes, fact) ← store? w.history memory then
     let which := describeStore w.history memory length base
     let places ← w.placements base length
     if places.isEmpty then
       return (memory, none, some (do return (m!"stopped at {← which}which no hypothesis places in a region.", false)))
     for (other, placed) in places do
       if let some apart ← w.apart r other then
-        let step ← mkAppM ``Region.Same.store #[placed, apart, bytes, ← here earlier]
-        return ← next earlier (← match fact? with
-          | some fact => mkAppM ``Region.Same.of_eq #[fact, step]
-          | none => pure step)
+        return ← next earlier fun first rest => pure (mkAppN (mkConst ``Region.Same.store)
+          #[r, other, first, earlier, base, length, placed, apart, bytes, rest, memory, fact])
     let other := places[0]!.1
     return (memory, none, some (do
       if (← Places.inside? other r).isSome || (← Places.inside? r other).isSome then
@@ -185,12 +187,12 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) :
       return (m!"stopped at {← which}into `{other}`. {← notApart r other}", false)))
   if let some state := memory.app1? ``MachineState.memory then
     if let some (earlier, fact) := w.history.equations[memory]? then
-      return ← next earlier (← mkAppM ``Region.Same.of_eq #[fact, ← here earlier])
+      return ← next earlier fun first rest => pure (mkApp6 (mkConst ``Region.Same.of_eq) r first earlier memory fact rest)
     let low := mkApp (mkConst ``Region.base) r
-    let high ← mkAppM ``HAdd.hAdd #[low, mkApp (mkConst ``Region.length) r]
+    let high := mkNatAdd low (mkApp (mkConst ``Region.length) r)
     let motive ← withLocalDeclD `range (← rangeType) fun range => do
-      mkLambdaFVars #[range] (mkOr (← mkAppM ``LE.le #[high, ← mkAppM ``Prod.fst #[range]])
-        (← mkAppM ``LE.le #[← mkAppM ``Prod.snd #[range], low]))
+      mkLambdaFVars #[range] (mkOr (mkNatLE high (← mkAppM ``Prod.fst #[range]))
+        (mkNatLE (← mkAppM ``Prod.snd #[range]) low))
     let mut stop := none
     for (earlier, c, kept) in w.history.keptBy state do
       match ← allRanges c motive fun range => do
@@ -198,8 +200,10 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) :
           w.apart r other with
       | .inl proof =>
         let misses ← mkExpectedTypeHint proof (← mkAppM ``Changes.Misses #[c, low, high])
-        return ← next (mkApp (mkConst ``MachineState.memory) earlier)
-          (← mkAppOptM ``MachineState.Except.same #[state, earlier, c, kept, r, ← mkEqRefl (mkConst ``Bool.false), misses])
+        let prev := mkApp (mkConst ``MachineState.memory) earlier
+        let step := mkApp7 (mkConst ``MachineState.Except.same) state earlier c kept r (← mkEqRefl (mkConst ``Bool.false)) misses
+        return ← next prev fun first rest =>
+          pure (if first == prev then step else mkApp6 (mkConst ``Region.Same.trans) r first prev memory rest step)
       | .inr range => stop := stop <|> some do
         let where_ := m!"stopped at the nested block that ended in {← describe state}: "
         let some other := (← instantiateMVars range).app1? ``Region.range
@@ -213,53 +217,46 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) :
 
 -- A placed read at a store it did not pass by its region. When the two pointers are a literal number of
 -- bytes apart, what the laws ask is evaluated: the read misses the store, or is bytes of the value stored.
-meta partial def Walk.atStore (w : Walk) (read memory address size : Expr) :
+meta partial def Walk.atStore (w : Walk) (region read memory address size : Expr) :
     MetaM (Option (Expr × Expr)) := do
-  let some (earlier, base, length, bytes, fact?) ← store? w.history memory | return none
+  let some (earlier, base, length, bytes, fact) ← store? w.history memory | return none
   let some (distance, place) ← Places.between? address base | return none
   let (some bytesRead, some bytesStored) := (← getNatValue? size, ← getNatValue? length) | return none
-  let some (_, placed) := (← w.placements base length)[0]? | return none
+  let some (regionStored, placed) := (← w.placements base length)[0]? | return none
   let renamed (step : Expr) : MetaM Expr := do
-    let some fact := fact? | return step
     let motive ← withLocalDeclD `memory (mkConst ``Memory) fun x =>
       mkLambdaFVars #[x] (mkApp3 (mkConst ``readBytes) x address size)
     mkEqTrans (← mkCongrArg motive fact) step
-  let sum (a b : Expr) := mkAppM ``HAdd.hAdd #[a, b]
-  let le (a b : Expr) := mkAppM ``LE.le #[a, b]
+  let offset := mkNatLit distance
+  let endAt := mkNatLit (distance + bytesRead)
+  let fits := mkApp4 (mkConst ``Region.Has.fits) region address size read
   if bytesStored ≤ distance && distance + bytesRead ≤ 2^64 then
-    let after ← mkDecideProof (← le length (mkNatLit distance))
-    let before ← mkDecideProof (← le (← sum (mkNatLit distance) size) (mkNatLit (2^64)))
-    let outside ← mkAppM ``Region.Has.apart #[read, placed, ← place, after, before]
-    let slice ← mkAppM ``Memory.readSlice_storeBytes_outside #[earlier, bytes, outside, ← mkAppM ``Region.Has.fits #[read]]
-    let proof ← mkAppM ``Rivet.readBytes_congr #[slice]
+    let outside := mkAppN (mkConst ``Region.Has.apart) #[region, regionStored, address, base, size, length,
+      offset, read, placed, place, Places.leProof length offset, Places.leProof endAt (mkNatLit (2^64))]
+    let slice := mkAppN (mkConst ``Memory.readSlice_storeBytes_outside)
+      #[earlier, bytes, base, address, length, size, outside, fits]
+    let stored := mkApp4 (mkConst ``Memory.storeBytes) earlier base length bytes
+    let proof := mkApp6 (mkConst ``Rivet.readBytes_congr) stored earlier address address size slice
     return some (mkApp3 (mkConst ``readBytes) earlier address size, ← renamed proof)
   unless 0 < bytesRead && distance + bytesRead ≤ bytesStored do return none
-  let_expr littleEndianAt _ value anchor := bytes | return none
+  let_expr littleEndianAt width value anchor := bytes | return none
   unless anchor == base do return none
-  let within ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit distance, length])
-  let inside ← mkDecideProof (← le (← sum (mkNatLit distance) size) length)
-  let start ← mkAppM ``Region.Has.toNat_past #[placed, ← place, within]
-  let proof ← mkAppM ``Memory.readBytes_stored #[earlier, value, mkNatLit distance, start, inside, ← mkAppM ``Region.Has.fits #[read]]
+  let start := mkAppN (mkConst ``Region.Has.toNat_past) #[regionStored, base, address, length, offset, placed,
+    place, Places.leProof (mkNatLit (distance + 1)) length]
+  let proof := mkAppN (mkConst ``Memory.readBytes_stored) #[width, earlier, value, base, address, length, size,
+    offset, start, Places.leProof endAt length, fits]
   return some ((← inferType proof).eq?.get!.2.2, ← renamed proof)
 
-private meta partial def Walk.region (w : Walk) (r memory : Expr) : MetaM (Expr × Option Expr) := do
-  let key := (r, memory)
-  if let some hit := (← w.regions.get)[key]? then return hit
-  let (earlier, step?, _) ← w.regionStep r memory
-  let result ← match step? with
-    | some step => do
-      let (first, rest?) ← w.region r earlier
-      match rest? with
-      | some rest => pure (first, some (← mkAppM ``Region.Same.trans #[rest, step]))
-      | none => pure (earlier, some step)
-    | none => pure (memory, none)
-  w.regions.modify (·.insert key result)
-  return result
+private meta partial def Walk.region (w : Walk) (r memory : Expr) : MetaM (Expr × Option Expr) :=
+  memo w.regions (r, memory) do
+    let (earlier, same, _) ← w.regionStep r memory true
+    return (earlier, same)
 
 meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : MetaM Simp.Result := do
-  if let some result := (← w.answers.get)[(limit, e)]? then return result
-  let procs := w.reductions.push (({} : Simp.Simprocs).addCore #[.star] `rivetLocation false (.inl fun sub => do
-    if sub != e && !sub.hasLooseBVars && (location? sub).isSome then return .done (← w.walk sub limit)
+  let state := (← w.answers.get)[limit]?.getD {}
+  if let some hit := state.cache.find? e then return { hit with expr := ← instantiateMVars hit.expr }
+  let procs := ({} : Simp.Simprocs).addCore #[.star] ``openAbbrev false (.inr (openAbbrev w.history.later))
+  let procs := procs.addCore #[.star] `rivetLocation false (.inl fun sub => do
     if let some (rhs, proof) := w.history.equations[sub]? then return .visit { expr := rhs, proof? := some proof }
     if (registerFile? sub).isSome then
       if let some result ← w.select sub then return .visit result
@@ -272,22 +269,22 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       let descriptor := sub.appArg!
       return .visit { expr := file.expr.beta #[descriptor], proof? := some (← mkCongrFun proof descriptor) }
     if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
-    return ← unchangedKernel w.history sub))
-  let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetValue true (.inl fun sub => do
+    return ← unchangedKernel w.history sub)
+  let procs := procs.addCore #[.star] `rivetValue true (.inl fun sub => do
     let some _ := location? sub | return .continue
     if sub.hasLooseBVars then return .continue
-    if let some (memory, address, size) := sub.app3? ``readBytes then
+    let word := sub.isAppOfArity ``readBytes 3
+    if word || sub.isAppOfArity ``readSlice 3 then
+      let #[memory, address, size] := sub.getAppArgs | unreachable!
       if moves w.history memory then
         for (r, placed) in ← w.placements address size do
           if let (earlier, some same) ← w.region r memory then
-            return .visit { expr := mkApp3 (mkConst ``readBytes) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Rivet.readBytes_congr #[← mkAppM ``Region.Same.readSlice #[same, placed]])) }
-          if let some (value, proof) ← w.atStore placed memory address size then
-            return .visit { expr := value, proof? := some proof }
-    if let some (memory, address, size) := sub.app3? ``readSlice then
-      if moves w.history memory then
-        for (r, placed) in ← w.placements address size do
-          if let (earlier, some same) ← w.region r memory then
-            return .visit { expr := mkApp3 (mkConst ``readSlice) earlier address size, proof? := some (← mkEqSymm (← mkAppM ``Region.Same.readSlice #[same, placed])) }
+            let eq := mkApp7 (mkConst ``Region.Same.readSlice) r earlier memory same address size placed
+            let eq := if word then mkApp6 (mkConst ``Rivet.readBytes_congr) earlier memory address address size eq else eq
+            return .visit { expr := mkApp3 sub.getAppFn earlier address size, proof? := some (← mkEqSymm eq) }
+          if word then
+            if let some (value, proof) ← w.atStore r placed memory address size then
+              return .visit { expr := value, proof? := some proof }
     for (rank, source, lhs, rhs) in w.candidates[bucket sub]?.getD #[] do
       if rank ≥ limit then break
       let mut proof := source
@@ -320,10 +317,10 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some equal := right.proof? then proof ← mkEqTrans proof equal
       w.used.modify (·.push (source, sub, right.expr))
       return .visit { expr := right.expr, proof? := some proof }
-    return .continue))
+    return .continue)
   -- An access set again on the same bytes replaces the first; an access set on a region that has it
   -- already changes nothing.
-  let procs := procs.push (({} : Simp.Simprocs).addCore #[.star] `rivetKernel true (.inl fun sub => do
+  let procs := procs.addCore #[.const ``Kernel.setAccess 4, .star, .star, .star, .star] `rivetKernel true (.inl fun sub => do
     let_expr Kernel.setAccess kernel pointer size access := sub | return .continue
     if let some (earlier, first, firstSize, firstAccess) := kernel.app4? ``Kernel.setAccess then
       if (← Places.same first pointer) && (← Places.same firstSize size) then
@@ -334,11 +331,10 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     for (q, placed) in ← w.placements pointer size do
       let some same ← Places.all? known kernel q test | continue
       return .visit { expr := kernel, proof? := some (← mkAppM ``Kernel.setAccess_same #[placed, same]) }
-    return .continue))
-  let result := (← Meta.simp e w.context procs).1
-  let result := { result with expr := ← instantiateMVars result.expr }
-  if !e.hasMVar && !result.expr.hasMVar then w.answers.modify (·.insert (limit, e) result)
-  return result
+    return .continue)
+  let (result, state) ← simpCore e w.context (w.reductions.push procs) (s := state)
+  unless e.hasMVar do w.answers.modify (·.insert limit (caches state))
+  return { result with expr := ← instantiateMVars result.expr }
 
 meta partial def Walk.places (w : Walk) : MetaM (Array (Expr × Expr)) := do
   if let some known ← w.placeCache.get then return known
@@ -384,8 +380,13 @@ meta def Walk.readBack (w : Walk) (goal : MVarId) (hypotheses : Array FVarId := 
   return result.map (·.2)
 
 meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
-    (extra : Array (TSyntax `Lean.Parser.Tactic.simpLemma) := #[]) : TacticM Walk := goal.withContext do
+    (extra : Array (TSyntax `Lean.Parser.Tactic.simpLemma) := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
   let history ← History.read
+  -- Straight-line steps add equations for fresh states and memories while the user facts
+  -- used to place accesses and interpret reads stay in scope.
+  if let some w := prior? then
+    if history.lets == w.history.lets && history.users.isEqv w.history.users (·.fvarId == ·.fvarId) then
+      return { w with history, answers := ← IO.mkRef {}, used := ← IO.mkRef #[] }
   let mut aliases : Std.HashSet FVarId := {}
   let mut lets : SimpTheorems := {}
   for id in history.lets do
@@ -399,14 +400,21 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
   let { ctx, simprocs, .. } ← try mkSimpContext (← `(tactic| simp only [$all,*])) (eraseLocal := false)
     finally setGoals saved
   let ctx := ctx.setSimpTheorems (ctx.simpTheorems.push lets)
-  let reductions := simprocs.push (({} : Simp.Simprocs).addCore #[.star] ``openAbbrev false (.inr (openAbbrev history.later)))
   let mut plain := #[]
   let mut low := #[]
   let mut reads := #[]
   let mut skipped := #[]
   let mut fields := #[]
+  let mut loaded := #[]
   for decl in history.users do
-    for (source, part) in ← ReadBack.parts decl.toExpr decl.type #[``Region.Has] do
+    for (source, part) in ← ReadBack.parts decl.toExpr decl.type (also := #[``Region.Has, ``Starts]) do
+      if let some (holder, code) := part.app2? ``MachineState.Holds then
+        loaded := loaded.push (holder, code, source)
+      match_expr part with
+      | Starts file layout _ _ _ holder =>
+        loaded := loaded.push (holder, mkApp2 (mkConst ``Exe.code) file layout, ← mkAppM ``Starts.holds #[source])
+        continue
+      | _ => pure ()
       fields := fields.push (source, part)
       if except.contains decl.fvarId then continue
       let some (_, lhs, rhs) := part.eq? | continue
@@ -436,22 +444,21 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
   for ((source, lhs, rhs), rank) in ordered.zipIdx do
     let key := bucket lhs
     candidates := candidates.insert key ((candidates[key]?.getD #[]).push (rank, source, lhs, rhs))
-  return { history, context := ctx, reductions, candidates, count := ordered.size, fields, answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none, regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}, used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }
+  return {
+    history, context := ctx, reductions := simprocs, candidates, count := ordered.size, fields, loaded
+    answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none
+    regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}
+    used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }
 
 -- The code `state` holds: what a hypothesis says a state of the same code holds. The code, and the proof.
 meta def Walk.held (w : Walk) (state : Expr) : MetaM (Array (Expr × Expr)) := do
   let code (state : Expr) := mkApp (mkConst ``MachineState.code) state
   let mine ← w.walk (code state)
-  (← w.history.loaded).filterMapM fun (holder, held, holds) => do
+  w.loaded.filterMapM fun (holder, held, holds) => do
     let theirs ← w.walk (code holder)
     unless theirs.expr == mine.expr do return none
-    let same ← mkEqTrans (← mine.getProof' (code state)) (← mkEqSymm (← theirs.getProof' (code holder)))
-    return some (held, ← mkAppM ``Internal.MachineState.Holds.of_eq #[same, holds])
-
-meta def Walk.parts (w : Walk) : MetaM (Array (Expr × Expr)) :=
-  w.fields.flatMapM fun (source, part) => do
-    let bounds ← if part.isAppOfArity ``Region.Has 3 then ReadBack.parts source part else pure #[]
-    return #[(source, part)] ++ bounds
+    let same ← mkEqTrans (← mine.getProof) (← mkEqSymm (← theirs.getProof))
+    return some (held, mkApp5 (mkConst ``Internal.MachineState.Holds.of_eq) state holder held same holds)
 
 -- For an error: the facts the walk of `asked` used that left a variable in `shown`, and the equations about
 -- a location in either that are not facts.

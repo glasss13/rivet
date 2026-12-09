@@ -3,3 +3,4 @@ version = "0.1.0"
 defaultTargets = ["Rivet"]
 [[lean_lib]]
 name = "Rivet"
+precompileLibrary = true

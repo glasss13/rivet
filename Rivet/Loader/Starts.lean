@@ -81,11 +81,12 @@ theorem Starts.holds {file : Exe} {layout : Layout} {args env : List (List (Fin 
     (starts : Starts file layout args env stack s) : s.Holds (file.code layout) := by
   intro address byte fetched
   unfold Exe.code at fetched
+  dsimp only at fetched
   split at fetched
   next segment found =>
     have checks := List.find?_some found
-    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at checks
-    obtain ⟨⟨exec, ro⟩, bounds⟩ := checks
+    simp only [Bool.and_eq_true, Bool.not_eq_true', Nat.ble_eq, Nat.blt_eq] at checks
+    obtain ⟨⟨⟨exec, ro⟩, lo⟩, hi⟩ := checks
     have member := List.mem_of_find?_eq_some found
     have inside : segment.bytes.Contains address := by
       simp only [Segment.bytes, Segment.region, Region.Contains, Region.part_base,

@@ -31,7 +31,7 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
   if let some (earlier, fact) := history.equations[start]? then
     let motive ← withLocalDeclD `m (mkConst ``Memory) fun m => do mkLambdaFVars #[m] (← mkAppM ``Changes.Same #[c, memory, m])
     return ← mkEqMPR (← mkCongrArg motive fact) (← sameMemory scope c memory earlier)
-  if let some (earlier, base, length, bytes, fact?) ← store? history memory then
+  if let some (earlier, base, length, bytes, fact) ← store? history memory then
     let which := describeStore history memory length base
     let places ← scope.placements base length
     let some (first, _) := places[0]? | throwError "{← which}is not placed in a region."
@@ -41,9 +41,8 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
     let some (r, placed, inside) := found
       | throwError "{← which}is into `{first}`, which the change{indentExpr c}\ndoes not list. If the block does write it, list it."
     let rest ← sameMemory scope c earlier start
-    let proof ← mkAppOptM ``Changes.Same.store #[c, earlier, start, bytes, r, base, length, placed, inside, rest]
-    let some fact := fact? | return proof
-    return ← mkAppM ``Changes.Same.of_eq #[fact, proof]
+    return mkAppN (mkConst ``Changes.Same.store)
+      #[c, earlier, start, bytes, r, base, length, placed, inside, rest, memory, fact]
   if let some state := memory.app1? ``MachineState.memory then
     if let some (earlier, fact) := history.equations[memory]? then
       return ← mkAppM ``Changes.Same.of_eq #[fact, ← sameMemory scope c earlier start]
@@ -430,12 +429,14 @@ where
 
 meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := start.withContext do
   let wanted := (← instantiateMVars (← start.getType)).headBeta
-  let start ← start.replaceTargetDefEq wanted
+  let work ← mkFreshExprSyntheticOpaqueMVar wanted
   let mut failures := #[]
-  unless ← withReducible start.assumptionCore do
+  let mut trivial := true
+  unless ← withReducible work.mvarId!.assumptionCore do
+    trivial := false
     let scope ← index
-    let facts ← scope.parts
-    for (leaf, note) in ← leaves scope start do
+    let facts := scope.fields
+    for (leaf, note) in ← leaves scope work.mvarId! do
       let asked ← leaf.withContext do addMessageContext m!"{← instantiateMVars (← leaf.getType)}"
       let failure ← reporting m!"rivet_known: the part{indentD (note.getD asked)}\nwas not closed" do
         return (← close scope leaf facts).map fun why => m!"{note.getD asked}\nRead back,{why}"
@@ -443,6 +444,11 @@ meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := st
   unless failures.isEmpty do
     throwError "rivet_known: {failures.size} part(s) of{indentExpr wanted}\ndo not follow from what is known.\n\
       {MessageData.joinSep (failures.toList.map fun why => m!"• {why}") "\n"}"
+  let proof ← instantiateMVars work
+  if !trivial && !proof.hasMVar && !wanted.hasMVar then
+    start.assign (← mkAuxTheorem wanted (Lean.ShareCommon.shareCommon proof) (cache := false))
+  else
+    start.assign proof
 
 
 @[tactic rivetKnown] meta def evalRivetKnown : Tactic := fun _ => withMainContext <| reporting m!"rivet_known" do

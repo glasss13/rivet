@@ -32,20 +32,16 @@ meta partial def withoutRestatements : MessageData → MessageData
 meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
   -- A record is proved field by field, as a listed record is given field by field. `lia` reads `∧` itself.
   let type ← whnfR (← instantiateMVars (← getMainTarget))
+  let others := (← getGoals).tail
   if !type.isAppOf ``And && (← splits type) then
-    let others := (← getGoals).tail
     for field in ← (← getMainGoal).constructor do
       setGoals [field]
       arith stx
     setGoals others
     return
   let terms := if stx[1].isNone then #[] else stx[1][1].getSepArgs
-  let others := (← getGoals).tail
   let mut goal ← getMainGoal
-  let unlisted ← goal.withContext do
-    (← getLCtx).foldlM (init := #[]) fun unlisted decl => do
-      if decl.isImplementationDetail then return unlisted
-      return if ← isProp decl.type then unlisted.push decl.fvarId else unlisted
+  let original ← getLCtx
   let mut listed := #[]
   let mut given := #[]
   for term in terms do
@@ -61,14 +57,11 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
       let (fact, next) ← (← goal.assert (← mkFreshUserName `fact) partType part).intro1P
       given := given.push fact
       goal := next
-  -- Everything below works on a copy of the goal, and its proof is checked at once, as a lemma of its
-  -- own, not at the end of your theorem.
+  -- Check the arithmetic proof as a separate lemma under the same budget.
   let outer := goal
   let outerType ← goal.withContext do instantiateMVars (← goal.getType)
-  let copy ← goal.withContext do mkFreshExprSyntheticOpaqueMVar outerType
   let close : TacticM Unit := outer.withContext do
-    outer.assign (← mkAuxTheorem outerType (← instantiateMVars copy) (zetaDelta := true))
-  goal := copy.mvarId!
+    outer.assign (← mkAuxTheorem outerType (← instantiateMVars (mkMVar outer)) (zetaDelta := true))
   -- The goal and the facts it may use, read back and in the `rivet` set's form, as every value Rivet
   -- writes is.
   let rootBase ← `(Lean.Parser.Tactic.simpLemma| Rivet.Region.root_base)
@@ -81,7 +74,7 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
   let hidden ← goal.withContext do
     (← getLCtx).foldlM (init := #[]) fun hidden decl => do
       if decl.isImplementationDetail then return hidden
-      if unlisted.contains decl.fvarId then return hidden.push decl.fvarId
+      if original.contains decl.fvarId && (← isProp decl.type) then return hidden.push decl.fvarId
       let .forallE _ domain _ _ ← whnfR (← instantiateMVars decl.type) | return hidden
       return if (← isProp decl.type) && !(← isProp domain) then hidden.push decl.fvarId else hidden
   for fact in hidden.reverse do
@@ -90,7 +83,7 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
   let start ← IO.getNumHeartbeats
   let proved ← IO.mkRef false
   let attempt := withTheReader Core.Context
-    (fun context => { context.setOptions (Elab.async.set (maxHeartbeats.set context.options arithBudget) false) with
+    (fun context => { context.setOptions (maxHeartbeats.set context.options arithBudget) with
       initHeartbeats := start
       maxHeartbeats := arithBudget * 1000 })
     (do evalTactic (← `(tactic| lia +ac)); proved.set true; close)
@@ -116,7 +109,7 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
       -- What you may have meant to list: hypotheses about the goal's variables, registers and reads.
       let unused : MessageData ← outer.withContext do
         let atoms := (← atomsOf outerType) ++ (← atomsOf readType)
-        let related := (← scope.parts).filter fun (proof, part) =>
+        let related := scope.fields.filter fun (proof, part) =>
           !proof.hasAnyFVar (fun fact => given.contains fact || listed.any (·.containsFVar fact)) &&
             atoms.any fun atom => (part.find? (· == atom)).isSome
         if related.isEmpty then return m!""

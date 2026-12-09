@@ -54,7 +54,7 @@ abbrev Segment.bytes (segment : Segment) : Region :=
 
 def Segment.memory (segment : Segment) (file : Exe) : Memory := fun address =>
   let index := (address - segment.vaddr).toNat
-  if index < segment.filesz then Fin.ofNat 256 (file.u8 (segment.offset + index)) else 0
+  if Nat.blt index segment.filesz then Fin.ofNat 256 (file.u8 (segment.offset + index)) else 0
 
 def Segment.ascending (floor : Nat) : List Segment → Bool
   | [] => true
@@ -141,8 +141,9 @@ def Exe.phdr (file : Exe) (layout : Layout) : Option (BitVec 64) :=
 
 def Exe.code (file : Exe) (layout : Layout) : Code := fun address =>
   -- Compute the byte bounds directly: Region.root and Region.part are sealed for proof automation.
+  let a := address.toNat
   match layout.segments.find? fun s =>
-      s.executable && !s.writable && decide (s.vaddr.toNat ≤ address.toNat ∧ address.toNat < s.vaddr.toNat + s.memsz) with
+      s.executable && !s.writable && Nat.ble s.vaddr.toNat a && Nat.blt a (s.vaddr.toNat + s.memsz) with
   | some segment => some (segment.memory file address)
   | none => none
 
