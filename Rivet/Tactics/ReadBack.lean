@@ -31,7 +31,7 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
   if let some (earlier, fact) := history.equations[start]? then
     let motive ← withLocalDeclD `m (mkConst ``Memory) fun m => do mkLambdaFVars #[m] (← mkAppM ``Changes.Same #[c, memory, m])
     return ← mkEqMPR (← mkCongrArg motive fact) (← sameMemory scope c memory earlier)
-  if let some (earlier, base, length, bytes, fact?) ← store? history memory then
+  if let some (earlier, base, length, bytes, fact) ← store? history memory then
     let which := describeStore history memory length base
     let places ← scope.placements base length
     let some (first, _) := places[0]? | throwError "{← which}is not placed in a region."
@@ -41,9 +41,8 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
     let some (r, placed, inside) := found
       | throwError "{← which}is into `{first}`, which the change{indentExpr c}\ndoes not list. If the block does write it, list it."
     let rest ← sameMemory scope c earlier start
-    let proof ← mkAppOptM ``Changes.Same.store #[c, earlier, start, bytes, r, base, length, placed, inside, rest]
-    let some fact := fact? | return proof
-    return ← mkAppM ``Changes.Same.of_eq #[fact, proof]
+    return mkAppN (mkConst ``Changes.Same.store)
+      #[c, earlier, start, bytes, r, base, length, placed, inside, rest, memory, fact]
   if let some state := memory.app1? ``MachineState.memory then
     if let some (earlier, fact) := history.equations[memory]? then
       return ← mkAppM ``Changes.Same.of_eq #[fact, ← sameMemory scope c earlier start]

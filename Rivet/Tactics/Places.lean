@@ -34,7 +34,7 @@ meta partial def offset (pointer : Expr) : MetaM (Expr × Nat × Expr) := do
     unless width == 64 do return none
     let (base, bytes, proof) ← offset inner
     let total := sum bytes value.toNat % 2^64
-    return some (base, total, mkApp5 (mkConst law) inner base (mkNatLit bytes) proof literal)
+    return some (base, total, mkApp5 (mkConst law) inner base (mkRawNatLit bytes) proof literal)
   let found ← match_expr pointer with
     | HAdd.hAdd _ _ _ _ base literal => folded base literal ``Offset.add (· + ·)
     | HSub.hSub _ _ _ _ base literal => folded base literal ``Offset.sub (fun bytes value => bytes + (2^64 - value))
@@ -51,11 +51,12 @@ meta partial def offset (pointer : Expr) : MetaM (Expr × Nat × Expr) := do
 -- and the equation `pointer = other + BitVec.ofNat 64 distance`.
 meta def between? (pointer other : Expr) : MetaM (Option (Nat × Expr)) := do
   let (base, bytes, placed) ← offset pointer
+  if ← same base other then return some (bytes, placed)
   let (otherBase, otherBytes, otherPlaced) ← offset other
   unless ← same base otherBase do return none
   let distance := (bytes + (2^64 - otherBytes)) % 2^64
-  let proof := mkAppN (mkConst ``Offset.between) #[pointer, other, base, mkNatLit bytes, mkNatLit otherBytes,
-    placed, otherPlaced, mkNatLit distance, ← mkEqRefl (mkNatLit bytes)]
+  let proof := mkAppN (mkConst ``Offset.between) #[pointer, other, base, mkRawNatLit bytes, mkRawNatLit otherBytes,
+    placed, otherPlaced, mkRawNatLit distance, ← mkEqRefl (mkRawNatLit bytes)]
   return some (distance, proof)
 
 -- The regions a statement names.
@@ -88,7 +89,7 @@ meta partial def stem (r : Expr) : MetaM (Expr × Nat × Expr) := do
   if let some (parent, offset, length, inside) ← part? r then
     if let some bytes ← getNatValue? offset then
       let (root, before, at_) ← stem parent
-      let proof := mkApp7 (mkConst ``Region.At.part) parent root (mkNatLit before) at_ offset length inside
+      let proof := mkApp7 (mkConst ``Region.At.part) parent root (mkRawNatLit before) at_ offset length inside
       return (root, before + bytes, proof)
   return (r, 0, mkApp (mkConst ``Region.At.refl) r)
 
@@ -101,18 +102,18 @@ private meta def compareRanges (a b : Expr) (law : Name) (test : Nat → Nat →
   let (some (n, lengthA), some (m, lengthB)) := (← length? a, ← length? b) | return none
   let (some n, some m) := (← getNatValue? n, ← getNatValue? m) | return none
   unless test i n j m do return none
-  return some (mkAppN (mkConst law) #[a, b, stemA, mkNatLit i, mkNatLit j, mkNatLit n, mkNatLit m,
+  return some (mkAppN (mkConst law) #[a, b, stemA, mkRawNatLit i, mkRawNatLit j, mkRawNatLit n, mkRawNatLit m,
     atA, atB, lengthA, lengthB, reflBoolTrue])
 
 -- `a`'s bytes lie in `b`: two ranges of one region, by their numbers, or a part of a region inside `b`.
 meta partial def inside? (a b : Expr) : MetaM (Option Expr) := do
   if ← same a b then return some (mkApp (mkConst ``Region.Inside.refl) a)
-  if let some proof ← compareRanges a b ``Region.Inside.of_at (fun i n j m => j ≤ i && i + n ≤ j + m) then
-    return some proof
-  let some (parent, offset, length, inside) ← part? a | return none
-  let some rest ← inside? parent b | return none
-  let part := mkApp4 (mkConst ``Region.Inside.part) parent offset length inside
-  return some (mkApp5 (mkConst ``Region.Inside.trans) a parent b part rest)
+  if let some (parent, offset, length, inside) ← part? a then
+    let part := mkApp4 (mkConst ``Region.Inside.part) parent offset length inside
+    if ← same parent b then return some part
+    if let some rest ← inside? parent b then
+      return some (mkApp5 (mkConst ``Region.Inside.trans) a parent b part rest)
+  compareRanges a b ``Region.Inside.of_at (fun i n j m => j ≤ i && i + n ≤ j + m)
 
 -- A root is placed where it starts: the place for the root of each region.
 meta def rootPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
@@ -152,12 +153,12 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
     let some room := (← getNatValue? length) <|> (← getNatValue? (← whnfR length)) | continue
     let some (distance, place) ← between? pointer at_ | continue
     unless distance + bytes ≤ room do continue
-    let delta := mkNatLit distance
-    let positive := leProof (mkNatLit 1) size
-    let bounds := leProof (mkNatLit (distance + bytes)) length
+    let delta := mkRawNatLit distance
+    let positive := leProof (mkRawNatLit 1) size
+    let bounds := leProof (mkRawNatLit (distance + bytes)) length
     if let some filled ← fills? candidate length then
       let limit := mkApp4 (mkConst ``Region.Has.size_le) candidate at_ length proof
-      let inside := mkApp5 (mkConst ``Nat.le_trans) (mkNatLit (distance + bytes)) length
+      let inside := mkApp5 (mkConst ``Nat.le_trans) (mkRawNatLit (distance + bytes)) length
         (mkApp (mkConst ``Region.length) candidate) bounds limit
       let part := mkApp4 (mkConst ``Region.part) candidate delta size inside
       let exact := mkAppN (mkConst ``Region.Has.exact)
@@ -179,7 +180,7 @@ meta def has? (known : Array (Expr × Expr)) (r pointer size : Expr) : MetaM (Op
       return some (mkApp6 (mkConst ``Region.Has.inside) region r pointer size proof inside)
   let some (parent, offset, length, inside) ← part? r | return none
   unless (← getNatValue? length).any (0 < ·) && (← same length size) do return none
-  let positive := leProof (mkNatLit 1) length
+  let positive := leProof (mkRawNatLit 1) length
   for (proof, type) in known ++ (← rootPlaces #[parent]) do
     let_expr Region.Has candidate base filled := type | continue
     unless ← same candidate parent do continue
@@ -202,11 +203,11 @@ meta def equals (access : Expr) : MetaM Expr :=
 
 -- `0 < r.length`: a literal length, or a place of a literal number of bytes.
 meta def nonempty? (known : Array (Expr × Expr)) (r : Expr) : MetaM (Option Expr) := do
-  let positive := leProof (mkNatLit 1)
+  let positive := leProof (mkRawNatLit 1)
   if let some (length, law) ← length? r then
     if (← getNatValue? length).any (0 < ·) then
       let whole := mkApp (mkConst ``Region.length) r
-      return some (mkApp5 (mkConst ``Nat.lt_of_lt_of_eq) (mkNatLit 0) length whole (positive length) (← mkEqSymm law))
+      return some (mkApp5 (mkConst ``Nat.lt_of_lt_of_eq) (mkRawNatLit 0) length whole (positive length) (← mkEqSymm law))
   for (proof, type) in known do
     let_expr Region.Has region pointer size := type | continue
     unless (← getNatValue? size).any (0 < ·) && (← same region r) do continue
@@ -224,11 +225,11 @@ meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visitin
     return some proof
   for (proof, type) in known do
     let_expr Region.Apart first second := type | continue
-    if let (some left, some right) := (← inside? r first, ← inside? other second) then
-      return some (mkApp7 (mkConst ``Region.Apart.inside) r other first second proof left right)
-    if let (some left, some right) := (← inside? r second, ← inside? other first) then
-      let flipped := mkApp3 (mkConst ``Region.Apart.symm) first second proof
-      return some (mkApp7 (mkConst ``Region.Apart.inside) r other second first flipped left right)
+    for (a, b, flip) in [(first, second, false), (second, first, true)] do
+      let some left ← inside? r a | continue
+      let some right ← inside? other b | continue
+      let apart := if flip then mkApp3 (mkConst ``Region.Apart.symm) first second proof else proof
+      return some (mkApp7 (mkConst ``Region.Apart.inside) r other a b apart left right)
   if visiting.any fun (a, b) => (a == r && b == other) || (a == other && b == r) then return none
   let visiting := (r, other) :: visiting
   let free ← equals (mkConst ``Access.unmapped)

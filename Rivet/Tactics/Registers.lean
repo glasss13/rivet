@@ -120,6 +120,7 @@ meta partial def parts (proof type : Expr) (whole : Array Name := #[]) (also : A
 -- An `abbrev` applied to a state or to what a later state holds, unfolded where it is read back, so that
 -- what it reads is read back too and your facts reach inside it.
 meta def openAbbrev (later : Std.HashSet FVarId) : Simp.DSimproc := fun e => do
+  unless e.hasFVar do return .continue
   let some name := e.getAppFn.constName? | return .continue
   if (← isProjectionFn name) || !(← isReducible name) then return .continue
   let toState ← e.getAppArgs.anyM fun argument => do

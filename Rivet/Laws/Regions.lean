@@ -264,8 +264,10 @@ theorem of_eq {r : Region} {earlier middle later : Memory} (same : later = middl
 
 -- A store placed in a region apart from this one.
 theorem store {r other : Region} {earlier memory : Memory} {pointer : BitVec 64} {size : Nat}
-    (placed : other.Has pointer size) (apart : r.Apart other) (bytes : Memory) (rest : r.Same earlier memory) :
-    r.Same earlier (memory.storeBytes pointer size bytes) := by
+    (placed : other.Has pointer size) (apart : r.Apart other) (bytes : Memory) (rest : r.Same earlier memory)
+    (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
+    r.Same earlier later := by
+  subst later
   intro address inside
   have := placed.start
   have := placed.finish
@@ -313,8 +315,10 @@ theorem of_eq {c : Changes} {later middle earlier : Memory} (same : later = midd
 
 -- A store placed in a region the change covers.
 theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointer : BitVec 64} {size : Nat}
-    (placed : r.Has pointer size) (covers : Changes.Covers c r.range) (rest : Changes.Same c memory earlier) :
-    Changes.Same c (memory.storeBytes pointer size bytes) earlier := by
+    (placed : r.Has pointer size) (covers : Changes.Covers c r.range) (rest : Changes.Same c memory earlier)
+    (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
+    Changes.Same c later earlier := by
+  subst later
   intro address length misses fits
   obtain ⟨listed, member, low, high⟩ := covers
   have away : address.toNat + length ≤ r.base ∨ r.base + r.length ≤ address.toNat := by
