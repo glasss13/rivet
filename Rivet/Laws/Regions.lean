@@ -96,6 +96,11 @@ theorem Region.Has.part_at {r : Region} {pointer : BitVec 64} {size : Nat} (plac
 theorem Region.Apart.symm {first second : Region} (apart : first.Apart second) : second.Apart first :=
   Or.symm apart
 
+theorem Region.Has.size_le {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size) : size ≤ r.length := by
+  have := placed.start
+  have := placed.finish
+  omega
+
 theorem Region.Has.fits {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size) :
     pointer.toNat + size ≤ 2^64 := by
   have := r.fits
@@ -112,8 +117,8 @@ def Region.At (r stem : Region) (offset : Nat) : Prop := r.base = stem.base + of
 theorem Region.At.refl (r : Region) : Region.At r r 0 := (Nat.add_zero _).symm
 
 theorem Region.At.part {r stem : Region} {before : Nat} (at_ : Region.At r stem before) (offset length : Nat)
-    (inside : offset + length ≤ r.length) (sum : Nat) (same : before + offset = sum) :
-    Region.At (r.part offset length inside) stem sum := by
+    (inside : offset + length ≤ r.length) :
+    Region.At (r.part offset length inside) stem (before + offset) := by
   simp only [Region.At, Region.part_base] at *; omega
 
 theorem Region.Inside.refl (r : Region) : Region.Inside r r := ⟨Nat.le_refl _, Nat.le_refl _⟩
@@ -128,13 +133,15 @@ theorem Region.Inside.trans {a b c : Region} (first : Region.Inside a b) (second
 
 -- Two ranges of one region, compared by their numbers.
 theorem Region.Inside.of_at {a b stem : Region} {i j n m : Nat} (first : Region.At a stem i)
-    (second : Region.At b stem j) (length : a.length = n) (room : b.length = m) (fits : j ≤ i ∧ i + n ≤ j + m) :
+    (second : Region.At b stem j) (length : a.length = n) (room : b.length = m) (fits : decide (j ≤ i ∧ i + n ≤ j + m) = true) :
     Region.Inside a b := by
+  have := of_decide_eq_true fits
   simp only [Region.Inside, Region.At] at *; omega
 
 theorem Region.Apart.of_at {a b stem : Region} {i j n m : Nat} (first : Region.At a stem i)
-    (second : Region.At b stem j) (length : a.length = n) (room : b.length = m) (apart : i + n ≤ j ∨ j + m ≤ i) :
+    (second : Region.At b stem j) (length : a.length = n) (room : b.length = m) (apart : decide (i + n ≤ j ∨ j + m ≤ i) = true) :
     a.Apart b := by
+  have := of_decide_eq_true apart
   simp only [Region.Apart, Region.At] at *; omega
 
 theorem Region.Apart.inside {a b x y : Region} (apart : x.Apart y) (first : Region.Inside a x)
@@ -194,10 +201,7 @@ theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : B
   exact holds address within
 
 theorem Region.Has.nonempty {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
-    (positive : 0 < size) : 0 < r.length := by
-  have := placed.start
-  have := placed.finish
-  omega
+    (positive : 0 < size) : 0 < r.length := Nat.lt_of_lt_of_le positive (Region.Has.size_le placed)
 
 -- No byte of a free region is a byte of one whose every byte has an access the test allows of none.
 theorem Region.Apart.of_free {kernel : Kernel} {a b : Region} {test : Access → Bool} (free : kernel.Free a)
@@ -348,15 +352,13 @@ theorem refl (pointer : BitVec 64) : pointer = pointer + BitVec.ofNat 64 0 := by
 theorem literal (pointer : BitVec 64) : pointer = 0#64 + BitVec.ofNat 64 pointer.toNat := by simp
 
 theorem add {pointer base : BitVec 64} {offset : Nat} (placed : pointer = base + BitVec.ofNat 64 offset)
-    (literal : BitVec 64) (sum : Nat) (same : (offset + literal.toNat) % 2^64 = sum) :
-    pointer + literal = base + BitVec.ofNat 64 sum := by
-  subst placed same
+    (literal : BitVec 64) : pointer + literal = base + BitVec.ofNat 64 ((offset + literal.toNat) % 2^64) := by
+  subst placed
   bv_omega
 
 theorem sub {pointer base : BitVec 64} {offset : Nat} (placed : pointer = base + BitVec.ofNat 64 offset)
-    (literal : BitVec 64) (sum : Nat) (same : (offset + (2^64 - literal.toNat)) % 2^64 = sum) :
-    pointer - literal = base + BitVec.ofNat 64 sum := by
-  subst placed same
+    (literal : BitVec 64) : pointer - literal = base + BitVec.ofNat 64 ((offset + (2^64 - literal.toNat)) % 2^64) := by
+  subst placed
   bv_omega
 
 theorem between {pointer other base : BitVec 64} {offset otherOffset : Nat}

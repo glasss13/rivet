@@ -35,7 +35,7 @@ deriving instance ToExpr for Xmm
 deriving instance ToExpr for XmmOp
 deriving instance ToExpr for Op
 
-def prove (code address : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr)) := withTransparency .all do
+def prove (code : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr × Expr)) := withTransparency .all do
   let mut front : DecodeState := .opcode {}
   let mut seen : Array String := #[]
   for offset in [:15] do
@@ -46,7 +46,7 @@ def prove (code address : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × 
       return .error m!"rivet_step: no executable byte at 0x{hex bytePc} (fetching instruction at 0x{hex pc})"
     unless found.isAppOfArity ``Option.some 2 do
       return .error m!"rivet_step: could not evaluate code byte at 0x{hex bytePc} (is `code` concrete?)"
-    let some n ← getNatValue? (← whnf (← mkAppM ``Fin.val #[found.getArg! 1]))
+    let some n ← getNatValue? (← whnf (mkApp2 (mkConst ``Fin.val) (mkNatLit 256) (found.getArg! 1)))
       | return .error m!"rivet_step: could not evaluate code byte at 0x{hex bytePc} (is `code` concrete?)"
     seen := seen.push (if n < 16 then s!"0{hex n}" else hex n)
     match feed front (Fin.ofNat 256 n) with
@@ -57,8 +57,7 @@ def prove (code address : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × 
     | .done finish =>
       let op := finish (BitVec.ofNat 64 (pc + offset + 1))
       let result := toExpr (some (offset + 1, op))
-      let fetch := mkApp2 (mkConst ``Code.fetch) code address
-      return .ok (toExpr op, ← mkAuxTheorem (← mkEq fetch result) (← mkEqRefl result) (kind? := some `fetch))
+      return .ok (toExpr op, mkNatLit (offset + 1), ← mkEqRefl result)
   return .error m!"rivet_step: instruction at 0x{hex pc} exceeds 15 bytes"
 end
 

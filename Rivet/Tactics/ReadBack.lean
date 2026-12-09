@@ -434,7 +434,7 @@ meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := st
   let mut failures := #[]
   unless ← withReducible start.assumptionCore do
     let scope ← index
-    let facts ← scope.parts
+    let facts := scope.fields
     for (leaf, note) in ← leaves scope start do
       let asked ← leaf.withContext do addMessageContext m!"{← instantiateMVars (← leaf.getType)}"
       let failure ← reporting m!"rivet_known: the part{indentD (note.getD asked)}\nwas not closed" do
