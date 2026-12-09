@@ -158,6 +158,36 @@ theorem readBytes_succ (memory : Memory) (address : BitVec 64) (size : Nat) :
     ← Nat.shiftLeft_add_eq_or_of_lt (by omega), Nat.shiftLeft_eq]
   omega
 
+private theorem readBytes_add_toNat (memory : Memory) (address : BitVec 64) (first second : Nat) :
+    (readBytes memory address (first + second)).toNat =
+      (readBytes memory address first).toNat +
+        256 ^ first * (readBytes memory (address + BitVec.ofNat 64 first) second).toNat := by
+  induction first generalizing address with
+  | zero => simp [readBytes]
+  | succ first ih =>
+    rw [Nat.succ_add, readBytes_succ_toNat, readBytes_succ_toNat, ih (address + 1#64),
+      BitVec.add_assoc, BitVec.ofNat_add_ofNat, show 1 + first = first + 1 by omega,
+      Nat.pow_succ, Nat.mul_comm (256 ^ first) 256, Nat.mul_add, Nat.mul_assoc]
+    omega
+
+-- Any sub-range of a little-endian read is the corresponding bit-slice of the enclosing read.
+theorem readBytes_extract (memory : Memory) (address : BitVec 64) (offset size total : Nat)
+    (inside : offset + size ≤ total) :
+    readBytes memory (address + BitVec.ofNat 64 offset) size =
+      (readBytes memory address total).extractLsb' (8 * offset) (8 * size) := by
+  apply BitVec.eq_of_toNat_eq
+  have split : total = offset + (size + (total - (offset + size))) := by omega
+  have lowLt : (readBytes memory address offset).toNat < 256 ^ offset := by
+    simpa [Nat.pow_mul] using (readBytes memory address offset).isLt
+  have midLt : (readBytes memory (address + BitVec.ofNat 64 offset) size).toNat < 256 ^ size := by
+    simpa [Nat.pow_mul] using (readBytes memory (address + BitVec.ofNat 64 offset) size).isLt
+  have pos : 0 < 256 ^ offset := Nat.pow_pos (by omega)
+  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
+  rw [split, readBytes_add_toNat, readBytes_add_toNat, Nat.pow_mul, Nat.pow_mul]
+  change _ = (_ / 256 ^ offset) % 256 ^ size
+  rw [Nat.add_mul_div_left _ _ pos, Nat.div_eq_of_lt lowLt, Nat.zero_add,
+    Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt midLt]
+
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 

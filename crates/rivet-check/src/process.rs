@@ -139,10 +139,10 @@ fn starts(
     );
     let Some(auxv_base) = rsp
         .checked_add(8 * (argc + envc + 3))
-        .filter(|&end| end <= stack.end)
+        .filter(|&base| base.checked_add(16).is_some_and(|end| end <= stack.end))
     else {
         return Ok(Err(format!(
-            "tableFits: argc, {argc} argv and {envc} envp pointers and their NULLs at rsp {rsp:#x} pass the stack's end, {:#x}",
+            "tableFits: argc, {argc} argv and {envc} envp pointers, their NULLs, and auxv's terminator at rsp {rsp:#x} pass the stack's end, {:#x}",
             stack.end
         )));
     };

@@ -44,7 +44,7 @@ structure Starts (file : Exe) (layout : Layout) (args env : List (List (Fin 256)
   apart : ∀ segment ∈ layout.segments, stack.Apart segment.region
   stackWrites : s.kernel.Writes stack
   stackPages : stack.base % 4096 = 0 ∧ stack.length % 4096 = 0
-  tableFits : stack.Has (s.registers .rsp) (8 * (args.length + env.length + 3))
+  tableFits : stack.Has (s.registers .rsp) (8 * (args.length + env.length + 3) + 16)
   argcBound : args.length < 2^31
   argc : readBytes s.memory (s.registers .rsp) 8 = BitVec.ofNat 64 args.length
   argvNull : readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 1))) 8 = 0#64

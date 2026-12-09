@@ -8,8 +8,10 @@ meta import Lean
 namespace Rivet.Internal
 
 attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
-  BitVec.xor_self BitVec.and_self BitVec.setWidth_zero BitVec.sub_zero
-  and_self Bool.false_eq_true Bool.true_eq_false
+  BitVec.xor_self BitVec.and_self BitVec.sub_self BitVec.setWidth_zero BitVec.sub_zero
+  and_self or_false false_or or_true true_or and_true true_and and_false false_and
+  not_true_eq_false not_false_eq_true eq_self
+  Bool.false_eq_true Bool.true_eq_false
   decide_eq_true_eq decide_eq_false_iff_not beq_iff_eq beq_eq_false_iff_ne ne_eq Classical.not_not
   Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true BitVec.not_lt BitVec.not_le
   true_implies false_implies
@@ -37,15 +39,50 @@ simproc [rivet] natEq ((_ : Nat) = _) := fun e => do
   Lean.Meta.Simp.evalPropStep e (x = y)
 dsimproc [rivet] wordOfNat (BitVec.ofNat _ _) := BitVec.reduceOfNat
 dsimproc [rivet] wordAdd ((_ + _ : BitVec _)) := BitVec.reduceAdd
+dsimproc [rivet] wordSub ((_ - _ : BitVec _)) := BitVec.reduceSub
+dsimproc [rivet] wordMul ((_ * _ : BitVec _)) := BitVec.reduceMul
+dsimproc [rivet] wordAnd ((_ &&& _ : BitVec _)) := BitVec.reduceAnd
+dsimproc [rivet] wordOr ((_ ||| _ : BitVec _)) := BitVec.reduceOr
+dsimproc [rivet] wordXor ((_ ^^^ _ : BitVec _)) := BitVec.reduceXOr
+dsimproc [rivet] wordNot ((~~~ _ : BitVec _)) := BitVec.reduceNot
+dsimproc [rivet] wordNeg ((- _ : BitVec _)) := BitVec.reduceNeg
+dsimproc [rivet] wordShiftLeft ((_ <<< _ : BitVec _)) := BitVec.reduceHShiftLeft
+dsimproc [rivet] wordShiftLeft' ((_ <<< _ : BitVec _)) := BitVec.reduceHShiftLeft'
+dsimproc [rivet] wordShiftRight ((_ >>> _ : BitVec _)) := BitVec.reduceHShiftRight
+dsimproc [rivet] wordShiftRight' ((_ >>> _ : BitVec _)) := BitVec.reduceHShiftRight'
+dsimproc [rivet] wordSshiftRight (BitVec.sshiftRight _ _) := BitVec.reduceSShiftRight
+dsimproc [rivet] wordExtract (BitVec.extractLsb' _ _ _) := BitVec.reduceExtractLsb'
+dsimproc [rivet] wordAppend ((_ ++ _ : BitVec _)) := BitVec.reduceAppend
 dsimproc [rivet] wordSetWidth (BitVec.setWidth _ _) := BitVec.reduceSetWidth
 simproc [rivet] wordEq ((_ : BitVec _) = _) := BitVec.reduceEq
+simproc [rivet] wordLt ((_ : BitVec _) < _) := BitVec.reduceLT
+simproc [rivet] wordLe ((_ : BitVec _) ≤ _) := BitVec.reduceLE
 dsimproc [rivet] wordToInt (BitVec.toInt _) := BitVec.reduceToInt
+dsimproc [rivet] wordMsb (BitVec.msb _) := fun e => do
+  let_expr BitVec.msb _ v := e | return .continue
+  let some ⟨_, value⟩ ← Lean.Meta.getBitVecValue? v | return .continue
+  return .done (Lean.toExpr value.msb)
 attribute [rivet] BitVec.extractLsb'_eq_self
 
--- Literal displacements: `BitVec.ofInt 64 (-8)` becomes a subtraction of `8#64`, and a zero
--- displacement is dropped.
+-- Literal displacements: `BitVec.ofInt 64 (-8)` becomes a subtraction of `8#64` before `wordNeg`
+-- evaluates the negation, and a zero displacement is dropped.
 attribute [rivet] BitVec.ofInt_ofNat BitVec.ofInt_neg BitVec.add_neg_eq_sub
   BitVec.add_zero
+
+@[rivet ↓] theorem add_ofInt_neg (x : BitVec w) (n : Int) :
+    x + BitVec.ofInt w (-n) = x - BitVec.ofInt w n := by
+  rw [BitVec.ofInt_neg, BitVec.add_neg_eq_sub]
+@[rivet ↓] theorem add_ofInt_negSucc (x : BitVec w) (n : Nat) :
+    x + BitVec.ofInt w (Int.negSucc n) = x - BitVec.ofNat w (n + 1) := by
+  rw [← Int.neg_ofNat_succ, BitVec.ofInt_neg, BitVec.add_neg_eq_sub, BitVec.ofInt_natCast]
+@[rivet ↓] theorem sub_ofInt_neg (x : BitVec w) (n : Int) :
+    x - BitVec.ofInt w (-n) = x + BitVec.ofInt w n := by
+  rw [BitVec.ofInt_neg, BitVec.sub_eq_add_neg, BitVec.neg_neg]
+@[rivet ↓] theorem sub_ofInt_negSucc (x : BitVec w) (n : Nat) :
+    x - BitVec.ofInt w (Int.negSucc n) = x + BitVec.ofNat w (n + 1) := by
+  rw [← Int.neg_ofNat_succ, BitVec.ofInt_neg, BitVec.sub_eq_add_neg, BitVec.neg_neg, BitVec.ofInt_natCast]
+@[rivet ↓] theorem add_neg_sub (x y : BitVec w) : x + -y = x - y :=
+  BitVec.add_neg_eq_sub
 
 @[rivet] theorem le_and_ne_iff_lt {a b : BitVec w} : (b ≤ a ∧ ¬a = b) ↔ b < a := by
   bv_omega
@@ -117,26 +154,26 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
   grind
 
 @[rivet] theorem read_low_byte (register : BitVec 64) (value : BitVec 8) :
-    (register &&& ~~~255#64 ||| value.setWidth 64).setWidth 8 = value := by
+    (register &&& 0xffffffffffffff00#64 ||| value.setWidth 64).setWidth 8 = value := by
   ext i; simp
 @[rivet] theorem write_low_byte_twice (register : BitVec 64) (first second : BitVec 8) :
-    (register &&& ~~~255#64 ||| first.setWidth 64) &&& ~~~255#64 ||| second.setWidth 64 =
-      register &&& ~~~255#64 ||| second.setWidth 64 := by
+    (register &&& 0xffffffffffffff00#64 ||| first.setWidth 64) &&& 0xffffffffffffff00#64 ||| second.setWidth 64 =
+      register &&& 0xffffffffffffff00#64 ||| second.setWidth 64 := by
   ext i size
-  have mask : (~~~255#64 : BitVec 64)[i] = decide (8 ≤ i) := by
-    have : ∀ i (size : i < 64), (~~~255#64 : BitVec 64)[i] = decide (8 ≤ i) := by decide
+  have mask : (0xffffffffffffff00#64 : BitVec 64)[i] = decide (8 ≤ i) := by
+    have : ∀ i (size : i < 64), (0xffffffffffffff00#64 : BitVec 64)[i] = decide (8 ≤ i) := by decide
     exact this i size
   simp only [BitVec.getElem_or, BitVec.getElem_and, mask, BitVec.getElem_setWidth]
   by_cases high : 8 ≤ i <;> simp [high, BitVec.getLsbD_of_ge]
 @[rivet] theorem read_low_word (register : BitVec 64) (value : BitVec 16) :
-    (register &&& ~~~65535#64 ||| value.setWidth 64).setWidth 16 = value := by
+    (register &&& 0xffffffffffff0000#64 ||| value.setWidth 64).setWidth 16 = value := by
   ext i; simp
 @[rivet] theorem write_low_word_twice (register : BitVec 64) (first second : BitVec 16) :
-    (register &&& ~~~65535#64 ||| first.setWidth 64) &&& ~~~65535#64 ||| second.setWidth 64 =
-      register &&& ~~~65535#64 ||| second.setWidth 64 := by
+    (register &&& 0xffffffffffff0000#64 ||| first.setWidth 64) &&& 0xffffffffffff0000#64 ||| second.setWidth 64 =
+      register &&& 0xffffffffffff0000#64 ||| second.setWidth 64 := by
   ext i size
-  have mask : (~~~65535#64 : BitVec 64)[i] = decide (16 ≤ i) := by
-    have : ∀ i (size : i < 64), (~~~65535#64 : BitVec 64)[i] = decide (16 ≤ i) := by decide
+  have mask : (0xffffffffffff0000#64 : BitVec 64)[i] = decide (16 ≤ i) := by
+    have : ∀ i (size : i < 64), (0xffffffffffff0000#64 : BitVec 64)[i] = decide (16 ≤ i) := by decide
     exact this i size
   simp only [BitVec.getElem_or, BitVec.getElem_and, mask, BitVec.getElem_setWidth]
   by_cases high : 16 ≤ i <;> simp [high, BitVec.getLsbD_of_ge]
