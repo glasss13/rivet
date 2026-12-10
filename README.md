@@ -70,7 +70,7 @@ Each `rivet_step` executes one instruction. Memory is named regions, as the stat
 registers. The state also holds what the kernel keeps for the process, `s.kernel`: which addresses
 it may read and write. An instruction that touches memory must be placed in a region the kernel
 lets it read or write, here by `frame`, which places the 8 bytes `push` writes and the 8 bytes
-`ret` reads. No instruction changes the kernel, so what it allows at the start it allows at every step.
+`ret` reads. Ordinary instructions leave the kernel unchanged, so what it allows at the start it allows at every step.
 No instruction changes the code either, so every step decodes the bytes `loaded` says `s` holds.
 
 Rivet reads every value back to the block's start: a register through the steps that did not
@@ -99,7 +99,7 @@ cargo run -p rivet-import -- ./prog --namespace Sum --output Sum.lean
 
 The module contains the ELF pages, `Sum.file`, its checked `Sum.layout`, and `Sum.code`.
 Each loadable segment has aliases for its mapped pages and byte range. A theorem about the whole
-program is a block from a state Linux starts it in, `starts : Starts Sum.file Sum.layout args stack s`,
+program is a block from a state Linux starts it in, `starts : Starts Sum.file Sum.layout args env stack s`,
 with every change allowed: `Block s .all Q`. `Starts` says where the program is and that its code
 is in memory, so the proof begins with `rivet_step`.
 
