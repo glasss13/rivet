@@ -135,7 +135,7 @@ def validMove (destination source : Operand) : Bool :=
     | _, _ => source.width == some width
 
 inductive BinaryOp where
-  | add | sub | sbb | cmp | test | and | or | xor
+  | add | adc | sub | sbb | cmp | test | and | or | xor
   deriving DecidableEq
 
 def validBinary (operation : BinaryOp) (destination source : Operand) : Bool :=
@@ -176,6 +176,18 @@ def validCmpxchg (destination source : Operand) : Bool :=
   | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ => destination.width == source.width
   | _ => false
 
+-- A register destination wider than its source.
+def validMovsx (destination source : Operand) : Bool :=
+  match destination, source.width with
+  | .reg16 _, some .byte | .reg32 _, some .byte | .reg32 _, some .word => true
+  | .reg64 _, some .byte | .reg64 _, some .word | .reg64 _, some .dword => true
+  | _, _ => false
+
+-- A register base, and a register of its width or an immediate for the bit's index.
+def validBt (base index : Operand) : Bool :=
+  (match base with | .reg16 _ | .reg32 _ | .reg64 _ => true | _ => false) &&
+    match index with | .immediate _ => true | _ => index.width == base.width
+
 def validLea (destination : Operand) : Bool :=
   match destination with
   | .reg16 _ | .reg32 _ | .reg64 _ => true
@@ -190,7 +202,7 @@ inductive Op where
   | binary (operation : BinaryOp) (destination source : Operand)
   | lea (destination : Operand) (source : Address)
   | movzx (destination : Reg32) (source : Operand)
-  | movsxd (destination : Reg) (source : Operand)
+  | movsx (destination source : Operand)
   | mov (destination source : Operand)
   | shift (operation : ShiftOp) (destination count : Operand)
   | imul (destination source : Operand) (immediate : Option Int)
@@ -198,6 +210,7 @@ inductive Op where
   | div (source : Operand)
   | tzcnt (destination source : Operand)
   | bsr (destination source : Operand)
+  | bt (base index : Operand)
   | cmpxchg (destination source : Operand)
   | not (destination : Operand)
   | neg (destination : Operand)
@@ -211,6 +224,9 @@ inductive Op where
   | pop (destination : Reg)
   | call (target : Operand)
   | ret
+  | leave
+  | movs (width : Width) (repeated : Bool)
+  | stos (width : Width) (repeated : Bool)
   | syscall
   deriving DecidableEq
 

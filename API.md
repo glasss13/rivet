@@ -18,12 +18,13 @@ open Rivet
 
 ### `rivet_step`
 - Forms: `rivet_step`, `rivet_step as t`, `rivet_step if h`, `rivet_step as t if h`, `rivet_step to <addr>`, `rivet_step to <addr> as t`.
-- `jcc`, `cmpxchg` and `bsr` whose condition simplifies to `True`/`False` step without `if`; `to <addr>` stops before undecided ones and fallible syscalls.
+- `jcc`, `cmpxchg`, `bsr`, `rep stos` and `rep movs` whose condition simplifies to `True`/`False` step without `if`; `to <addr>` stops before undecided ones and fallible syscalls.
 - `as t` names the state `t` and equations `t_status`, `t_registers`, `t_memory`, `t_kernel`, `t_files`, `t_zeroFlag`, `t_carryFlag`, `t_signFlag`, `t_overflowFlag`, `t_xmmRegisters`, `t_code`. Unused prior states are auto-cleared.
 - Every store introduces `mₙ` and `mₙ_def : mₙ = m.storeBytes ...`.
-- Undecided `jcc` (`taken`/`fallthrough`), `cmpxchg` (`exchanged`/`failed`), `bsr` (`zero`/`found`) and fallible syscalls (`read`, `write`, `readv`, `writev`, `lseek`, `ioctl`, `mmap`, `mprotect`, `munmap`, `sched_getaffinity`) require `if h` (and only they allow it). Fallible syscalls bind fresh return variables (`rename_i ret`, `rename_i pos moved` or `rename_i written`). `mmap` zeroes outside existing regions, so its block needs `Changes.all`.
+- Undecided `jcc` (`taken`/`fallthrough`), `cmpxchg` (`exchanged`/`failed`), `bsr` (`zero`/`found`), `rep stos`/`rep movs` (`empty` when `rcx = 0`, else `stored`/`moved`) and fallible syscalls (`read`, `write`, `readv`, `writev`, `lseek`, `ioctl`, `mmap`, `mprotect`, `munmap`, `sched_getaffinity`) require `if h` (and only they allow it). Fallible syscalls bind fresh return variables (`rename_i ret`, `rename_i pos moved` or `rename_i written`). `mmap` zeroes outside existing regions, so its block needs `Changes.all`.
 - `syscall` dispatches on literal `rax` (`0` read, `1` write, `8` lseek, `9` mmap, `10` mprotect, `11` munmap, `16` ioctl, `19` readv, `20` writev, `158` arch_prctl, `204` sched_getaffinity, `218` set_tid_address, `231` exit_group); see `Rivet.Contract.sys*`.
 - `ret` and indirect `jmp`/`call` set `status` to a read value; if non-literal, state `have : t.status = .running <addr> := by ...` before stepping further.
+- `rep stos`/`rep movs` do one element per step and ask that all `rcx` elements left be placed (`r.Has rdi (rcx.toNat * 8)` for `q`); a step leaving `rcx` nonzero stays on the instruction, so `status` is `if rcx = 1 then <next> else <same>`.
 - Aligned XMM moves (`movaps`/`movdqa`) leave `p.toNat % 16 = 0` as a subgoal unless decided.
 
 ### `rivet_call`

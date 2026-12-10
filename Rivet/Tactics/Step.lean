@@ -66,7 +66,9 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
 meta def branches : List (Name × String × Name × Name) :=
   [(``Rivet.Contract.jcc, "a conditional jump", `taken, `fallthrough),
     (``Rivet.Contract.cmpxchg, "`cmpxchg`", `exchanged, `failed),
-    (``Rivet.Contract.bsr, "`bsr`", `zero, `found)]
+    (``Rivet.Contract.bsr, "`bsr`", `zero, `found),
+    (``Rivet.Contract.stos, "`rep stos`", `empty, `stored),
+    (``Rivet.Contract.movs, "`rep movs`", `empty, `moved)]
 
 -- A system call's operands, the contract's arguments between its address and its state: each is what
 -- the model computes from the state, the left side of one of the contract's hypotheses, read back.
@@ -436,7 +438,8 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   if let some condition := condition? then
     unless branch?.isSome || call?.isSome do
       throwError "rivet_step: `if {condition}` names a branch condition, and the instruction at \
-        0x{Fetch.hex pc} is neither a conditional jump, `cmpxchg`, `bsr` nor a system call that may fail"
+        0x{Fetch.hex pc} is neither a conditional jump, `cmpxchg`, `bsr`, `rep stos`, `rep movs` nor a system call \
+        that may fail"
   -- 1. The contract, with side conditions as goals; discharge what we can.
   let mut unsolved : Array MVarId := #[]
   -- Goals left open by earlier steps (unproved side conditions) stay open, after ours.

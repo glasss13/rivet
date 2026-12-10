@@ -174,6 +174,7 @@ private def BinaryOp.writes : BinaryOp → Bool
 private def BinaryOp.result (operation : BinaryOp) (left right : BitVec width) (carryIn : Bool) : BitVec width :=
   match operation with
   | .add => left + right
+  | .adc => left + right + (if carryIn then 1 else 0)
   | .sub | .cmp => left - right
   | .sbb => left - right - (if carryIn then 1 else 0)
   | .and | .test => left &&& right
@@ -183,6 +184,7 @@ private def BinaryOp.result (operation : BinaryOp) (left right : BitVec width) (
 private def BinaryOp.carry (operation : BinaryOp) (left right result : BitVec width) (carryIn : Bool) : Bool :=
   match operation with
   | .add => result < left
+  | .adc => result < left || (carryIn && result == left)
   | .sub | .cmp => left < right
   | .sbb => left < right || (carryIn && left == right)
   | _ => false
@@ -190,6 +192,7 @@ private def BinaryOp.carry (operation : BinaryOp) (left right result : BitVec wi
 private def BinaryOp.overflow (operation : BinaryOp) (left right result : BitVec width) (carryIn : Bool) : Bool :=
   match operation with
   | .add => left.saddOverflow right
+  | .adc => result.toInt != left.toInt + right.toInt + (if carryIn then 1 else 0)
   | .sub | .cmp => left.ssubOverflow right
   | .sbb => result.toInt != left.toInt - right.toInt - (if carryIn then 1 else 0)
   | _ => false
@@ -354,6 +357,16 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         signFlag := choice.signFlag
         overflowFlag := choice.overflowFlag }
     else { state with status := .fault }
+  -- The bit of the base at the index, modulo its width, goes to the carry.
+  | .bt base index =>
+    if validBt base index then
+      let width := (base.width.getD .qword).bits
+      let value := (state.readOperand64 base).setWidth width
+      next nextAddress { state with
+        carryFlag := value.getLsbD (((state.readOperand64 index).setWidth width).toNat % width)
+        signFlag := choice.signFlag
+        overflowFlag := choice.overflowFlag }
+    else { state with status := .fault }
   -- `rax` at the width compared with the destination, as `cmp`: equal, the source goes to the
   -- destination; not, the destination goes to `rax`. A memory destination is written either way.
   | .cmpxchg destination source =>
@@ -376,9 +389,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     if (source.width == some .byte || source.width == some .word) && state.canRead source then
       next nextAddress (state.write destination.parent (state.readOperand64 source))
     else { state with status := .fault }
-  | .movsxd destination source =>
-    if source.width == some .dword && state.canRead source then
-      next nextAddress (state.write destination ((state.readOperand64 source).setWidth 32 |>.signExtend 64))
+  | .movsx destination source =>
+    if validMovsx destination source && state.canRead source then
+      let width := (source.width.getD .qword).bits
+      next nextAddress (state.writeOperand64 destination (((state.readOperand64 source).setWidth width).signExtend 64))
     else { state with status := .fault }
   | .mov destination source =>
     if validMove destination source && state.canRead source && state.canWrite destination then
@@ -459,6 +473,41 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     if permits state.kernel Access.readable address 8 then
       { state.write .rsp (state.registers .rsp + 8#64) with
         status := .running (readBytes state.memory address 8) }
+    else { state with status := .fault }
+  | .leave =>
+    let address := state.registers .rbp
+    if permits state.kernel Access.readable address 8 then
+      next nextAddress ((state.write .rsp (address + 8#64)).write .rbp (readBytes state.memory address 8))
+    else { state with status := .fault }
+  -- One element from `rsi` to `rdi`, both moving on by its width: Rivet takes the direction flag
+  -- clear, as the ABI keeps it. `rep` does nothing while `rcx` is zero, and otherwise one element
+  -- per step, staying on the instruction while `rcx` is left nonzero, as a single-step trap sees it.
+  | .movs width repeated =>
+    let count := state.registers .rcx
+    let source := state.registers .rsi
+    let destination := state.registers .rdi
+    if repeated && count == 0 then next nextAddress state
+    else if permits state.kernel Access.readable source width.bytes &&
+        permits state.kernel Access.writable destination width.bytes then
+      let moved := ((state.writeMemory destination width (readBytes state.memory source width.bytes)).write
+        .rsi (source + BitVec.ofNat 64 width.bytes)).write .rdi (destination + BitVec.ofNat 64 width.bytes)
+      if !repeated then next nextAddress moved
+      else
+        let counted := moved.write .rcx (count - 1)
+        if count == 1 then next nextAddress counted else counted
+    else { state with status := .fault }
+  -- `rax` at the width stored to `rdi`, as `movs` stores.
+  | .stos width repeated =>
+    let count := state.registers .rcx
+    let destination := state.registers .rdi
+    if repeated && count == 0 then next nextAddress state
+    else if permits state.kernel Access.writable destination width.bytes then
+      let stored := (state.writeMemory destination width (state.registers .rax)).write
+        .rdi (destination + BitVec.ofNat 64 width.bytes)
+      if !repeated then next nextAddress stored
+      else
+        let counted := stored.write .rcx (count - 1)
+        if count == 1 then next nextAddress counted else counted
     else { state with status := .fault }
   | .syscall =>
     -- Linux `exit_group`, number 231: the process ends with the low byte of `rdi` as its exit code.

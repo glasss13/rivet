@@ -100,6 +100,18 @@ private theorem push_except (state : MachineState) (value : BitVec 64) :
     simp only [MachineState.write, MachineState.writeMemory, Memory.storeBytes, Width.bytes]
     split <;> first | omega | rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
+-- A store of the width at `pointer`, and writes to the registers listed.
+private theorem stored_except (state t : MachineState) (pointer : BitVec 64) (width : Width) (value : BitVec n)
+    (written : List Reg) (registers : ∀ register, register ∉ written → t.registers register = state.registers register)
+    (memory : t.memory = (state.writeMemory pointer width value).memory) (xmm : t.xmmRegisters = state.xmmRegisters)
+    (kernel : t.kernel = state.kernel) (files : t.files = state.files) :
+    t.ExceptCode state { registers := written, memory := [(pointer.toNat, pointer.toNat + width.bytes)] } := fun code =>
+  ⟨fun _ => registers, fun _ _ _ => xmm ▸ rfl, fun _ address size away fits => memory ▸ Internal.readBytes_congr (fits := fits)
+    fun other low high => by
+    have := away _ List.mem_cons_self
+    simp only [MachineState.writeMemory, Memory.storeBytes]
+    split <;> first | omega | rfl, fun _ _ => kernel, fun _ _ => files, code⟩
+
 private theorem writeOperand_except (state : MachineState) (width : Width) (destination : Operand)
     (value : BitVec width.bits) :
     (state.writeOperand width destination value).ExceptCode state (destination.changes state) := by
@@ -211,31 +223,59 @@ theorem Contract.movzx (address : BitVec 64) (destination : Reg32) (source : Ope
     rcases valid with rfl | rfl <;> cases source <;> simp_all [MachineState.readOperand64]
   simp [stepOp, encoded, readable, next, MachineState.write, MachineState.readOperand, extended]
 
-private theorem signExtend_eq_add (value : BitVec 32) :
-    value.signExtend 64 = value.setWidth 64 + if value < 0x80000000#32 then 0#64 else 0xFFFFFFFF00000000#64 := by
+private theorem signExtend_eq_add (value : BitVec w) (positive : 0 < w) (wider : w ≤ v) :
+    value.signExtend v = value.setWidth v +
+      if value < BitVec.ofNat w (2 ^ (w - 1)) then 0 else BitVec.ofNat v (2 ^ v - 2 ^ w) := by
   apply BitVec.eq_of_toNat_eq
+  have half : 2 ^ (w - 1) < 2 ^ w := Nat.pow_lt_pow_right (by decide) (by omega)
+  have below : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by decide) wider
   have small := value.isLt
-  rw [BitVec.toNat_signExtend, BitVec.msb_eq_decide, BitVec.toNat_add]
-  simp only [BitVec.lt_def]
-  split <;> split <;> simp_all <;> omega
+  rw [BitVec.toNat_signExtend, BitVec.msb_eq_decide, BitVec.toNat_add, BitVec.toNat_setWidth,
+    Nat.mod_eq_of_lt (by omega : value.toNat < 2 ^ v)]
+  simp only [BitVec.lt_def, BitVec.toNat_ofNat, Nat.mod_eq_of_lt half]
+  by_cases high : 2 ^ (w - 1) ≤ value.toNat
+  · simp only [high, Nat.not_lt.mpr high, decide_true, ite_true, ite_false, BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt (by omega : 2 ^ v - 2 ^ w < 2 ^ v)]
+    rw [Nat.mod_eq_of_lt (by omega)]
+  · simp [high, Nat.lt_of_not_le high, Nat.mod_eq_of_lt (by omega : value.toNat < 2 ^ v)]
 
-theorem Contract.movsxd (address : BitVec 64) (destination : Reg) (source : Operand)
+private theorem setWidth_signExtend (value : BitVec w) (narrower : v ≤ 64) :
+    (value.signExtend 64).setWidth v = value.signExtend v := by
+  ext i inside
+  simp [BitVec.getElem_signExtend, BitVec.getElem_setWidth, show i < 64 by omega]
+
+-- The source sign-extended to the destination's width.
+theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
-    (fetched : InstructionAt initial.code address length (.movsxd destination source))
-    (valid : source.width = some .dword)
+    (fetched : InstructionAt initial.code address length (.movsx destination source))
+    (width : Width := match source.width with
+      | some width => width
+      | none => .qword)
+    (target : Width := match destination.width with
+      | some width => width
+      | none => .qword)
+    (hasWidth : source.width = some width)
+    (hasTarget : destination.width = some target)
+    (valid : validMovsx destination source = true)
     (readable : initial.canRead source = true) :
-    let value := initial.readOperand .dword source
-    Block initial { registers := [destination] } (· = { initial.write destination
-        (value.setWidth 64 + if value < 0x80000000#32 then 0#64 else 0xFFFFFFFF00000000#64) with
+    let value := initial.readOperand width source
+    Block initial (destination.changes initial) (· = { initial.writeOperand target destination
+        (value.setWidth target.bits + if value < BitVec.ofNat width.bits (2 ^ (width.bits - 1)) then 0
+          else BitVec.ofNat target.bits (2 ^ target.bits - 2 ^ width.bits)) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   intro value
-  rw [← signExtend_eq_add]
-  apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
+  have wider : width.bits ≤ target.bits ∧ target.bits ≤ 64 := by
+    cases destination <;> cases width <;> simp_all [validMovsx, Operand.width] <;> subst target <;> decide
+  rw [← signExtend_eq_add _ (by cases width <;> decide) wider.1]
+  apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
   intro choice
   rw [one fetched location choice]
-  simp [stepOp, valid, readable, next, MachineState.write, MachineState.readOperand, value]
+  simp only [stepOp, valid, readable, Bool.and_self, ite_true]
+  rw [hasWidth]
+  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, value]
+  rw [← setWidth_signExtend _ wider.2, MachineState.writeOperand64_setWidth initial destination _ hasTarget]
 
 -- Interpreter plumbing is shared privately; public rules expose opcode semantics.
 private theorem binary (operation : BinaryOp) (address : BitVec 64)
@@ -293,6 +333,30 @@ theorem Contract.add (address : BitVec 64) (destination source : Operand)
       carryFlag := result < left, overflowFlag := left.saddOverflow right,
       signFlag := result.msb }) := by
   exact binary .add address destination source initial width location fetched hasWidth valid
+      leftReadable rightReadable writable
+
+theorem Contract.adc (address : BitVec 64) (destination source : Operand)
+    (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.binary .adc destination source))
+    (width : Width := match destination.width with
+      | some width => width
+      | none => .qword)
+    (hasWidth : destination.width = some width)
+    (valid : validBinary .adc destination source = true)
+    (leftReadable : initial.canRead destination = true)
+    (rightReadable : initial.canRead source = true)
+    (writable : initial.canWrite destination = true) :
+    let left := initial.readOperand width destination
+    let right := initial.readOperand width source
+    let result := left + right + (if initial.carryFlag then 1#width.bits else 0#width.bits)
+    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+      status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
+      carryFlag := result < left || (initial.carryFlag && result == left),
+      overflowFlag := result.toInt != left.toInt + right.toInt + (if initial.carryFlag then 1 else 0),
+      signFlag := result.msb }) := by
+  exact binary .adc address destination source initial width location fetched hasWidth valid
       leftReadable rightReadable writable
 
 theorem Contract.sub (address : BitVec 64) (destination source : Operand)
@@ -607,6 +671,28 @@ theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
 
 -- `rax` at the width against the destination, as `cmp`. Equal, the source goes to the destination;
 -- not, the destination goes to `rax`.
+-- The bit of the base at the index, modulo the base's width, goes to the carry. `zeroFlag` stays.
+theorem Contract.bt (address : BitVec 64) (base index : Operand) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.bt base index))
+    (width : Width := match base.width with
+      | some width => width
+      | none => .qword)
+    (hasWidth : base.width = some width)
+    (valid : validBt base index = true) :
+    Block initial {} (fun final => ∃ sign overflow : Bool, final = { initial with
+      status := .running (address + BitVec.ofNat 64 length)
+      carryFlag := (initial.readOperand width base).getLsbD ((initial.readOperand width index).toNat % width.bits)
+      signFlag := sign, overflowFlag := overflow }) := by
+  apply Block.of_step (by rintro _ ⟨_, _, rfl⟩; exact except_congr fun _ => Internal.MachineState.Except.refl)
+  intro choice
+  refine ⟨choice.signFlag, choice.overflowFlag, ?_⟩
+  rw [one fetched location choice]
+  simp only [stepOp, valid, ite_true]
+  rw [hasWidth]
+  simp only [Option.getD_some, next, MachineState.readOperand]
+
 theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)
     {length : Nat}
@@ -922,6 +1008,117 @@ theorem Contract.ret (address : BitVec 64) (initial : MachineState)
   intro choice
   rw [one fetched location choice]
   simp_all [MachineState.write, stepOp]
+
+-- `mov rsp, rbp`, then `pop rbp`.
+theorem Contract.leave (address : BitVec 64) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .leave)
+    (readable : permits initial.kernel Access.readable (initial.registers .rbp) 8 = true) :
+    Block initial { registers := [.rsp, .rbp] } (· = {
+      (initial.write .rsp (initial.registers .rbp + 8#64)).write .rbp
+        (readBytes initial.memory (initial.registers .rbp) 8) with
+      status := .running (address + BitVec.ofNat 64 length) }) := by
+  apply Block.of_step (by rintro _ rfl; exact except_congr (write_write_except _ _ _ _ _))
+  intro choice
+  rw [one fetched location choice]
+  simp [stepOp, readable, next, MachineState.write]
+
+private theorem permits_prefix (allowed : permits kernel test base size = true) (within : part ≤ size) :
+    permits kernel test base part = true := by
+  rw [Internal.permits_iff] at *
+  exact ⟨by omega, fun address low high => allowed.2 address low (by omega)⟩
+
+-- What one element of `stos` or `movs` asks: with `rep`, `rcx` of them are left.
+private theorem permits_element {width : Width} (allowed : permits kernel test base
+      ((if repeated then count.toNat else 1) * width.bytes) = true)
+    (left : ¬(repeated = true ∧ count = 0#64)) : permits kernel test base width.bytes = true := by
+  refine permits_prefix allowed ?_
+  have : 0 < count.toNat ∨ repeated = false := by
+    cases repeated <;> simp_all [← BitVec.toNat_inj]
+    omega
+  split <;> rcases this with _ | _ <;> simp_all
+  exact Nat.le_mul_of_pos_left _ ‹_›
+
+-- `rax` at the width stored to `rdi`, which moves on by the width. With `rep`, nothing happens while
+-- `rcx` is zero, and otherwise each step stores one element and counts it off `rcx`, staying on the
+-- instruction until `rcx` is zero; its precondition covers the `rcx` elements left.
+theorem Contract.stos (address : BitVec 64) (width : Width) (repeated : Bool) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.stos width repeated))
+    (writable : permits initial.kernel Access.writable (initial.registers .rdi)
+      ((if repeated then (initial.registers .rcx).toNat else 1) * width.bytes) = true) :
+    let count := initial.registers .rcx
+    let pointer := initial.registers .rdi
+    let stored := (initial.writeMemory pointer width (initial.registers .rax)).write .rdi
+      (pointer + BitVec.ofNat 64 width.bytes)
+    Block initial { registers := [.rdi, .rcx], memory := [(pointer.toNat, pointer.toNat + width.bytes)] }
+      (· = if repeated = true ∧ count = 0#64 then { initial with status := .running (address + BitVec.ofNat 64 length) }
+        else if repeated then { stored.write .rcx (count - 1#64) with
+          status := .running (if count = 1#64 then address + BitVec.ofNat 64 length else address) }
+        else { stored with status := .running (address + BitVec.ofNat 64 length) }) := by
+  intro count pointer stored
+  apply Block.of_step (by
+    rintro _ rfl
+    split
+    · exact except_congr fun _ => Internal.MachineState.Except.refl
+    · split
+      · exact except_congr (stored_except _ (stored.write .rcx (count - 1#64)) _ _ _ _
+          (fun _ out => by simp_all [stored, MachineState.write, MachineState.writeMemory]) rfl rfl rfl rfl)
+      · exact except_congr (stored_except _ stored _ _ _ _
+          (fun _ out => by simp_all [stored, MachineState.write, MachineState.writeMemory]) rfl rfl rfl rfl))
+  intro choice
+  rw [one fetched location choice]
+  by_cases empty : repeated = true ∧ count = 0#64
+  · simp [stepOp, empty, count, next]
+  · have element := permits_element writable empty
+    simp only [stepOp, Bool.and_eq_true, beq_iff_eq, empty, ↓reduceIte, element, stored, pointer, count, next]
+    cases repeated
+    · rfl
+    · have left : initial.registers .rcx ≠ 0#64 := fun zero => empty ⟨rfl, zero⟩
+      by_cases one : initial.registers .rcx = 1#64 <;> simp [one, left, location, MachineState.write, MachineState.writeMemory]
+
+-- One element from `rsi` to `rdi`, both moving on by the width; `rep` as for `stos`.
+theorem Contract.movs (address : BitVec 64) (width : Width) (repeated : Bool) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.movs width repeated))
+    (readable : permits initial.kernel Access.readable (initial.registers .rsi)
+      ((if repeated then (initial.registers .rcx).toNat else 1) * width.bytes) = true)
+    (writable : permits initial.kernel Access.writable (initial.registers .rdi)
+      ((if repeated then (initial.registers .rcx).toNat else 1) * width.bytes) = true) :
+    let count := initial.registers .rcx
+    let pointer := initial.registers .rdi
+    let source := initial.registers .rsi
+    let stored := ((initial.writeMemory pointer width (readBytes initial.memory source width.bytes)).write .rsi
+      (source + BitVec.ofNat 64 width.bytes)).write .rdi (pointer + BitVec.ofNat 64 width.bytes)
+    Block initial { registers := [.rsi, .rdi, .rcx], memory := [(pointer.toNat, pointer.toNat + width.bytes)] }
+      (· = if repeated = true ∧ count = 0#64 then { initial with status := .running (address + BitVec.ofNat 64 length) }
+        else if repeated then { stored.write .rcx (count - 1#64) with
+          status := .running (if count = 1#64 then address + BitVec.ofNat 64 length else address) }
+        else { stored with status := .running (address + BitVec.ofNat 64 length) }) := by
+  intro count pointer source stored
+  apply Block.of_step (by
+    rintro _ rfl
+    split
+    · exact except_congr fun _ => Internal.MachineState.Except.refl
+    · split
+      · exact except_congr (stored_except _ (stored.write .rcx (count - 1#64)) _ _ _ _
+          (fun _ out => by simp_all [stored, MachineState.write, MachineState.writeMemory]) rfl rfl rfl rfl)
+      · exact except_congr (stored_except _ stored _ _ _ _
+          (fun _ out => by simp_all [stored, MachineState.write, MachineState.writeMemory]) rfl rfl rfl rfl))
+  intro choice
+  rw [one fetched location choice]
+  by_cases empty : repeated = true ∧ count = 0#64
+  · simp [stepOp, empty, count, next]
+  · have element := permits_element writable empty
+    simp only [stepOp, Bool.and_eq_true, beq_iff_eq, empty, ↓reduceIte, permits_element readable empty, element,
+      Bool.and_self, stored, source, pointer, count, next]
+    cases repeated
+    · rfl
+    · have left : initial.registers .rcx ≠ 0#64 := fun zero => empty ⟨rfl, zero⟩
+      by_cases one : initial.registers .rcx = 1#64 <;> simp [one, left, location, MachineState.write, MachineState.writeMemory]
 
 theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
     {length : Nat}
