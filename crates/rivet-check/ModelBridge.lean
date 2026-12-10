@@ -73,10 +73,12 @@ structure Snapshot where
   writes : Array (Nat × Nat)
   deriving BEq, FromJson, ToJson
 
--- The memory Linux mapped, the state it started in, the state it reached after each instruction,
--- the full map after any mapping syscall, and the bytes it gave descriptor 0 to read.
+-- The memory Linux mapped, where the program break started, the state it started in, the state it
+-- reached after each instruction, the full map after any mapping syscall, and the bytes it gave
+-- descriptor 0 to read.
 structure Request where
   mappings : Array Mapping
+  startBreak : BitVec 64
   start : Snapshot
   steps : Array Snapshot
   maps : Array (Nat × Array Mapping)
@@ -117,7 +119,8 @@ def snapshot (state : MachineState) (writes : Array (Nat × Nat)) : Snapshot whe
 @[inline] def Mapping.holds (mapping : Mapping) (address : BitVec 64) : Bool :=
   mapping.base ≤ address.toNat && address.toNat < mapping.base + mapping.bytes.size
 
-def machine (mappings : Array Mapping) (observed : Snapshot) (files : BitVec 32 → File) : MachineState where
+def machine (mappings : Array Mapping) (breakStart programBreak : BitVec 64) (observed : Snapshot)
+    (files : BitVec 32 → File) : MachineState where
   registers register := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
   xmmRegisters register := BitVec.ofNat 128
     (observed.xmmRegisters[xmmOrder.toList.idxOf register]!.foldr (fun word value => word + 2^32 * value) 0)
@@ -129,7 +132,7 @@ def machine (mappings : Array Mapping) (observed : Snapshot) (files : BitVec 32 
   memory address := mappings.foldl (init := Fin.ofNat 256 0xa5) fun byte mapping =>
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
-    if mapping.holds address then mapping.access else access⟩
+    if mapping.holds address then mapping.access else access, breakStart, programBreak⟩
   files
   status := observed.status.toExecution
 
@@ -195,7 +198,7 @@ def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
   -- Linux's descriptors 0, 1 and 2 are files in memory (`memfd_create`); no other is open.
-  let mut current := machine mappings request.start fun descriptor =>
+  let mut current := machine mappings request.startBreak request.startBreak request.start fun descriptor =>
     if descriptor == 0#32 then .regular stdin 0
     else if descriptor == 1#32 || descriptor == 2#32 then .regular [] 0
     else .stream [] []
@@ -221,7 +224,7 @@ def evaluate (request : Request) : Outcome := Id.run do
       mismatch := some { step := index, model, decoded := outcome != .rejected, memory }
       break
     mappings := settled
-    current := machine mappings model next.files
+    current := machine mappings next.kernel.breakStart next.kernel.programBreak model next.files
   let contents : File → List Nat
     | .regular bytes _ | .stream _ bytes => bytes.map (·.val)
   return { mismatch

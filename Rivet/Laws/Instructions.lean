@@ -9,9 +9,9 @@ import all Rivet.Laws.Block
 -- Instruction contracts: one `Block` per modeled operation, proved against `step`. The contract for
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
 -- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
--- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysArchPrctl`, `Contract.sysSetTidAddress`,
--- `Contract.sysIoctl`, `Contract.sysReadv`, `Contract.sysWritev`, `Contract.sysLseek` or
--- `Contract.sysSchedGetaffinity`.
+-- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysBrk`, `Contract.sysArchPrctl`,
+-- `Contract.sysSetTidAddress`, `Contract.sysIoctl`, `Contract.sysReadv`, `Contract.sysWritev`,
+-- `Contract.sysLseek` or `Contract.sysSchedGetaffinity`.
 @[expose] public section
 namespace Rivet
 
@@ -669,8 +669,6 @@ theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
   simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, toNat_beq_zero]
   by_cases zero : (initial.readOperand64 source).setWidth width.bits = 0#width.bits <;> simp [zero]
 
--- `rax` at the width against the destination, as `cmp`. Equal, the source goes to the destination;
--- not, the destination goes to `rax`.
 -- The bit of the base at the index, modulo the base's width, goes to the carry. `zeroFlag` stays.
 theorem Contract.bt (address : BitVec 64) (base index : Operand) (initial : MachineState)
     {length : Nat}
@@ -693,6 +691,8 @@ theorem Contract.bt (address : BitVec 64) (base index : Operand) (initial : Mach
   rw [hasWidth]
   simp only [Option.getD_some, next, MachineState.readOperand]
 
+-- `rax` at the width against the destination, as `cmp`. Equal, the source goes to the destination;
+-- not, the destination goes to `rax`.
 theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)
     {length : Nat}
@@ -1242,17 +1242,24 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [readReturns, or_assoc, BitVec.le_def, ← BitVec.toNat_inj]
 
--- Private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS`), zeroed, at an address Linux picks.
-theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (initial : MachineState)
+-- Private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS`), zeroed, at an address Linux picks; or,
+-- `fixed` (`MAP_FIXED`), at `rdi`, in place of what was there, which must not be code.
+theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (fixed : Bool) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 9#64)
-    (flags : initial.registers .r10 = 0x22#64)
+    (flags : (if initial.registers .r10 == 0x22#64 then some false
+      else if initial.registers .r10 == 0x32#64 then some true else none) = some fixed)
     (protection : Access.ofProtection (initial.registers .rdx) = some access)
-    (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size) :
+    (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size)
+    (plain : permits initial.kernel (fun access => !access.executable) (initial.registers .rdi)
+      (if fixed then size else 0) = true) :
     Block initial .all (fun final =>
-      (∃ rcx r11 returned, (initial.kernel.Mapped returned size ∧ (initial.registers .r9 &&& 4095#64) = 0#64) ∧
+      (∃ rcx r11 returned,
+        ((if fixed then returned = initial.registers .rdi ∧ 0 < size ∧ 4096 ≤ returned.toNat ∧
+            returned.toNat % 4096 = 0 ∧ returned.toNat + size ≤ 2^63
+          else initial.kernel.Mapped returned size) ∧ (initial.registers .r9 &&& 4095#64) = 0#64) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes returned size (fun _ => 0)
           kernel := initial.kernel.setAccess returned size access
@@ -1263,20 +1270,28 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (i
   apply Block.of_step fun _ _ code => Internal.MachineState.Except.all code
   intro choice
   rw [one fetched location choice]
-  simp only [stepOp, number, flags, protection, sized, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-  by_cases allowed : mmapReturns initial.kernel size (initial.registers .r9) choice.returned
+  have r10 : (initial.registers .r10 == 0x32#64) = fixed ∧ (initial.registers .r10 == 0x22#64 || fixed) = true := by
+    revert flags
+    split <;> simp_all <;> split <;> simp_all
+  have kept : (fixed && mmapFits size (initial.registers .r9) (initial.registers .rdi) &&
+      !permits initial.kernel (fun access => !access.executable) (initial.registers .rdi) size) = false := by
+    cases fixed <;> simp_all
+  simp only [stepOp, number, r10, protection, sized, kept, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  by_cases allowed :
+      mmapReturns initial.kernel fixed (initial.registers .rdi) size (initial.registers .r9) choice.returned
   · by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [allowed, failed]⟩
     · simp only [allowed, failed, ↓reduceIte]
-      simp [mmapReturns, failed] at allowed
-      obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, free⟩ := allowed
-      obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp free
-      exact .inl ⟨choice.rcx, choice.r11, choice.returned,
-        ⟨⟨positive, low, aligned, below, fun other inside => by
-          simpa [Region.root_base, Region.root_length] using unmapped other inside.1 inside.2⟩,
-          offsetAligned⟩, rfl⟩
-  · simp only [allowed, Bool.false_eq_true, ↓reduceIte]
-    split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
+      simp [mmapReturns, mmapFits, failed] at allowed
+      obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, landed⟩ := allowed
+      refine .inl ⟨choice.rcx, choice.r11, choice.returned, ⟨?_, offsetAligned⟩, rfl⟩
+      cases fixed
+      · obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp (by simpa using landed)
+        exact ⟨positive, low, aligned, below, fun other inside => by
+          simpa [Region.root_base, Region.root_length] using unmapped other inside.1 inside.2⟩
+      · exact ⟨by simpa using landed, positive, low, aligned, below⟩
+  · cases fixed <;> simp only [allowed, Bool.false_eq_true, ↓reduceIte] <;>
+      split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
 
 theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : MachineState)
     {length : Nat}
@@ -1339,6 +1354,49 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : Machine
   by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
+
+-- The program break moves to `rdi`, never below where it started: the pages between the two breaks are
+-- zeroed, and mapped, where nothing was, when it grows, or unmapped when it shrinks. Or it stays.
+theorem Contract.sysBrk (address : BitVec 64) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 12#64) :
+    let target := initial.registers .rdi
+    let current := initial.kernel.programBreak
+    let oldPage := (current.toNat + 4095) / 4096 * 4096
+    let newPage := (target.toNat + 4095) / 4096 * 4096
+    Block initial .all (fun final =>
+      (∃ rcx r11 base size access,
+        (initial.kernel.breakStart ≤ target ∧ newPage ≤ 2^63 ∧
+          ((oldPage ≤ newPage ∧ base = BitVec.ofNat 64 oldPage ∧ size = newPage - oldPage ∧ access = .readWrite ∧
+              ∃ fit, initial.kernel.Free (Region.root base size fit)) ∨
+            (newPage < oldPage ∧ oldPage ≤ 2^63 ∧ base = BitVec.ofNat 64 newPage ∧ size = oldPage - newPage ∧
+              access = .unmapped))) ∧
+        final = { ((initial.write .rax target).write .rcx rcx).write .r11 r11 with
+          memory := initial.memory.storeBytes base size (fun _ => 0)
+          kernel := (initial.kernel.setBreak target).setAccess base size access
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11,
+        final = { ((initial.write .rax current).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step fun _ _ code => Internal.MachineState.Except.all code
+  intro choice
+  rw [one fetched location choice]
+  simp only [stepOp, number, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  by_cases grows : (initial.kernel.programBreak.toNat + 4095) / 4096 * 4096 ≤
+      ((initial.registers .rdi).toNat + 4095) / 4096 * 4096 <;>
+    simp only [grows, Nat.min_def, Nat.max_def, ↓reduceIte] <;> split <;>
+    try exact .inr ⟨choice.rcx, choice.r11, rfl⟩
+  all_goals
+    rename_i moves
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at moves
+    obtain ⟨⟨⟨low, below⟩, returned⟩, moves⟩ := moves
+    refine .inl ⟨choice.rcx, choice.r11, ?_⟩
+  · obtain ⟨fit, free⟩ := Internal.permits_iff.mp moves
+    refine ⟨_, _, .readWrite, ⟨low, below, .inl ⟨trivial, rfl, rfl, rfl, fit, fun other inside => ?_⟩⟩, rfl⟩
+    simpa [Region.root_base, Region.root_length] using free other inside.1 inside.2
+  · exact ⟨_, _, .unmapped, ⟨low, below, .inr ⟨by omega, moves.1, rfl, rfl, rfl⟩⟩, rfl⟩
 
 -- `ARCH_SET_FS`: the `%fs:` base becomes `rsi`, an address below Linux's `TASK_SIZE_MAX`.
 theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)

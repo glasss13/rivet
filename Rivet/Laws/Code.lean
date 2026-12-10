@@ -112,18 +112,34 @@ private theorem Kept.ite {c : Prop} [Decidable c] {t u s : MachineState} (yes : 
 private theorem noExec (protection : Access.ofProtection p = some access) : access.executable = false := by
   grind [Access.ofProtection, Access.executable]
 
-private theorem mmapFresh {c : Prop} [Decidable c]
-    (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns kernel size offset chosen = true then chosen
-      else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64)) :
-    permits kernel (· == .unmapped) (if mmapReturns kernel size offset chosen = true then chosen
-      else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64) size = true := by
-  split at *
-  · simp_all [mmapReturns]
-  · split at fresh <;> simp at fresh
+private theorem plainKept (access : Access) (plain : (!access.executable) = true) : access.executable = false := by
+  simpa using plain
 
 private theorem unmappedPlain (access : Access) (unmapped : (access == .unmapped) = true) :
     access.executable = false := by
   cases access <;> simp_all [Access.executable]
+
+-- Where `mmap` maps, unless it faulted, is never code: free, or, `fixed`, what it was asked to replace.
+private theorem mmapFresh {c : Prop} [Decidable c]
+    (kept : ¬(fixed && mmapFits size offset base &&
+      !permits kernel (fun access => !access.executable) base size) = true)
+    (fresh : ¬0xfffffffffffff001#64 ≤ (if mmapReturns kernel fixed base size offset chosen = true then chosen
+      else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64)) :
+    permits kernel (fun access => !access.executable)
+      (if mmapReturns kernel fixed base size offset chosen = true then chosen
+        else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64) size = true := by
+  by_cases allowed : mmapReturns kernel fixed base size offset chosen = true
+  · simp only [allowed, ↓reduceIte] at fresh ⊢
+    simp only [mmapReturns, fresh, decide_false, Bool.false_or, Bool.and_eq_true] at allowed
+    cases fixed
+    · obtain ⟨fits, free⟩ := Internal.permits_iff.mp (by simpa using allowed.2)
+      exact Internal.permits_iff.mpr ⟨fits, fun address low high => by
+        simp [unmappedPlain _ (free address low high)]⟩
+    · simp only [↓reduceIte, beq_iff_eq] at allowed
+      obtain ⟨fits, rfl⟩ := allowed
+      simpa [fits] using kept
+  · simp only [allowed, Bool.false_eq_true, ↓reduceIte] at fresh
+    split at fresh <;> simp at fresh
 
 private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   cases op
@@ -133,7 +149,7 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, keptByte allowed⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
-      Kept.ite (fun _ => ?munmap) fun _ =>
+      Kept.ite (fun _ => ?munmap) fun _ => Kept.ite (fun _ => ?brk) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
@@ -154,9 +170,10 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
     case mmap =>
       split
       next access protection =>
-        exact Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun fresh =>
-          ⟨accessKept unmappedPlain (mmapFresh fresh) (noExec protection),
-            storeKept (bytes := fun _ => 0) unmappedPlain (mmapFresh fresh)⟩) fun _ => ⟨rfl, fun _ => rfl⟩
+        exact Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun kept =>
+          Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun fresh =>
+          ⟨accessKept plainKept (mmapFresh kept fresh) (noExec protection),
+            storeKept (bytes := fun _ => 0) plainKept (mmapFresh kept fresh)⟩) fun _ => ⟨rfl, fun _ => rfl⟩
       next => exact ⟨rfl, fun _ => rfl⟩
     case mprotect =>
       split
@@ -170,6 +187,17 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
         ⟨accessKept (fun _ h => by simp_all) allowed rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩
+    case brk =>
+      refine Kept.ite (fun allowed => ?_) fun _ => ⟨rfl, fun _ => rfl⟩
+      obtain ⟨_, moves⟩ := Bool.and_eq_true _ _ |>.mp allowed
+      split at moves
+      · next grows =>
+        exact ⟨accessKept unmappedPlain moves (by simp [grows, Access.executable]),
+          storeKept (bytes := fun _ => 0) unmappedPlain moves⟩
+      · next shrinks =>
+        have moves := (Bool.and_eq_true _ _ |>.mp moves).2
+        exact ⟨accessKept plainKept moves (by simp [shrinks, Access.executable]),
+          storeKept (bytes := fun _ => 0) plainKept moves⟩
   all_goals simp only [stepOp, MachineState.binary, next, MachineState.write, MachineState.writeMemory]
   all_goals repeat' first
     | exact ⟨rfl, fun _ => rfl⟩

@@ -110,11 +110,19 @@ def readReturns (available count : Nat) (returned : BitVec 64) : Bool :=
     (count == 0 || available == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
-def mmapReturns (kernel : Kernel) (size : Nat) (offset returned : BitVec 64) : Bool :=
+-- `size` bytes at `base`, mapped from `offset`, as Linux allows: a whole number of pages from a page
+-- at or past the first, ending at or before 2^63.
+def mmapFits (size : Nat) (offset base : BitVec 64) : Bool :=
+  0 < size && (offset &&& 4095#64) == 0#64 && 4096 ≤ base.toNat && base.toNat % 4096 == 0 &&
+    base.toNat + size ≤ 2^63
+
+-- What `mmap` may return: an error, or where it mapped the bytes, `base` when `fixed`, and otherwise
+-- an address where nothing was.
+def mmapReturns (kernel : Kernel) (fixed : Bool) (base : BitVec 64) (size : Nat) (offset returned : BitVec 64) :
+    Bool :=
   0xfffffffffffff001#64 ≤ returned ||
-    (0 < size && (offset &&& 4095#64) == 0#64 &&
-      4096 ≤ returned.toNat && returned.toNat % 4096 == 0 &&
-      returned.toNat + size ≤ 2^63 && permits kernel (· == .unmapped) returned size)
+    (mmapFits size offset returned &&
+      if fixed then returned == base else permits kernel (· == .unmapped) returned size)
 
 def MachineState.write (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
@@ -545,23 +553,33 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             if other = descriptor then (state.files descriptor).consume taken
             else state.files other }
       else { state with status := .fault }
+    -- Linux `mmap`, number 9, of private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS`, 0x22), zeroed,
+    -- at an address Linux picks; or, with `MAP_FIXED` (0x32), at `rdi`, in place of what was there,
+    -- which must not be code: the code is kept as for `munmap`.
     else if state.registers .rax == 9#64 then
       match Access.ofProtection (state.registers .rdx) with
       | some access =>
-        if state.registers .r10 == 0x22#64 then
+        let fixed := state.registers .r10 == 0x32#64
+        if state.registers .r10 == 0x22#64 || fixed then
+          let base := state.registers .rdi
           let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
           let offset := state.registers .r9
-          let returned :=
-            if mmapReturns state.kernel size offset choice.returned then
-              choice.returned
-            else if size == 0 || (offset &&& 4095#64) != 0#64 then 0xffffffffffffffea#64
-            else 0xfffffffffffffff4#64
-          if 0xfffffffffffff001#64 ≤ returned then
-            next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+          if fixed && mmapFits size offset base &&
+              !permits state.kernel (fun access => !access.executable) base size then
+            { state with status := .fault }
           else
-            next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
-              memory := state.memory.storeBytes returned size (fun _ => 0)
-              kernel := state.kernel.setAccess returned size access }
+            let returned :=
+              if mmapReturns state.kernel fixed base size offset choice.returned then
+                choice.returned
+              else if size == 0 || (offset &&& 4095#64) != 0#64 || fixed && !mmapFits size offset base then
+                0xffffffffffffffea#64
+              else 0xfffffffffffffff4#64
+            if 0xfffffffffffff001#64 ≤ returned then
+              next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+            else
+              next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+                memory := state.memory.storeBytes returned size (fun _ => 0)
+                kernel := state.kernel.setAccess returned size access }
         else { state with status := .fault }
       | none => { state with status := .fault }
     -- One page: multi-VMA `mprotect` on Linux can fail after updating leading pages.
@@ -603,6 +621,25 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             kernel := state.kernel.setAccess base size .unmapped }
         else next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
+    -- Linux `brk`, number 12: the program break moves to `rdi`, never below where it started, and the
+    -- pages between the two breaks are mapped, zeroed, or unmapped; or it stays, as for `brk(0)`, which
+    -- asks where it is. Either way Linux returns where it is. Pages it unmaps are zeroed too: no one
+    -- reads them again before a mapping zeroes them.
+    else if state.registers .rax == 12#64 then
+      let target := state.registers .rdi
+      let current := state.kernel.programBreak
+      let oldPage := (current.toNat + 4095) / 4096 * 4096
+      let newPage := (target.toNat + 4095) / 4096 * 4096
+      let grows := oldPage ≤ newPage
+      let base := BitVec.ofNat 64 (min oldPage newPage)
+      let size := max oldPage newPage - min oldPage newPage
+      if state.kernel.breakStart ≤ target && newPage ≤ 2^63 && choice.returned == target &&
+          if grows then permits state.kernel (· == .unmapped) base size
+          else oldPage ≤ 2^63 && permits state.kernel (fun access => !access.executable) base size then
+        next nextAddress { ((state.write .rax target).write .rcx choice.rcx).write .r11 choice.r11 with
+          memory := state.memory.storeBytes base size (fun _ => 0)
+          kernel := (state.kernel.setBreak target).setAccess base size (if grows then .readWrite else .unmapped) }
+      else next nextAddress (((state.write .rax current).write .rcx choice.rcx).write .r11 choice.r11)
     -- Linux `arch_prctl`, number 158, as `ARCH_SET_FS` (0x1002) to an address below Linux's
     -- `TASK_SIZE_MAX`: the `%fs:` base becomes `rsi`.
     else if state.registers .rax == 158#64 then

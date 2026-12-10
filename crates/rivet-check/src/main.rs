@@ -31,8 +31,10 @@ struct Arguments {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Request<'a> {
     mappings: &'a [Mapping],
+    start_break: u64,
     start: &'a Snapshot,
     steps: &'a [Snapshot],
     maps: &'a [(usize, Vec<Mapping>)],
@@ -60,12 +62,14 @@ struct Outcome {
 fn evaluate(
     model: &Path,
     mappings: &[Mapping],
+    start_break: u64,
     native: &[Snapshot],
     maps: &[(usize, Vec<Mapping>)],
     stdin: &[u8],
 ) -> Result<Outcome> {
     let request = Request {
         mappings,
+        start_break,
         start: &native[0],
         steps: &native[1..],
         maps,

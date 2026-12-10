@@ -41,14 +41,14 @@ macro_rules! require {
 }
 
 /// Every field of `Rivet.Starts` against the child stopped at its entry. Returns the memory
-/// `Starts` describes: each segment's pages and the stack.
+/// `Starts` describes, each segment's pages and the stack, and where the program break starts.
 fn starts(
     layout: &Layout,
     file: &[u8],
     args: &[&[u8]],
     env: &[&[u8]],
     pid: Pid,
-) -> Result<Result<Vec<Mapping>, String>> {
+) -> Result<Result<(Vec<Mapping>, u64), String>> {
     let registers = ptrace::getregs(pid)?;
     let memory = File::open(format!("/proc/{pid}/mem"))?;
     let read = |base: u64, length: u64| {
@@ -255,12 +255,24 @@ fn starts(
         "auxv.execfn: AT_EXECFN is {execfn:#x}, not a string on the stack above auxv"
     );
     require!(rsp % 16 == 0, "aligned: rsp is {rsp:#x}");
+    // `start_brk` is field 47 of `/proc/pid/stat`, the 45th after the command, which ends at the
+    // last `)` and may hold spaces and parentheses itself.
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let start_break: u64 = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(44))
+        .context("unreadable /proc stat")?
+        .parse()?;
+    require!(
+        4096 <= start_break && start_break.is_multiple_of(4096) && start_break <= 1 << 63,
+        "breakStart: the program break starts at {start_break:#x}"
+    );
     mappings.push(Mapping {
         base: stack.start,
         access: Access::ReadWrite,
         bytes,
     });
-    Ok(Ok(mappings))
+    Ok(Ok((mappings, start_break)))
 }
 
 /// `Ok` says what agreed; `Err` is the first thing that did not.
@@ -298,10 +310,11 @@ pub fn check(
         .collect::<Result<Vec<_>, _>>()?;
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
     let mut child = TracedChild::start(&program, &args, &env, stdin)?;
-    let mappings = match starts(&layout, &file, &expected_args, &expected_env, child.pid)? {
-        Ok(mappings) => mappings,
-        Err(reason) => return Ok(Err(format!("MISMATCH: Starts.{reason}"))),
-    };
+    let (mappings, start_break) =
+        match starts(&layout, &file, &expected_args, &expected_env, child.pid)? {
+            Ok(started) => started,
+            Err(reason) => return Ok(Err(format!("MISMATCH: Starts.{reason}"))),
+        };
     if let Some(limit) = rlimit_as {
         child.set_rlimit_as(limit)?;
     }
@@ -331,12 +344,13 @@ pub fn check(
                         0 | 1 | 218 | 231 => true,
                         8 => rdx as u32 <= 2,
                         9 => {
-                            r10 == 0x22
+                            matches!(r10, 0x22 | 0x32)
                                 && matches!(rdx, 0 | 1 | 3)
                                 && rsi <= native::MAX_OBSERVED_BYTES
                         }
                         10 => matches!(rdx, 0 | 1 | 3),
                         11 => rsi <= native::MAX_OBSERVED_BYTES,
+                        12 => true,
                         16 => rsi as u32 == 0x5413,
                         19 | 20 => rdx <= 1024,
                         158 => rdi == 0x1002 && rsi < 0x7ffffffff000,
@@ -347,7 +361,7 @@ pub fn check(
                     stopped_syscall = Some((step_index, rax, address));
                     return Ok(Action::Stop);
                 }
-                if matches!(rax, 9..=11) {
+                if matches!(rax, 9..=12) {
                     return Ok(Action::Remap);
                 }
             }
@@ -355,7 +369,7 @@ pub fn check(
         Ok(Action::Step)
     })?;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, &native, &maps, stdin)?;
+    let outcome = evaluate(model, &mappings, start_break, &native, &maps, stdin)?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
