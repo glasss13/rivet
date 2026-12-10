@@ -139,18 +139,6 @@ meta def location? (e : Expr) : Option Expr :=
       ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
   else none
 
-private meta def Walk.select (w : Walk) (e : Expr) : MetaM (Option Simp.Result) := do
-  let register := e.appArg!
-  unless register.isConst do return none
-  let some (rhs, proof) := w.history.equations[e.appFn!]? | return none
-  let mut value := rhs.beta #[register]
-  repeat
-    let_expr ite _ test _ yes no := value | break
-    let_expr Eq _ left right := test | break
-    unless left.isConst && right.isConst do break
-    value := if left == right then yes else no
-  return some { expr := value, proof? := some (← mkCongrFun proof register) }
-
 private meta def memo [BEq α] [Hashable α] (ref : IO.Ref (Std.HashMap α β)) (key : α) (compute : MetaM β) : MetaM β := do
   if let some hit := (← ref.get)[key]? then return hit
   let result ← compute
@@ -300,9 +288,10 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
   let procs := ({} : Simp.Simprocs).addCore #[.star] ``openAbbrev false (.inr (openAbbrev w.history.later))
   let procs := procs.addCore #[.star] `rivetLocation false (.inl fun sub => do
     if let some (rhs, proof) := w.history.equations[sub]? then return .visit { expr := rhs, proof? := some proof }
-    if (registerFile? sub).isSome then
-      if let some result ← w.select sub then return .visit result
-      return ← unchangedRegister w.history sub
+    if (registerFile? sub).isSome || sub.isAppOfArity ``MachineState.files 2 then
+      if let some (rhs, proof) := w.history.equations[sub.appFn!]? then
+        return .visit { expr := rhs.beta #[sub.appArg!], proof? := some (← mkCongrFun proof sub.appArg!) }
+    if (registerFile? sub).isSome then return ← unchangedRegister w.history sub
     if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
     -- One descriptor's file: what the state's files hold there.
     if sub.isAppOfArity ``MachineState.files 2 then
