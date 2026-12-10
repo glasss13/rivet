@@ -9,7 +9,7 @@ import all Rivet.Laws.Block
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
 -- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
 -- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysArchPrctl`, `Contract.sysSetTidAddress`,
--- `Contract.sysIoctl`, `Contract.sysReadv` or `Contract.sysWritev`.
+-- `Contract.sysIoctl`, `Contract.sysReadv`, `Contract.sysWritev` or `Contract.sysLseek`.
 @[expose] public section
 namespace Rivet
 
@@ -842,6 +842,35 @@ theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   simp [stepOp, number]
 
+attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.consume.eq_1 File.consume.eq_2 File.seek.eq_1
+  File.seek.eq_2
+
+@[rivet] theorem File.put_nil (f : File) : f.put [] = f := by simp [File.put]
+
+@[rivet] theorem File.put_put (f : File) (a b : List (Fin 256)) : (f.put a).put b = f.put (a ++ b) := by
+  by_cases ha : a = []
+  · simp [File.put, ha]
+  by_cases hb : b = []
+  · simp [File.put, hb]
+  cases f with
+  | stream => simp [File.put, ha, hb]
+  | regular bytes position =>
+    have hp : (bytes.take position ++ List.replicate (position - bytes.length) (0 : Fin 256)).length = position := by
+      simp; omega
+    simp only [File.put, List.isEmpty_iff, ha, hb, List.append_eq_nil_iff, and_false, ↓reduceIte]
+    generalize bytes.take position ++ List.replicate (position - bytes.length) (0 : Fin 256) = p at hp ⊢
+    subst hp
+    simp [List.take_append, List.drop_append, List.drop_drop, Nat.add_assoc, List.take_of_length_le,
+      List.drop_eq_nil_of_le]
+
+@[rivet] theorem File.consume_zero (f : File) : f.consume 0 = f := by cases f <;> simp [File.consume]
+
+@[rivet] theorem File.consume_consume (f : File) (a b : Nat) : (f.consume a).consume b = f.consume (a + b) := by
+  cases f <;> simp [File.consume, Nat.add_assoc]
+
+@[rivet] theorem File.unread_consume (f : File) (n : Nat) : (f.consume n).unread = f.unread.drop n := by
+  cases f <;> simp [File.consume, File.unread, Nat.add_comm]
+
 -- Linux writes some of the bytes, at most `count`, or none and returns an error. The descriptor is
 -- the low 32 bits of `rdi`.
 theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -858,9 +887,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
         (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ (count = 0#64 ∨ returned ≠ 0#64)) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           files := fun other =>
-            if other = descriptor then
-              { initial.files descriptor with
-                written := (initial.files descriptor).written ++ readSlice initial.memory buffer returned.toNat }
+            if other = descriptor then (initial.files descriptor).put (readSlice initial.memory buffer returned.toNat)
             else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
@@ -882,7 +909,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
     else 0xfffffffffffffffb#64) = returned at allowed ⊢
   by_cases failed : 0xfffffffffffff001#64 ≤ returned
   · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
-    simp only [failed, ite_true, readSlice, List.range_zero, List.map_nil, List.append_nil, MachineState.write]
+    simp only [failed, ite_true, readSlice, List.range_zero, List.map_nil, File.put_nil, MachineState.write]
     congr 1
     funext other
     split <;> simp_all
@@ -909,7 +936,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
           memory := initial.memory.storeBytes buffer count.toNat
             (bytesAt (unread.take returned.toNat) buffer initial.memory)
           files := fun other =>
-            if other = descriptor then { initial.files descriptor with unread := unread.drop returned.toNat }
+            if other = descriptor then (initial.files descriptor).consume returned.toNat
             else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
@@ -947,7 +974,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
         (bytesAt [] (initial.registers .rsi) initial.memory) = initial.memory := by
       funext other
       simp [Memory.storeBytes, bytesAt]
-    simp only [failed, ite_true, List.take_zero, List.drop_zero, kept, MachineState.write]
+    simp only [failed, ite_true, List.take_zero, File.consume_zero, kept, MachineState.write]
     congr 1
     funext other
     split <;> simp_all
@@ -1154,9 +1181,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
         (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ (total = 0 ∨ returned ≠ 0#64)) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           files := fun other =>
-            if other = descriptor then
-              { initial.files descriptor with
-                written := (initial.files descriptor).written ++ readSlices initial.memory slices returned.toNat }
+            if other = descriptor then (initial.files descriptor).put (readSlices initial.memory slices returned.toNat)
             else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
@@ -1183,7 +1208,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
   · have zero (xs : List (BitVec 64 × Nat)) : readSlices initial.memory xs 0 = [] := by
       induction xs with | nil => rfl | cons _ t ih => cases t <;> simp [readSlices, readSlice, ih]
     refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
-    simp only [failed, ite_true, zero, List.append_nil, MachineState.write]
+    simp only [failed, ite_true, zero, File.put_nil, MachineState.write]
     congr 1; funext other; split <;> simp_all
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [writeReturns]
@@ -1253,7 +1278,7 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           memory := storeSlices initial.memory (unread.take returned.toNat) slices
           files := fun other =>
-            if other = descriptor then { initial.files descriptor with unread := unread.drop returned.toNat }
+            if other = descriptor then (initial.files descriptor).consume returned.toNat
             else initial.files other
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
@@ -1288,11 +1313,50 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
     else 0xfffffffffffffffb#64) = returned at allowed ⊢
   by_cases failed : 0xfffffffffffff001#64 ≤ returned
   · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
-    simp only [failed, ite_true, List.take_zero, List.drop_zero, storeSlices_nil, MachineState.write]
+    simp only [failed, ite_true, List.take_zero, File.consume_zero, storeSlices_nil, MachineState.write]
     congr 1
     funext other
     split <;> simp_all
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [readReturns, or_assoc]
+
+-- `SEEK_SET`, `SEEK_CUR` or `SEEK_END`: the descriptor moves to the position `File.seek` finds, and
+-- Linux returns it; or Linux fails (`-ESPIPE` for a stream, `-EINVAL` for a position out of range).
+theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 8#64)
+    (file : (initial.registers .rdi).setWidth 32 = descriptor)
+    (whence : (initial.registers .rdx).setWidth 32 ≤ 2#32) :
+    Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+      (∃ rcx r11 position moved,
+        (initial.files descriptor).seek (initial.registers .rsi).toInt ((initial.registers .rdx).setWidth 32) =
+          some (position, moved) ∧
+        final = { ((initial.write .rax (BitVec.ofNat 64 position)).write .rcx rcx).write .r11 r11 with
+          files := fun other => if other = descriptor then moved else initial.files other
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
+      exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
+        fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  subst file
+  simp only [stepOp, number, whence, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  split
+  next position moved sought =>
+    by_cases returned : choice.returned = BitVec.ofNat 64 position
+    · exact .inl ⟨choice.rcx, choice.r11, position, moved, sought, by simp [returned]⟩
+    by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
+    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [returned, failed]⟩
+    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by decide, by simp [returned, failed]⟩
+  next =>
+    by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
+    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [failed]⟩
+    · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe3#64, by decide, by simp [failed]⟩
 
 end Rivet

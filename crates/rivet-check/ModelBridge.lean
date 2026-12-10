@@ -194,8 +194,11 @@ def differs (before after : Array Mapping) (state : MachineState) : Option Nat :
 def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
+  -- Linux's descriptors 0, 1 and 2 are files in memory (`memfd_create`); no other is open.
   let mut current := machine mappings request.start fun descriptor =>
-    if descriptor == 0#32 then ⟨stdin, []⟩ else ⟨[], []⟩
+    if descriptor == 0#32 then .regular stdin 0
+    else if descriptor == 1#32 || descriptor == 2#32 then .regular [] 0
+    else .stream [] []
   let mut mismatch := none
   for observed in request.steps, index in [1:request.steps.size + 1] do
     let outcome := match current.status with
@@ -219,9 +222,11 @@ def evaluate (request : Request) : Outcome := Id.run do
       break
     mappings := settled
     current := machine mappings model next.files
+  let contents : File → List Nat
+    | .regular bytes _ | .stream _ bytes => bytes.map (·.val)
   return { mismatch
-           stdout := (current.files 1#32).written.map (·.val)
-           stderr := (current.files 2#32).written.map (·.val) }
+           stdout := contents (current.files 1#32)
+           stderr := contents (current.files 2#32) }
 
 def layout (file : ByteArray) : Option Layout :=
   Exe.layout {

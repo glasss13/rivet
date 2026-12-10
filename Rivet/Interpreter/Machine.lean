@@ -11,10 +11,39 @@ inductive ExecutionStatus where
   | fault
   deriving DecidableEq
 
--- What a descriptor names: the bytes a `read` has yet to return, and the bytes written to it.
-structure File where
-  unread : List (Fin 256)
-  written : List (Fin 256)
+-- What a descriptor names: a stream, such as a pipe, with the bytes a `read` has yet to return and
+-- the bytes written to it; or a regular file, its bytes and the position the next `read` or `write`
+-- starts at.
+inductive File where
+  | stream (unread written : List (Fin 256))
+  | regular (bytes : List (Fin 256)) (position : Nat)
+
+-- The bytes the next `read` returns from.
+def File.unread : File → List (Fin 256)
+  | .stream unread _ => unread
+  | .regular bytes position => bytes.drop position
+
+-- After a `read` of `count` bytes.
+def File.consume : File → Nat → File
+  | .stream unread written, count => .stream (unread.drop count) written
+  | .regular bytes position, count => .regular bytes (position + count)
+
+-- After a `write` of `out`: appended to a stream, or over a regular file's bytes from its position,
+-- a gap past the end filled with zeros. Writing nothing changes nothing, even past the end.
+def File.put (file : File) (out : List (Fin 256)) : File :=
+  if out.isEmpty then file else match file with
+  | .stream unread written => .stream unread (written ++ out)
+  | .regular bytes position =>
+    .regular (bytes.take position ++ List.replicate (position - bytes.length) 0 ++ out ++
+      bytes.drop (position + out.length)) (position + out.length)
+
+-- `lseek` by `offset` from the start (`SEEK_SET`, 0), the position (`SEEK_CUR`, 1) or the end
+-- (`SEEK_END`, 2) of a regular file: the new position and file, or none outside `[0, 2^63)`.
+def File.seek : File → Int → BitVec 32 → Option (Nat × File)
+  | .stream _ _, _, _ => none
+  | .regular bytes position, offset, whence =>
+    let target := (if whence = 0#32 then 0 else if whence = 1#32 then position else bytes.length) + offset
+    if whence ≤ 2#32 ∧ 0 ≤ target ∧ target < 2^63 then some (target.toNat, .regular bytes target.toNat) else none
 
 structure MachineState where
   registers : Reg → BitVec 64
@@ -412,9 +441,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
           files := fun other =>
-            if other = descriptor then
-              { state.files descriptor with
-                written := (state.files descriptor).written ++ readSlice state.memory buffer accepted }
+            if other = descriptor then (state.files descriptor).put (readSlice state.memory buffer accepted)
             else state.files other }
       else { state with status := .fault }
     -- Linux `read`, number 0: the bytes it returned from the descriptor in `edi` go to `rsi`. An
@@ -432,7 +459,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
           memory := state.memory.storeBytes buffer count.toNat (Internal.arrayAt bytes buffer state.memory)
           files := fun other =>
-            if other = descriptor then { state.files descriptor with unread := unread.drop taken }
+            if other = descriptor then (state.files descriptor).consume taken
             else state.files other }
       else { state with status := .fault }
     else if state.registers .rax == 9#64 then
@@ -529,9 +556,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let accepted := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
           files := fun other =>
-            if other = descriptor then
-              { state.files descriptor with
-                written := (state.files descriptor).written ++ readSlices state.memory slices accepted }
+            if other = descriptor then (state.files descriptor).put (readSlices state.memory slices accepted)
             else state.files other }
       else { state with status := .fault }
     -- Linux `readv`, number 19: `read` into the `rdx` buffers `rsi` lists, in order, as for `writev`.
@@ -550,8 +575,28 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
           memory := storeSlices state.memory (unread.take taken) slices
           files := fun other =>
-            if other = descriptor then { state.files descriptor with unread := unread.drop taken }
+            if other = descriptor then (state.files descriptor).consume taken
             else state.files other }
+      else { state with status := .fault }
+    -- Linux `lseek`, number 8, as `SEEK_SET`, `SEEK_CUR` or `SEEK_END`: the descriptor in `edi`
+    -- moves by `rsi` to the position it returns, or fails (`-ESPIPE` for a stream).
+    else if state.registers .rax == 8#64 then
+      let descriptor := (state.registers .rdi).setWidth 32
+      let whence := (state.registers .rdx).setWidth 32
+      if whence ≤ 2#32 then
+        match (state.files descriptor).seek (state.registers .rsi).toInt whence with
+        | some (position, file) =>
+          if choice.returned == BitVec.ofNat 64 position then
+            next nextAddress { ((state.write .rax choice.returned).write .rcx choice.rcx).write .r11 choice.r11 with
+              files := fun other => if other = descriptor then file else state.files other }
+          else
+            let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+              else 0xfffffffffffffff7#64
+            next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+        | none =>
+          let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+            else 0xffffffffffffffe3#64
+          next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
     else { state with status := .fault }
 

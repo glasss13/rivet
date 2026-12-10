@@ -88,10 +88,10 @@ meta structure Walk where
 meta def caches (s : Simp.State) : Simp.State :=
   { cache := s.cache.switch, congrCache := s.congrCache, dsimpCache := s.dsimpCache }
 
--- What is read of one descriptor: its file, `state.files d`, or the file's unread or written bytes.
+-- What is read of one descriptor: its file, `state.files d`, or the file's unread bytes.
 -- The state's files and the descriptor.
 meta def descriptor? (e : Expr) : Option (Expr × Expr) :=
-  let file := if e.isAppOfArity ``File.unread 1 || e.isAppOfArity ``File.written 1 then e.appArg! else e
+  let file := if e.isAppOfArity ``File.unread 1 then e.appArg! else e
   if file.isAppOfArity ``MachineState.files 2 then some (file.appFn!, file.appArg!) else none
 
 -- `e = e'`, where `e'` is `e` with its descriptor replaced by an equal one.

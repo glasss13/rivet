@@ -136,7 +136,12 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ?lseek) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       ⟨rfl, fun _ => rfl⟩
+    case lseek =>
+      split
+      · exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩
+      · exact ⟨rfl, fun _ => rfl⟩
     case mmap =>
       split
       next access protection =>
