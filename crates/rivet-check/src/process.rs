@@ -337,7 +337,7 @@ pub fn check(
                         10 => matches!(rdx, 0 | 1 | 3),
                         11 => rsi <= native::MAX_OBSERVED_BYTES,
                         16 => rsi as u32 == 0x5413,
-                        20 => rdx <= 1024,
+                        19 | 20 => rdx <= 1024,
                         158 => rdi == 0x1002 && rsi < 0x7ffffffff000,
                         _ => false,
                     };

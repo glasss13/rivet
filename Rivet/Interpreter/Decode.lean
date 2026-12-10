@@ -197,6 +197,8 @@ def grouped (p : DecodePrefixes) (b : Nat) : Reply :=
         .done fun rip => if ext == 2 then .call (target rip) else .jmp (target rip)
     else if b == 0xf7 && ext == 4 && w == .qword then
       match rm with | .reg n => .done fun _ => .mul (gpr n) | _ => .reject
+    else if b == 0xf7 && ext == 6 then
+      guard (w != .word) <| scalar p w rm fun source => .done fun rip => .div (source rip)
     else if b == 0xc0 || b == 0xc1 || b == 0xd0 || b == 0xd1 then
       match rm with
       | .reg n =>
