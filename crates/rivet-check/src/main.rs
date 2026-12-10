@@ -35,6 +35,7 @@ struct Arguments {
 struct Request<'a> {
     mappings: &'a [Mapping],
     start_break: u64,
+    tid: u64,
     start: &'a Snapshot,
     steps: &'a [Snapshot],
     maps: &'a [(usize, Vec<Mapping>)],
@@ -63,6 +64,7 @@ fn evaluate(
     model: &Path,
     mappings: &[Mapping],
     start_break: u64,
+    tid: u64,
     native: &[Snapshot],
     maps: &[(usize, Vec<Mapping>)],
     stdin: &[u8],
@@ -70,6 +72,7 @@ fn evaluate(
     let request = Request {
         mappings,
         start_break,
+        tid,
         start: &native[0],
         steps: &native[1..],
         maps,

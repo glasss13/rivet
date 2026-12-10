@@ -1426,23 +1426,23 @@ theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   exact ⟨choice.rcx, choice.r11, by simp [stepOp, number, code, user, next]⟩
 
--- `set_tid_address`: keeps `rdi` for a thread's exit and returns the thread id.
+-- `set_tid_address`: returns the calling thread's id. The model omits exit-time clearing.
 theorem Contract.sysSetTidAddress (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 218#64) :
     Block initial { registers := [.rax, .rcx, .r11] } (fun final =>
-      ∃ rcx r11 returned,
-        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+      ∃ rcx r11,
+        final = { ((initial.write .rax initial.kernel.tid).write .rcx rcx).write .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by
-    rintro _ ⟨_, _, _, rfl⟩ kept
+    rintro _ ⟨_, _, rfl⟩ kept
     exact ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
       fun _ _ => rfl, fun _ _ => rfl, kept⟩)
   intro choice
   rw [one fetched location choice]
-  exact ⟨choice.rcx, choice.r11, choice.returned, by simp [stepOp, number, next]⟩
+  exact ⟨choice.rcx, choice.r11, by simp [stepOp, number, next]⟩
 
 -- `TIOCGWINSZ`: writes the terminal's 8-byte `struct winsize` to `rdx`, or fails (`-ENOTTY` when
 -- the descriptor is not a terminal).
