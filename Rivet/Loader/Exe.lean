@@ -147,4 +147,8 @@ def Exe.code (file : Exe) (layout : Layout) : Code := fun address =>
   | some segment => some (segment.memory file address)
   | none => none
 
+def Internal.Exe.byte (file : Exe) (layout : Layout) (address : BitVec 64) : Option (Fin 256) :=
+  let a := address.toNat
+  (layout.segments.find? fun s => Nat.ble s.vaddr.toNat a && Nat.blt a (s.vaddr.toNat + s.memsz)).map (·.memory file address)
+
 end Rivet

@@ -121,7 +121,7 @@ Traces the goal and listed hypotheses back to start, then runs `lia +ac` using *
 
 ## Automatic Value Tracing
 
-Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.files`, `t.files d`, `(t.files d).unread`, `(t.files d).written`, `t.code`, `readBytes m p n`, `readSlice m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`.
+Rivet automatically traces `t.registers r`, `(t.registers r).setWidth k`, `t.xmmRegisters r`, `t.status`, flags, `t.kernel`, `t.files`, `t.files d`, `(t.files d).unread`, `(t.files d).written`, `t.code`, `readBytes m p n`, `readSlice m p n`, and `r.Same m t.memory` back through steps, disjoint stores, and unmodified nested-block fields to the block's start state (or the last nested block that modified them). A hypothesis `r.Same m m'` stops a `Same` trace at `m'`; when `m` is concrete (including ELF segments from `Starts`), literal reads at literal addresses in `r` evaluate directly to their constant bytes.
 
 Any hypothesis (or public field of a `Prop` `structure` hypothesis) of the form `loc = expr` at the start state—or at the end of a nested block that modified `loc`—is substituted automatically:
 

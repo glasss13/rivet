@@ -64,6 +64,7 @@ meta def regions (type : Expr) : Array Expr :=
   match_expr type with
   | Region.Has r _ _ => #[r]
   | Region.Apart r other => #[r, other]
+  | Region.Same r _ _ => #[r]
   | Kernel.All _ r _ => #[r]
   | _ => #[]
 

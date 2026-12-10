@@ -79,6 +79,7 @@ meta structure Walk where
   regions : IO.Ref (Std.HashMap (Expr × Expr) (Expr × Option Expr))
   apartness : IO.Ref (Std.HashMap (Expr × Expr) (Option Expr))
   loaded : Array (Expr × Expr × Expr)
+  concrete : Array (Expr × Option Expr × Expr × Expr)
   placeCache : IO.Ref (Option (Array (Expr × Expr)))
   answers : IO.Ref (Std.HashMap Nat Simp.State)
   used : IO.Ref (Array (Expr × Expr × Expr))
@@ -155,6 +156,21 @@ private meta def memo [BEq α] [Hashable α] (ref : IO.Ref (Std.HashMap α β)) 
   let result ← compute
   ref.modify (·.insert key result)
   return result
+
+private meta def evalBytes? (src : Expr) (addrVal : BitVec 64) (n : Nat) (partial_ : Bool) :
+    MetaM (Option (Array Nat × Expr)) := do
+  if src.hasFVar || src.hasMVar then return none
+  let some bytes ← withTransparency .all do
+      let mut bytes : Array Nat := #[]
+      for offset in [:n] do
+        let mut found ← whnf (mkApp src (toExpr (BitVec.ofNat 64 ((addrVal.toNat + offset) % 2^64))))
+        if partial_ then
+          if found.isAppOfArity ``Option.some 2 then found := found.getArg! 1 else return none
+        let some b ← getNatValue? (← whnf (mkApp2 (mkConst ``Fin.val) (mkNatLit 256) found)) | return none
+        bytes := bytes.push b
+      return some bytes
+    | return none
+  return some (bytes, toExpr (bytes.toList.map (Fin.ofNat 256)))
 
 mutual
 meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
@@ -247,6 +263,32 @@ meta partial def Walk.atStore (w : Walk) (region read memory address size : Expr
     offset, start, Places.leProof endAt length, fits]
   return some ((← inferType proof).eq?.get!.2.2, ← renamed proof)
 
+private meta partial def Walk.concreteRead? (w : Walk) (word : Bool) (memory address size : Expr) :
+    MetaM (Option (Expr × Expr)) := do
+  let some ⟨64, addrVal⟩ ← getBitVecValue? address | return none
+  let some n ← getNatValue? size | return none
+  unless n ≤ 64 do return none
+  let finish (bytes : Array Nat) (listExpr sliceProof : Expr) : MetaM (Expr × Expr) := do
+    if !word then return (listExpr, sliceProof)
+    let bvExpr := toExpr (BitVec.ofNat (8 * n) (bytes.foldr (fun b acc => b + 256 * acc) 0))
+    return (bvExpr, mkAppN (mkConst ``Internal.readBytes_of_readSlice)
+      #[memory, address, size, listExpr, sliceProof, bvExpr, ← mkEqRefl bvExpr])
+  if !memory.hasFVar && !memory.hasMVar then
+    let some (bytes, listExpr) ← evalBytes? memory addrVal n false | return none
+    return some (← finish bytes listExpr (← mkEqRefl listExpr))
+  for (m, r?, src, proof) in w.concrete do
+    unless m == memory do continue
+    match r? with
+    | none =>
+      let some (bytes, listExpr) ← evalBytes? src addrVal n true | continue
+      return some (← finish bytes listExpr (mkApp4 proof address size listExpr (← mkEqRefl (← mkAppM ``Option.some #[listExpr]))))
+    | some r =>
+      let some placed ← (← w.placements address size).findSomeM? fun (other, p) =>
+        return (← Places.inside? other r).map (mkApp6 (mkConst ``Region.Has.inside) other r address size p) | continue
+      let some (bytes, listExpr) ← evalBytes? src addrVal n false | continue
+      return some (← finish bytes listExpr (← mkEqSymm (mkApp7 (mkConst ``Region.Same.readSlice) r src memory proof address size placed)))
+  return none
+
 private meta partial def Walk.region (w : Walk) (r memory : Expr) : MetaM (Expr × Option Expr) :=
   memo w.regions (r, memory) do
     let (earlier, same, _) ← w.regionStep r memory true
@@ -317,6 +359,10 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some equal := right.proof? then proof ← mkEqTrans proof equal
       w.used.modify (·.push (source, sub, right.expr))
       return .visit { expr := right.expr, proof? := some proof }
+    if word || sub.isAppOfArity ``readSlice 3 then
+      let #[memory, address, size] := sub.getAppArgs | unreachable!
+      if let some (value, proof) ← w.concreteRead? word memory address size then
+        return .visit { expr := value, proof? := some proof }
     return .continue)
   -- An access set again on the same bytes replaces the first; an access set on a region that has it
   -- already changes nothing.
@@ -406,13 +452,21 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
   let mut skipped := #[]
   let mut fields := #[]
   let mut loaded := #[]
+  let mut concrete := #[]
   for decl in history.users do
     for (source, part) in ← ReadBack.parts decl.toExpr decl.type (also := #[``Region.Has, ``Starts]) do
       if let some (holder, code) := part.app2? ``MachineState.Holds then
         loaded := loaded.push (holder, code, source)
+      if let some (r, earlier, later) := part.app3? ``Region.Same then
+        if !earlier.hasFVar && !earlier.hasMVar then concrete := concrete.push (later, some r, earlier, source)
+        else if !later.hasFVar && !later.hasMVar then
+          concrete := concrete.push (earlier, some r, later, mkApp4 (mkConst ``Region.Same.symm) r earlier later source)
       match_expr part with
-      | Starts file layout _ _ _ holder =>
+      | Starts file layout args env stack holder =>
         loaded := loaded.push (holder, mkApp2 (mkConst ``Exe.code) file layout, ← mkAppM ``Starts.holds #[source])
+        concrete := concrete.push (mkApp (mkConst ``MachineState.memory) holder, none,
+          mkApp2 (mkConst ``Internal.Exe.byte) file layout,
+          mkAppN (mkConst ``Internal.Starts.readSlice) #[file, layout, args, env, stack, holder, source])
         continue
       | _ => pure ()
       fields := fields.push (source, part)
@@ -445,7 +499,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     let key := bucket lhs
     candidates := candidates.insert key ((candidates[key]?.getD #[]).push (rank, source, lhs, rhs))
   return {
-    history, context := ctx, reductions := simprocs, candidates, count := ordered.size, fields, loaded
+    history, context := ctx, reductions := simprocs, candidates, count := ordered.size, fields, loaded, concrete
     answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none
     regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}
     used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }

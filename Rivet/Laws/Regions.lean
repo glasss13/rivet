@@ -256,8 +256,15 @@ namespace Region.Same
 
 theorem refl {r : Region} {memory : Memory} : r.Same memory memory := fun _ _ => rfl
 
+theorem symm {r : Region} {earlier later : Memory} (same : r.Same earlier later) :
+    r.Same later earlier := fun address inside => (same address inside).symm
+
 theorem trans {r : Region} {first second third : Memory} (one : r.Same first second) (two : r.Same second third) :
     r.Same first third := fun address inside => (one address inside).trans (two address inside)
+
+theorem inside {inner outer : Region} {earlier later : Memory} (same : outer.Same earlier later)
+    (sub : Region.Inside inner outer) : inner.Same earlier later :=
+  fun address h => same address ⟨Nat.le_trans sub.1 h.1, Nat.le_trans h.2 sub.2⟩
 
 theorem of_eq {r : Region} {earlier middle later : Memory} (same : later = middle)
     (rest : r.Same earlier middle) : r.Same earlier later := same ▸ rest
