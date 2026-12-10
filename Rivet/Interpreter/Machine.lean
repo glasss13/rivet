@@ -74,12 +74,17 @@ abbrev ArbitraryChoices := Nat → ArbitraryValues
 def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : ArbitraryChoices :=
   fun index => choices (count + index)
 
+-- A Linux x86-64 error return (`-4095` to `-1`), excluding `-ENOSYS` (`-38`), which an
+-- implemented system call never returns.
+def syscallError (returned : BitVec 64) : Bool :=
+  0xfffffffffffff001#64 ≤ returned && returned != 0xffffffffffffffda#64
+
 -- What a returning `write` of `count` bytes may return under Rivet's environment assumptions (no
 -- blocking forever, no `SIGPIPE`/`SIGXFSZ`, and no 0-byte return for `count > 0`): at most `count`
--- and at most 0x7ffff000 bytes, nonzero unless `count` is zero; or an error, `-4095` to `-1`.
+-- and at most 0x7ffff000 bytes, nonzero unless `count` is zero; or a system call error.
 def writeReturns (count : Nat) (returned : BitVec 64) : Bool :=
   (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && (count == 0 || returned != 0#64)) ||
-    0xfffffffffffff001#64 ≤ returned
+    syscallError returned
 
 -- `writev`'s `count` `struct iovec`s at `iov`, 16 bytes each: a buffer's address and its length.
 def iovecs (memory : Memory) (iov : BitVec 64) : Nat → List (BitVec 64 × Nat)
@@ -108,7 +113,7 @@ def storeSlices (memory : Memory) (bytes : List (Fin 256)) : List (BitVec 64 × 
 def readReturns (available count : Nat) (returned : BitVec 64) : Bool :=
   (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && returned.toNat ≤ available &&
     (count == 0 || available == 0 || returned != 0#64)) ||
-    0xfffffffffffff001#64 ≤ returned
+    syscallError returned
 
 -- `size` bytes at `base`, mapped from `offset`, as Linux allows: a whole number of pages from a page
 -- at or past the first, ending at or before 2^63.
@@ -120,7 +125,7 @@ def mmapFits (size : Nat) (offset base : BitVec 64) : Bool :=
 -- an address where nothing was.
 def mmapReturns (kernel : Kernel) (fixed : Bool) (base : BitVec 64) (size : Nat) (offset returned : BitVec 64) :
     Bool :=
-  0xfffffffffffff001#64 ≤ returned ||
+  syscallError returned ||
     (mmapFits size offset returned &&
       if fixed then returned == base else permits kernel (· == .unmapped) returned size)
 
@@ -589,14 +594,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let base := state.registers .rdi
         let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
         if base.toNat % 4096 != 0 then
-          let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+          let returned := if syscallError choice.returned then choice.returned
             else 0xffffffffffffffea#64
           next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
         else if size == 0 then
           next nextAddress (((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11)
         else if size == 4096 &&
             permits state.kernel (fun access => access.mapped && !access.executable) base 4096 then
-          let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+          let returned := if choice.returned == 0#64 || syscallError choice.returned then
               choice.returned
             else 0xfffffffffffffff4#64
           if returned == 0#64 then
@@ -609,11 +614,11 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let base := state.registers .rdi
       let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
       if base.toNat % 4096 != 0 || size == 0 || base.toNat + size > 2^63 then
-        let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+        let returned := if syscallError choice.returned then choice.returned
           else 0xffffffffffffffea#64
         next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else if permits state.kernel (fun access => !access.executable) base size then
-        let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+        let returned := if choice.returned == 0#64 || syscallError choice.returned then
             choice.returned
           else 0xfffffffffffffff4#64
         if returned == 0#64 then
@@ -655,7 +660,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else if state.registers .rax == 16#64 then
       if (state.registers .rsi).setWidth 32 == 0x5413#32 &&
           permits state.kernel Access.writable (state.registers .rdx) 8 then
-        let returned := if choice.returned == 0#64 || 0xfffffffffffff001#64 ≤ choice.returned then
+        let returned := if choice.returned == 0#64 || syscallError choice.returned then
             choice.returned
           else 0xffffffffffffffe7#64
         if returned == 0#64 then
@@ -710,11 +715,11 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             next nextAddress { ((state.write .rax choice.returned).write .rcx choice.rcx).write .r11 choice.r11 with
               files := fun other => if other = descriptor then file else state.files other }
           else
-            let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+            let returned := if syscallError choice.returned then choice.returned
               else 0xfffffffffffffff7#64
             next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
         | none =>
-          let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+          let returned := if syscallError choice.returned then choice.returned
             else 0xffffffffffffffe3#64
           next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
@@ -730,7 +735,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           next nextAddress { ((state.write .rax choice.returned).write .rcx choice.rcx).write .r11 choice.r11 with
             memory := state.memory.storeBytes mask size (bytesAt written mask state.memory) }
         else
-          let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+          let returned := if syscallError choice.returned then choice.returned
             else 0xffffffffffffffea#64
           next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }

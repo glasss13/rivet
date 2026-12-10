@@ -5,7 +5,7 @@ public import Rivet.Laws.Code
 @[expose] public section
 namespace Rivet
 
--- The value of the last entry with `key`, or 0, as musl reads `auxv`.
+-- The value of the entry with `key`, or 0, as Linux's `auxv` lists each key at most once.
 def auxvValue (entries : List (BitVec 64 × BitVec 64)) (key : BitVec 64) : BitVec 64 :=
   entries.foldl (fun value entry => if entry.1 == key then entry.2 else value) 0#64
 
@@ -20,6 +20,7 @@ structure Auxv (file : Exe) (layout : Layout) (base : BitVec 64) (stack : Region
   pairs : ∀ i (h : i < entries.length), entries[i].1 ≠ 0#64 ∧
     readBytes memory (base + BitVec.ofNat 64 (16 * i)) 8 = entries[i].1 ∧
     readBytes memory (base + BitVec.ofNat 64 (16 * i + 8)) 8 = entries[i].2
+  distinct : (entries.map Prod.fst).Nodup
   nullKey : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length)) 8 = 0#64
   nullValue : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length + 8)) 8 = 0#64
   phdr : ∀ addr, file.phdr layout = some addr → auxvValue entries 3#64 = addr
