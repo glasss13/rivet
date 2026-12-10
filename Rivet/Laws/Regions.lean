@@ -111,14 +111,14 @@ theorem Region.Has.fits {r : Region} {pointer : BitVec 64} {size : Nat} (placed 
 def Region.Inside (inner outer : Region) : Prop :=
   outer.base ≤ inner.base ∧ inner.base + inner.length ≤ outer.base + outer.length
 
--- `r` starts `offset` bytes into `stem`.
-def Region.At (r stem : Region) (offset : Nat) : Prop := r.base = stem.base + offset
+-- `r` starts `offset` bytes past `base`.
+def Region.At (r : Region) (base offset : Nat) : Prop := r.base = base + offset
 
-theorem Region.At.refl (r : Region) : Region.At r r 0 := (Nat.add_zero _).symm
+theorem Region.At.refl (r : Region) : Region.At r r.base 0 := (Nat.add_zero _).symm
 
-theorem Region.At.part {r stem : Region} {before : Nat} (at_ : Region.At r stem before) (offset length : Nat)
+theorem Region.At.part {r : Region} {base before : Nat} (at_ : Region.At r base before) (offset length : Nat)
     (inside : offset + length ≤ r.length) :
-    Region.At (r.part offset length inside) stem (before + offset) := by
+    Region.At (r.part offset length inside) base (before + offset) := by
   simp only [Region.At, Region.part_base] at *; omega
 
 theorem Region.Inside.refl (r : Region) : Region.Inside r r := ⟨Nat.le_refl _, Nat.le_refl _⟩
@@ -131,15 +131,15 @@ theorem Region.Inside.trans {a b c : Region} (first : Region.Inside a b) (second
     Region.Inside a c := by
   simp only [Region.Inside] at *; omega
 
--- Two ranges of one region, compared by their numbers.
-theorem Region.Inside.of_at {a b stem : Region} {i j n m : Nat} (first : Region.At a stem i)
-    (second : Region.At b stem j) (length : a.length = n) (room : b.length = m) (fits : decide (j ≤ i ∧ i + n ≤ j + m) = true) :
+-- Two ranges off one base, compared by their numbers.
+theorem Region.Inside.of_at {a b : Region} {base i j n m : Nat} (first : Region.At a base i)
+    (second : Region.At b base j) (length : a.length = n) (room : b.length = m) (fits : decide (j ≤ i ∧ i + n ≤ j + m) = true) :
     Region.Inside a b := by
   have := of_decide_eq_true fits
   simp only [Region.Inside, Region.At] at *; omega
 
-theorem Region.Apart.of_at {a b stem : Region} {i j n m : Nat} (first : Region.At a stem i)
-    (second : Region.At b stem j) (length : a.length = n) (room : b.length = m) (apart : decide (i + n ≤ j ∨ j + m ≤ i) = true) :
+theorem Region.Apart.of_at {a b : Region} {base i j n m : Nat} (first : Region.At a base i)
+    (second : Region.At b base j) (length : a.length = n) (room : b.length = m) (apart : decide (i + n ≤ j ∨ j + m ≤ i) = true) :
     a.Apart b := by
   have := of_decide_eq_true apart
   simp only [Region.Apart, Region.At] at *; omega
