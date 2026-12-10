@@ -252,6 +252,10 @@ theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Boo
   have := placed.finish
   exact ⟨by omega, fun address low high => holds address ⟨by omega, by omega⟩⟩
 
+@[rivet] theorem Access.ofProtection_none : Access.ofProtection 0#64 = some .protNone := rfl
+@[rivet] theorem Access.ofProtection_read : Access.ofProtection 1#64 = some .readOnly := rfl
+@[rivet] theorem Access.ofProtection_readWrite : Access.ofProtection 3#64 = some .readWrite := rfl
+
 namespace Region.Same
 
 theorem refl {r : Region} {memory : Memory} : r.Same memory memory := fun _ _ => rfl

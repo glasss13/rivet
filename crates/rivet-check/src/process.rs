@@ -329,6 +329,7 @@ pub fn check(
                 let allowed = bytes.starts_with(&[0x0f, 0x05])
                     && match rax {
                         0 | 1 | 218 | 231 => true,
+                        8 => rdx as u32 <= 2,
                         9 => {
                             r10 == 0x22
                                 && matches!(rdx, 0 | 1 | 3)

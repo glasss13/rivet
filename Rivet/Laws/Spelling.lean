@@ -13,15 +13,16 @@ attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
   not_true_eq_false not_false_eq_true eq_self
   Bool.false_eq_true Bool.true_eq_false
   decide_eq_true_eq decide_eq_false_iff_not beq_iff_eq beq_eq_false_iff_ne ne_eq Classical.not_not
-  Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true BitVec.not_lt BitVec.not_le
-  true_implies false_implies
+  Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true Bool.and_true BitVec.not_lt BitVec.not_le
+  true_implies false_implies Nat.add_zero
+  List.all_nil List.all_cons List.map_nil List.map_cons List.sum_nil List.sum_cons
 
 -- A read of a register the step did not write skips the `if`s for the ones it did. Lean's own
 -- `reduceCtorEq` and `reduceIte` are not `meta`, so a module cannot add them to a set directly.
 simproc [rivet] distinctConstructors (_ = _) := reduceCtorEq
 simproc ↓ [rivet] decidedIte (ite _ _ _) := reduceIte
 
--- Literals are evaluated: `8 + 56`, `16 % 32`, `8 ≤ 56`, `1#64 = 0#64`, `(65546#32).toInt`.
+-- Literals are evaluated: `8 + 56`, `16 % 32`, `8 ≤ 56`, `3 + -1 : Int`, `1#64 = 0#64`, `(65546#32).toInt`.
 dsimproc [rivet] natAdd ((_ + _ : Nat)) := Nat.reduceAdd
 dsimproc [rivet] natSub ((_ - _ : Nat)) := Nat.reduceSub
 dsimproc [rivet] natMul ((_ * _ : Nat)) := Nat.reduceMul
@@ -37,6 +38,12 @@ simproc [rivet] natEq ((_ : Nat) = _) := fun e => do
   let_expr Eq _ x y := e | return .continue
   let (some x, some y) := (← Lean.Meta.getNatValue? x, ← Lean.Meta.getNatValue? y) | return .continue
   Lean.Meta.Simp.evalPropStep e (x = y)
+attribute [rivet] Int.cast_ofNat_Int
+dsimproc [rivet] intAdd ((_ + _ : Int)) := Int.reduceAdd
+dsimproc [rivet] intPow ((_ ^ _ : Int)) := Int.reducePow
+dsimproc [rivet] intToNat (Int.toNat _) := Int.reduceToNat
+simproc [rivet] intLe ((_ : Int) ≤ _) := Int.reduceLE
+simproc [rivet] intLt ((_ : Int) < _) := Int.reduceLT
 dsimproc [rivet] wordOfNat (BitVec.ofNat _ _) := BitVec.reduceOfNat
 dsimproc [rivet] wordAdd ((_ + _ : BitVec _)) := BitVec.reduceAdd
 dsimproc [rivet] wordSub ((_ - _ : BitVec _)) := BitVec.reduceSub

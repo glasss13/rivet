@@ -171,8 +171,7 @@ impl TracedChild {
             .collect();
         let mem = memfd(c"stdin")?;
         mem.write_all_at(stdin, 0)?;
-        // Reopen read-only: a writable fd 0 would let `write(0, ...)` overwrite unread input,
-        // which the model keeps separate from `written`.
+        // Reopen read-only, as input usually is: `write(0, ...)` fails.
         let input = File::open(format!("/proc/self/fd/{}", mem.as_raw_fd()))?;
         let stdout = memfd(c"stdout")?;
         let stderr = memfd(c"stderr")?;
