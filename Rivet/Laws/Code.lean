@@ -97,6 +97,9 @@ private theorem canWrite_shift {s : MachineState} {d n : Operand} (h : validShif
 private theorem canWrite_cmov {s : MachineState} {d src : Operand} (h : validConditionalMove d src = true) : s.canWrite d = true := by
   cases d <;> simp_all [validConditionalMove, MachineState.canWrite]
 
+private theorem canWrite_movsx {s : MachineState} {d src : Operand} (h : validMovsx d src = true) : s.canWrite d = true := by
+  cases d <;> simp_all [validMovsx, MachineState.canWrite]
+
 private theorem canWrite_accumulator {s : MachineState} {w : Width} : s.canWrite w.accumulator = true := by
   cases w <;> simp [Width.accumulator, MachineState.canWrite]
 
@@ -171,10 +174,11 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   all_goals repeat' first
     | exact ⟨rfl, fun _ => rfl⟩
     | exact ⟨rfl, keptByte (by assumption)⟩
+    | exact ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
     | apply operandKept
     | split
   all_goals try simp only [validImul, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at *
-  all_goals grind [canWrite_lea, canWrite_shift, canWrite_cmov, canWrite_accumulator]
+  all_goals grind [canWrite_lea, canWrite_shift, canWrite_cmov, canWrite_movsx, canWrite_accumulator]
 
 private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   funext address
