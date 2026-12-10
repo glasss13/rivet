@@ -130,7 +130,7 @@ private theorem mmapFresh {c : Prop} [Decidable c]
         else if c then 0xffffffffffffffea#64 else 0xfffffffffffffff4#64) size = true := by
   by_cases allowed : mmapReturns kernel fixed base size offset chosen = true
   · simp only [allowed, ↓reduceIte] at fresh ⊢
-    simp only [mmapReturns, fresh, decide_false, Bool.false_or, Bool.and_eq_true] at allowed
+    simp only [mmapReturns, syscallError, fresh, decide_false, Bool.false_and, Bool.false_or, Bool.and_eq_true] at allowed
     cases fixed
     · obtain ⟨fits, free⟩ := Internal.permits_iff.mp (by simpa using allowed.2)
       exact Internal.permits_iff.mpr ⟨fits, fun address low high => by

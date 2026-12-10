@@ -196,6 +196,10 @@ fn starts(
             );
             break pair + 16;
         }
+        require!(
+            !auxv.iter().any(|&(seen, _)| seen == key),
+            "auxv.distinct: duplicate key {key}"
+        );
         auxv.push((key, value));
     };
     let auxv_value = |key: u64| {
