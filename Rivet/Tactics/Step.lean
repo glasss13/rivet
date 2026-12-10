@@ -57,8 +57,16 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
     (16, "ioctl", ``Rivet.Contract.sysIoctl, some `ioctl),
     (19, "readv", ``Rivet.Contract.sysReadv, some `read), (20, "writev", ``Rivet.Contract.sysWritev, some `written),
     (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, none),
+    (204, "sched_getaffinity", ``Rivet.Contract.sysSchedGetaffinity, some `affinity),
     (218, "set_tid_address", ``Rivet.Contract.sysSetTidAddress, none),
     (231, "exit_group", ``Rivet.Contract.sysExitGroup, none)]
+
+-- The instructions whose contract ends in `if c then … else …`: what each is, and the tags of the
+-- goals where `c` holds and where it does not.
+meta def branches : List (Name × String × Name × Name) :=
+  [(``Rivet.Contract.jcc, "a conditional jump", `taken, `fallthrough),
+    (``Rivet.Contract.cmpxchg, "`cmpxchg`", `exchanged, `failed),
+    (``Rivet.Contract.bsr, "`bsr`", `zero, `found)]
 
 -- A system call's operands, the contract's arguments between its address and its state: each is what
 -- the model computes from the state, the left side of one of the contract's hypotheses, read back.
@@ -419,29 +427,16 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   let (operation, instructionProof) ← fetch scope old address pc
   let (name, operands) ← contractFor scope old pc operation
   -- A step that splits the proof in two says so.
-  let isBranch := operation.isAppOfArity ``Op.jcc 2
+  let branch? := branches.find? (·.1 == name)
   let call? : Option (String × Name) := syscalls.findSome? fun (_, call, contract, tag?) =>
     if contract == name then tag?.map (call, ·) else none
-  let mut decidedBranch? : Option Expr := none
-  if isBranch && condition?.isNone then
-    if target?.isSome then
-      let prop ← mkEq (mkApp2 (mkConst ``Condition.holds) operation.getAppArgs[0]! old) (mkConst ``Bool.true)
-      let walked ← scope.walk prop
-      if walked.expr.isConstOf ``True then
-        decidedBranch? := some (← mkEqMPR (← walked.getProof' prop) (mkConst ``True.intro))
-      else if walked.expr.isConstOf ``False then
-        decidedBranch? := some (Lean.mkLambda `h .default prop (← mkEqMP (← walked.getProof' prop) (.bvar 0)))
-    if decidedBranch?.isNone then
-      throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is a conditional jump. \
-        Step it with `rivet_step if h`: it splits the proof in two, `taken` and `fallthrough`, with its \
-        condition as `h` in each."
   if let (some (call, tag), none) := (call?, condition?) then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `{call}`. \
       Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`."
   if let some condition := condition? then
-    unless isBranch || call?.isSome do
+    unless branch?.isSome || call?.isSome do
       throwError "rivet_step: `if {condition}` names a branch condition, and the instruction at \
-        0x{Fetch.hex pc} is neither a conditional jump nor a system call that may fail"
+        0x{Fetch.hex pc} is neither a conditional jump, `cmpxchg`, `bsr` nor a system call that may fail"
   -- 1. The contract, with side conditions as goals; discharge what we can.
   let mut unsolved : Array MVarId := #[]
   -- Goals left open by earlier steps (unproved side conditions) stay open, after ours.
@@ -463,11 +458,27 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
       side.assign instructionProof
     | _ =>
       if let some remaining ← discharge scope pc side then unsolved := unsolved.push remaining
+  -- A branch follows its condition when it reads back to `True` or `False`, and otherwise splits.
+  let mut decidedBranch? : Option Expr := none
+  let mut test? : Option Expr := none
+  if let some (_, what, yes, no) := branch? then
+    let block ← continuations[0]!.withContext do whnfR (← instantiateMVars (← continuations[0]!.getType))
+    let_expr ite _ test _ _ _ := block.getArg! 3 | throwError "rivet_step: `{name}` does not end in `if`"
+    if condition?.isNone then
+      let walked ← scope.walk test
+      if walked.expr.isConstOf ``True then
+        decidedBranch? := some (← mkEqMPR (← walked.getProof' test) (mkConst ``True.intro))
+      else if walked.expr.isConstOf ``False then
+        decidedBranch? := some (Lean.mkLambda `h .default test (← mkEqMP (← walked.getProof' test) (.bvar 0)))
+      else
+        throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
+          decided:{indentExpr walked.expr}\nStep it with `rivet_step if h`: it splits the proof in two, \
+          `{yes}` and `{no}`, with its condition as `h` in each."
+    else test? := some test
   -- 2. Continue from the successor, its preserved code, and the instruction postcondition.
   mainGoal.assign proof
-  if isBranch && decidedBranch?.isNone then
-    let test := mkApp2 (mkConst ``Condition.holds) operation.getAppArgs[0]! old
-    let (yes, no) ← continuations[0]!.byCases (← mkEq test (mkConst ``Bool.true)) `rivet_fact_path
+  if let some test := test? then
+    let (yes, no) ← continuations[0]!.byCases test `rivet_fact_path
     continuations := #[yes.mvarId, no.mvarId]
   let fields := getStructureFields (← getEnv) ``MachineState
   let internal := fields.map fun field => Name.mkSimple s!"rivet_fact_{field}"
@@ -480,7 +491,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     let mut thms := scope.context.simpTheorems.push writes
     if let some decided := decidedBranch? then
       thms := thms.push (← ({} : SimpTheorems).add (.other `_rivet_decided) #[] decided (post := false))
-    else if isBranch then
+    else if test?.isSome then
       let path ← getFVarFromUserName `rivet_fact_path
       thms := thms.push (← ({} : SimpTheorems).add (.fvar path.fvarId!) #[] path (post := false))
     let ctx := scope.context.setSimpTheorems thms
@@ -543,7 +554,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
           | none => mkFreshUserName `h)
     if let (some condition, some decl) := (condition?, lctx.findFromUserName? `rivet_fact_path) then
       renamed := renamed.setUserName decl.fvarId condition
-    if isBranch && decidedBranch?.isNone then goal.setTag (if index == 0 then `taken else `fallthrough)
+    if let (some (_, _, yes, no), some _) := (branch?, test?) then goal.setTag (if index == 0 then yes else no)
     if let some (_, tag) := call? then goal.setTag (if index == 0 then tag else `failed)
     goal.modifyLCtx fun _ => renamed.foldl (init := { auxDeclToFullName := renamed.auxDeclToFullName }) LocalContext.addDecl
     finished := finished.push goal
