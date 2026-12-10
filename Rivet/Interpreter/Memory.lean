@@ -59,13 +59,20 @@ def Access.executable : Access → Bool
   | .readExec => true
   | _ => false
 
+-- What Linux keeps for the process: each address's access, and the program break, which `brk` moves
+-- and never below where it started.
 structure Kernel where
   access : BitVec 64 → Access
+  breakStart : BitVec 64 := 0#64
+  programBreak : BitVec 64 := 0#64
 
 def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) : Kernel :=
   { kernel with access := fun address =>
       if base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length then access
       else kernel.access address }
+
+def Kernel.setBreak (kernel : Kernel) (target : BitVec 64) : Kernel :=
+  { kernel with programBreak := target }
 
 private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) : Nat → Nat → Bool
   | _, 0 => true

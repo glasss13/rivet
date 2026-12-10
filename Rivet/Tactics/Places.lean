@@ -258,8 +258,8 @@ meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visitin
   return none
 
 -- `kernel.All r test`: a hypothesis about a region `r` lies in, with a test that implies this one; or past
--- `setAccess`, when the access itself passes the test and `earlier` does, or on a region `r` lies in or is
--- apart from.
+-- `setBreak`, which keeps every access; or past `setAccess`, when the access itself passes the test and
+-- `earlier` does, or on a region `r` lies in or is apart from.
 meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (visiting : List (Expr × Expr) := []) :
     MetaM (Option Expr) := do
   let kernel ← instantiateMVars kernel
@@ -271,6 +271,9 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (vis
     if ← same given test then return some holds
     if let some weaker ← decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, r, given, test, holds]) then
       return some weaker
+  if let some (earlier, target) := kernel.app2? ``Kernel.setBreak then
+    return (← all? known earlier r test visiting).map
+      (mkAppN (mkConst ``Kernel.All.setBreak) #[earlier, r, test, target, ·])
   let_expr Kernel.setAccess earlier pointer size access := kernel | return none
   if let some both ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_both) #[earlier, r, pointer, size, access, test]) then
     if let some holds ← all? known earlier r test visiting then

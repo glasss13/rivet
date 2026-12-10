@@ -200,6 +200,9 @@ theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : B
     ↓reduceIte]
   exact holds address within
 
+theorem Kernel.All.setBreak {kernel : Kernel} {r : Region} {test : Access → Bool} {target : BitVec 64}
+    (holds : kernel.All r test) : (kernel.setBreak target).All r test := holds
+
 theorem Region.Has.nonempty {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
     (positive : 0 < size) : 0 < r.length := Nat.lt_of_lt_of_le positive (Region.Has.size_le placed)
 
@@ -251,6 +254,15 @@ theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Boo
   have := placed.start
   have := placed.finish
   exact ⟨by omega, fun address low high => holds address ⟨by omega, by omega⟩⟩
+
+@[rivet] theorem Kernel.setAccess_breakStart (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) :
+    (kernel.setAccess base length access).breakStart = kernel.breakStart := rfl
+@[rivet] theorem Kernel.setAccess_programBreak (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) :
+    (kernel.setAccess base length access).programBreak = kernel.programBreak := rfl
+@[rivet] theorem Kernel.setBreak_breakStart (kernel : Kernel) (target : BitVec 64) :
+    (kernel.setBreak target).breakStart = kernel.breakStart := rfl
+@[rivet] theorem Kernel.setBreak_programBreak (kernel : Kernel) (target : BitVec 64) :
+    (kernel.setBreak target).programBreak = target := rfl
 
 @[rivet] theorem Access.ofProtection_none : Access.ofProtection 0#64 = some .protNone := rfl
 @[rivet] theorem Access.ofProtection_read : Access.ofProtection 1#64 = some .readOnly := rfl

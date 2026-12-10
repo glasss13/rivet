@@ -58,6 +58,9 @@ structure Starts (file : Exe) (layout : Layout) (args env : List (List (Fin 256)
   auxv : ∃ entries, Auxv file layout (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + env.length + 3)))
     stack s.memory entries
   aligned : (s.registers .rsp).toNat % 16 = 0
+  breakStart : 4096 ≤ s.kernel.breakStart.toNat ∧ s.kernel.breakStart.toNat % 4096 = 0 ∧
+    s.kernel.breakStart.toNat ≤ 2^63
+  programBreak : s.kernel.programBreak = s.kernel.breakStart
 
 theorem Starts.reads {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
     {stack : Region} {s : MachineState}
