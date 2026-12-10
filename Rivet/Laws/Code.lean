@@ -91,11 +91,14 @@ private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec 
 private theorem canWrite_lea {s : MachineState} {d : Operand} (h : validLea d = true) : s.canWrite d = true := by
   cases d <;> simp_all [validLea, MachineState.canWrite]
 
-private theorem canWrite_shift {s : MachineState} {d : Operand} {n : Nat} (h : validShift d n = true) : s.canWrite d = true := by
+private theorem canWrite_shift {s : MachineState} {d n : Operand} (h : validShift d n = true) : s.canWrite d = true := by
   cases d <;> simp_all [validShift, MachineState.canWrite]
 
 private theorem canWrite_cmov {s : MachineState} {d src : Operand} (h : validConditionalMove d src = true) : s.canWrite d = true := by
   cases d <;> simp_all [validConditionalMove, MachineState.canWrite]
+
+private theorem canWrite_accumulator {s : MachineState} {w : Width} : s.canWrite w.accumulator = true := by
+  cases w <;> simp [Width.accumulator, MachineState.canWrite]
 
 private theorem Kept.ite {c : Prop} [Decidable c] {t u s : MachineState} (yes : c → Kept t s address)
     (no : ¬c → Kept u s address) : Kept (if c then t else u) s address := by
@@ -137,6 +140,9 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun _ => ?lseek) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
+        ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
+        fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       ⟨rfl, fun _ => rfl⟩
     case lseek =>
       split
@@ -168,7 +174,7 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
     | apply operandKept
     | split
   all_goals try simp only [validImul, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at *
-  all_goals grind [canWrite_lea, canWrite_shift, canWrite_cmov]
+  all_goals grind [canWrite_lea, canWrite_shift, canWrite_cmov, canWrite_accumulator]
 
 private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   funext address

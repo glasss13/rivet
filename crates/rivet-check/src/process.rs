@@ -340,6 +340,7 @@ pub fn check(
                         16 => rsi as u32 == 0x5413,
                         19 | 20 => rdx <= 1024,
                         158 => rdi == 0x1002 && rsi < 0x7ffffffff000,
+                        204 => rdi == 0,
                         _ => false,
                     };
                 if !allowed {

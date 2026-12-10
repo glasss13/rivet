@@ -100,6 +100,9 @@ open MachineState Address
 -- these stay open; they are in the `rivet` set but not the default simp set.
 attribute [rivet] Reg8.parent Reg16.parent Reg32.parent
 
+-- The accumulator as its alias of `rax`: `Width.accumulator .dword` is `.reg32 .eax`.
+attribute [rivet] Width.accumulator
+
 @[rivet] theorem Address.evaluate_base (base : Reg) (scale : Scale) (displacement : Int)
     (registers : Reg → BitVec 64) :
     Address.evaluate { base := some base, index := none, scale, displacement } registers =
@@ -166,8 +169,8 @@ attribute [rivet] Reg8.parent Reg16.parent Reg32.parent
       registers .fsBase + Address.evaluate { base, index, scale, displacement } registers := by
   simp [evaluate, BitVec.add_assoc]
 
--- Access sizes as numbers of bytes.
-attribute [rivet] Width.bytes
+-- Access sizes as numbers of bytes and of bits.
+attribute [rivet] Width.bytes Width.bits
 
 -- A condition as the flags it tests, and a status as its address or its exit code.
 attribute [rivet] Condition.holds ExecutionStatus.running.injEq ExecutionStatus.exited.injEq

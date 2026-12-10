@@ -266,11 +266,11 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   | .binary operation destination source => state.binary operation destination source nextAddress
   | .shift operation destination count =>
     if validShift destination count then
-      let width := (destination.width.getD .qword).bits
-      -- The count is masked to 5 bits, or 6 for qword; for the supported shifts that is reduction modulo the width.
-      let count := count % width
-      let value := (state.readOperand64 destination).setWidth width
-      let result : BitVec width := match operation with
+      let width := destination.width.getD .qword
+      -- The count is masked to 5 bits, or 6 for qword.
+      let count := ((state.readOperand64 count).setWidth 8).toNat % if width == .qword then 64 else 32
+      let value := (state.readOperand64 destination).setWidth width.bits
+      let result : BitVec width.bits := match operation with
         | .shl => BitVec.shiftLeft value count
         | .shr => BitVec.ushiftRight value count
         | .sar => value.sshiftRight count
@@ -278,7 +278,12 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let updated := state.writeOperand64 destination (result.setWidth 64)
       if count == 0 then next nextAddress updated else
         next nextAddress { updated with
-          carryFlag := value.getLsbD (match operation with | .shl => width - count | .shr | .sar => count - 1)
+          -- The last bit shifted out. A byte or word shifted by its width or more: `sar` shifts out
+          -- copies of the sign, and the carry is undefined for `shl` and `shr`.
+          carryFlag := match operation with
+            | .shl => if count < width.bits then value.getLsbD (width.bits - count) else choice.carryFlag
+            | .shr => if count < width.bits then value.getLsbD (count - 1) else choice.carryFlag
+            | .sar => value.getLsbD (min (count - 1) (width.bits - 1))
           zeroFlag := result.toNat == 0
           signFlag := result.msb
           overflowFlag := if count == 1 then
@@ -334,6 +339,35 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         zeroFlag := result.toNat == 0
         signFlag := choice.signFlag
         overflowFlag := choice.overflowFlag }
+    else { state with status := .fault }
+  -- The index of the source's highest set bit. AMD documents that a zero source leaves the whole
+  -- destination register as it was, even at 32 bits, and compilers rely on it.
+  | .bsr destination source =>
+    if validConditionalMove destination source && state.canRead source then
+      let width := (destination.width.getD .qword).bits
+      let value := (state.readOperand64 source).setWidth width
+      let updated := if value.toNat == 0 then state
+        else state.writeOperand64 destination ((BitVec.ofNat width (width - 1 - value.clz.toNat)).setWidth 64)
+      next nextAddress { updated with
+        zeroFlag := value.toNat == 0
+        carryFlag := choice.carryFlag
+        signFlag := choice.signFlag
+        overflowFlag := choice.overflowFlag }
+    else { state with status := .fault }
+  -- `rax` at the width compared with the destination, as `cmp`: equal, the source goes to the
+  -- destination; not, the destination goes to `rax`. A memory destination is written either way.
+  | .cmpxchg destination source =>
+    if validCmpxchg destination source && state.canRead destination && state.canWrite destination then
+      let width := destination.width.getD .qword
+      let accumulator := (state.readOperand64 width.accumulator).setWidth width.bits
+      let value := (state.readOperand64 destination).setWidth width.bits
+      let updated := if accumulator == value then state.writeOperand64 destination (state.readOperand64 source)
+        else state.writeOperand64 width.accumulator (value.setWidth 64)
+      next nextAddress { updated with
+        zeroFlag := accumulator == value
+        carryFlag := accumulator < value
+        overflowFlag := accumulator.ssubOverflow value
+        signFlag := (accumulator - value).msb }
     else { state with status := .fault }
   | .lea destination address =>
     if validLea destination then next nextAddress (state.writeOperand64 destination (address.evaluate state.registers))
@@ -596,6 +630,22 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         | none =>
           let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
             else 0xffffffffffffffe3#64
+          next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+      else { state with status := .fault }
+    -- Linux `sched_getaffinity`, number 204, of the calling thread (`rdi` zero): the CPUs it may run
+    -- on, a mask in the `rsi` bytes at `rdx`, of which Linux writes the first `rax`; or it fails. A
+    -- running thread may run somewhere, so the mask is never empty.
+    else if state.registers .rax == 204#64 then
+      let size := (state.registers .rsi).toNat
+      let mask := state.registers .rdx
+      if state.registers .rdi == 0#64 && permits state.kernel Access.writable mask size then
+        let written := (readSlice choice.bytes mask size).take choice.returned.toNat
+        if choice.returned.toNat ≤ size && written.any (· != 0) then
+          next nextAddress { ((state.write .rax choice.returned).write .rcx choice.rcx).write .r11 choice.r11 with
+            memory := state.memory.storeBytes mask size (bytesAt written mask state.memory) }
+        else
+          let returned := if 0xfffffffffffff001#64 ≤ choice.returned then choice.returned
+            else 0xffffffffffffffea#64
           next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
     else { state with status := .fault }

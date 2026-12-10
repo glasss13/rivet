@@ -120,6 +120,10 @@ abbrev Operand.width : Operand → Option Width
   | .reg32 _ => some .dword | .reg64 _ => some .qword
   | .memory width _ => some width | .immediate _ => none
 
+-- `rax` at the width.
+def Width.accumulator : Width → Operand
+  | .byte => .reg8 .al | .word => .reg16 .ax | .dword => .reg32 .eax | .qword => .reg64 .rax
+
 def validMove (destination source : Operand) : Bool :=
   match destination.width with
   | none => false
@@ -161,8 +165,16 @@ inductive ShiftOp where
   | shl | shr | sar
   deriving DecidableEq
 
-def validShift (destination : Operand) (count : Nat) : Bool :=
-  (match destination with | .reg8 _ => count % 32 < 8 | .reg32 _ | .reg64 _ => true | _ => false) && count < 256
+-- A register shifted by an immediate or by `cl`.
+def validShift (destination count : Operand) : Bool :=
+  (match destination with | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ => true | _ => false) &&
+    match count with | .immediate _ | .reg8 .cl => true | _ => false
+
+-- A register or memory destination and a register source of its width.
+def validCmpxchg (destination source : Operand) : Bool :=
+  match source with
+  | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ => destination.width == source.width
+  | _ => false
 
 def validLea (destination : Operand) : Bool :=
   match destination with
@@ -180,11 +192,13 @@ inductive Op where
   | movzx (destination : Reg32) (source : Operand)
   | movsxd (destination : Reg) (source : Operand)
   | mov (destination source : Operand)
-  | shift (operation : ShiftOp) (destination : Operand) (count : Nat)
+  | shift (operation : ShiftOp) (destination count : Operand)
   | imul (destination source : Operand) (immediate : Option Int)
   | mul (source : Reg)
   | div (source : Operand)
   | tzcnt (destination source : Operand)
+  | bsr (destination source : Operand)
+  | cmpxchg (destination source : Operand)
   | not (destination : Operand)
   | neg (destination : Operand)
   | inc (destination : Operand)
