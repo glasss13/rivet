@@ -84,29 +84,34 @@ meta def length? (r : Expr) : MetaM (Option (Expr × Expr)) := do
     return some (args[2]!, mkAppN (mkConst ``Region.part_length) args)
   return (← root? r).map fun args => (args[1]!, mkAppN (mkConst ``Region.root_length) args)
 
--- Where a region's bytes are: the region it is cut from through parts at literal offsets, how many bytes
--- into it, and how to prove `r.At stem offset`.
+-- Where a region's bytes are: its base and literal offset through parts (and from 0 for a literal root),
+-- with the proof of `r.At base offset`.
 meta partial def stem (r : Expr) : MetaM (Expr × Nat × Expr) := do
   if let some (parent, offset, length, inside) ← part? r then
     if let some bytes ← getNatValue? offset then
-      let (root, before, at_) ← stem parent
-      let proof := mkApp7 (mkConst ``Region.At.part) parent root (mkRawNatLit before) at_ offset length inside
-      return (root, before + bytes, proof)
-  return (r, 0, mkApp (mkConst ``Region.At.refl) r)
+      let (base, before, at_) ← stem parent
+      let proof := mkApp7 (mkConst ``Region.At.part) parent base (mkRawNatLit before) at_ offset length inside
+      return (base, before + bytes, proof)
+  if let some args ← root? r then
+    if let some ⟨64, start⟩ ← getBitVecValue? args[0]! then
+      let proof ← mkEqTrans (mkAppN (mkConst ``Region.root_base) args)
+        (← mkEqSymm (mkApp (mkConst ``Nat.zero_add) (mkRawNatLit start.toNat)))
+      return (mkRawNatLit 0, start.toNat, proof)
+  return (mkApp (mkConst ``Region.base) r, 0, mkApp (mkConst ``Region.At.refl) r)
 
--- Compare the two ranges in their common root, applying the law to their coordinates and lengths.
+-- Compare the two ranges off their common base, applying the law to their coordinates and lengths.
 private meta def compareRanges (a b : Expr) (law : Name) (test : Nat → Nat → Nat → Nat → Bool) :
     MetaM (Option Expr) := do
-  let (stemA, i, atA) ← stem a
-  let (stemB, j, atB) ← stem b
-  unless ← same stemA stemB do return none
+  let (baseA, i, atA) ← stem a
+  let (baseB, j, atB) ← stem b
+  unless ← same baseA baseB do return none
   let (some (n, lengthA), some (m, lengthB)) := (← length? a, ← length? b) | return none
   let (some n, some m) := (← getNatValue? n, ← getNatValue? m) | return none
   unless test i n j m do return none
-  return some (mkAppN (mkConst law) #[a, b, stemA, mkRawNatLit i, mkRawNatLit j, mkRawNatLit n, mkRawNatLit m,
+  return some (mkAppN (mkConst law) #[a, b, baseA, mkRawNatLit i, mkRawNatLit j, mkRawNatLit n, mkRawNatLit m,
     atA, atB, lengthA, lengthB, reflBoolTrue])
 
--- `a`'s bytes lie in `b`: two ranges of one region, by their numbers, or a part of a region inside `b`.
+-- `a`'s bytes lie in `b`: two ranges off one base, by their numbers, or a part of a region inside `b`.
 meta partial def inside? (a b : Expr) : MetaM (Option Expr) := do
   if ← same a b then return some (mkApp (mkConst ``Region.Inside.refl) a)
   if let some (parent, offset, length, inside) ← part? a then
@@ -121,7 +126,8 @@ meta def rootPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
   let mut roots : Std.HashSet Expr := {}
   let mut found := #[]
   for r in regions do
-    let root := (← stem r).1
+    let mut root := r
+    while let some (parent, _, _, _) ← part? root do root := parent
     let some args ← root? root | continue
     let key := mkAppN (mkConst ``Region.root) (args.extract 0 2)
     if roots.contains key then continue

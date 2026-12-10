@@ -9,6 +9,7 @@ namespace Rivet.Internal
 
 attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
   BitVec.xor_self BitVec.and_self BitVec.sub_self BitVec.setWidth_zero BitVec.sub_zero
+  BitVec.zero_add BitVec.one_mul BitVec.mul_one BitVec.lt_irrefl
   and_self or_false false_or or_true true_or and_true true_and and_false false_and
   not_true_eq_false not_false_eq_true eq_self
   Bool.false_eq_true Bool.true_eq_false
