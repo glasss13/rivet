@@ -1,5 +1,6 @@
 module
 public import Rivet.Laws.Block
+public import Rivet.Laws.Files
 public import Rivet.Laws.Operands
 public import Rivet.Laws.Regions
 import all Rivet.Interpreter.Machine
@@ -842,35 +843,6 @@ theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   simp [stepOp, number]
 
-attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.consume.eq_1 File.consume.eq_2 File.seek.eq_1
-  File.seek.eq_2
-
-@[rivet] theorem File.put_nil (f : File) : f.put [] = f := by simp [File.put]
-
-@[rivet] theorem File.put_put (f : File) (a b : List (Fin 256)) : (f.put a).put b = f.put (a ++ b) := by
-  by_cases ha : a = []
-  · simp [File.put, ha]
-  by_cases hb : b = []
-  · simp [File.put, hb]
-  cases f with
-  | stream => simp [File.put, ha, hb]
-  | regular bytes position =>
-    have hp : (bytes.take position ++ List.replicate (position - bytes.length) (0 : Fin 256)).length = position := by
-      simp; omega
-    simp only [File.put, List.isEmpty_iff, ha, hb, List.append_eq_nil_iff, and_false, ↓reduceIte]
-    generalize bytes.take position ++ List.replicate (position - bytes.length) (0 : Fin 256) = p at hp ⊢
-    subst hp
-    simp [List.take_append, List.drop_append, List.drop_drop, Nat.add_assoc, List.take_of_length_le,
-      List.drop_eq_nil_of_le]
-
-@[rivet] theorem File.consume_zero (f : File) : f.consume 0 = f := by cases f <;> simp [File.consume]
-
-@[rivet] theorem File.consume_consume (f : File) (a b : Nat) : (f.consume a).consume b = f.consume (a + b) := by
-  cases f <;> simp [File.consume, Nat.add_assoc]
-
-@[rivet] theorem File.unread_consume (f : File) (n : Nat) : (f.consume n).unread = f.unread.drop n := by
-  cases f <;> simp [File.consume, File.unread, Nat.add_comm]
-
 -- Linux writes some of the bytes, at most `count`, or none and returns an error. The descriptor is
 -- the low 32 bits of `rdi`.
 theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -980,14 +952,6 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     split <;> simp_all
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
     simp_all [readReturns, or_assoc, BitVec.le_def, ← BitVec.toNat_inj]
-
-namespace Internal
-
-@[rivet] theorem Access.ofProtection_none : Access.ofProtection 0#64 = some .protNone := rfl
-@[rivet] theorem Access.ofProtection_read : Access.ofProtection 1#64 = some .readOnly := rfl
-@[rivet] theorem Access.ofProtection_readWrite : Access.ofProtection 3#64 = some .readWrite := rfl
-
-end Internal
 
 -- Private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS`), zeroed, at an address Linux picks.
 theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (initial : MachineState)
@@ -1159,9 +1123,6 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
   by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe7#64, by decide, by simp [zero, failed]⟩
-
-attribute [rivet] iovecs readSlices storeSlices List.all_nil List.all_cons List.map_nil List.map_cons
-  List.sum_nil List.sum_cons Bool.and_true Nat.add_zero
 
 theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
