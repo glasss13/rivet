@@ -271,6 +271,8 @@ fn starts(
         4096 <= start_break && start_break.is_multiple_of(4096) && start_break <= 1 << 63,
         "breakStart: the program break starts at {start_break:#x}"
     );
+    let tid = pid.as_raw();
+    require!(1 <= tid, "tid: the thread id is {tid}");
     mappings.push(Mapping {
         base: stack.start,
         access: Access::ReadWrite,
@@ -372,8 +374,9 @@ pub fn check(
         }
         Ok(Action::Step)
     })?;
+    let tid = child.pid.as_raw() as u64;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, start_break, &native, &maps, stdin)?;
+    let outcome = evaluate(model, &mappings, start_break, tid, &native, &maps, stdin)?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),

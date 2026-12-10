@@ -59,12 +59,13 @@ def Access.executable : Access → Bool
   | .readExec => true
   | _ => false
 
--- What Linux keeps for the process: each address's access, and the program break, which `brk` moves
--- and never below where it started.
+-- What Linux keeps for the process: each address's access, the program break, which `brk` moves
+-- and never below where it started, and the thread id.
 structure Kernel where
   access : BitVec 64 → Access
   breakStart : BitVec 64 := 0#64
   programBreak : BitVec 64 := 0#64
+  tid : BitVec 64 := 1#64
 
 def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) : Kernel :=
   { kernel with access := fun address =>

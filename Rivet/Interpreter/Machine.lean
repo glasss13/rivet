@@ -652,9 +652,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         next nextAddress
           ((((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11).write .fsBase (state.registers .rsi))
       else { state with status := .fault }
-    -- Linux `set_tid_address`, number 218: keeps `rdi` for a thread's exit and returns the thread id.
+    -- Linux `set_tid_address`, number 218: returns the calling thread's id. The model omits exit-time clearing.
     else if state.registers .rax == 218#64 then
-      next nextAddress (((state.write .rax choice.returned).write .rcx choice.rcx).write .r11 choice.r11)
+      next nextAddress (((state.write .rax state.kernel.tid).write .rcx choice.rcx).write .r11 choice.r11)
     -- Linux `ioctl`, number 16, as `TIOCGWINSZ` (0x5413): writes the terminal's 8-byte `struct winsize`
     -- to `rdx`, or fails (`-ENOTTY` when the descriptor is not a terminal).
     else if state.registers .rax == 16#64 then
