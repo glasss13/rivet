@@ -278,7 +278,7 @@ impl TracedChild {
                     }
                 }
             }
-            Signal::SIGSEGV | Signal::SIGBUS => Status::Fault,
+            Signal::SIGSEGV | Signal::SIGBUS | Signal::SIGFPE => Status::Fault,
             _ => Status::Signal {
                 number: signal as i32,
                 address: registers.rip,

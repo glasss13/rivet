@@ -33,6 +33,7 @@ structure MachineState where
 structure ArbitraryValues where
   signFlag : Bool
   zeroFlag : Bool
+  carryFlag : Bool
   overflowFlag : Bool
   rcx : BitVec 64
   r11 : BitVec 64
@@ -65,11 +66,19 @@ def readSlices (memory : Memory) : List (BitVec 64 × Nat) → Nat → List (Fin
     let taken := min length remaining
     readSlice memory buffer taken ++ readSlices memory rest (remaining - taken)
 
+-- `bytes` in order across the buffers of `slices`, each holding as many as it fits; past them, a
+-- buffer holds what it held.
+def storeSlices (memory : Memory) (bytes : List (Fin 256)) : List (BitVec 64 × Nat) → Memory
+  | [] => memory
+  | (buffer, length) :: rest =>
+    storeSlices (memory.storeBytes buffer length (bytesAt (bytes.take length) buffer memory))
+      (bytes.drop length) rest
+
 -- What a returning `read` of `count` bytes from a file with `available` unread bytes may return under
 -- the same assumptions: as for `write`, but at most `available`, and zero only at the end of the file.
-def readReturns (available : Nat) (count returned : BitVec 64) : Bool :=
-  (returned ≤ count && returned ≤ 0x7ffff000#64 && returned.toNat ≤ available &&
-    (count == 0#64 || available == 0 || returned != 0#64)) ||
+def readReturns (available count : Nat) (returned : BitVec 64) : Bool :=
+  (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && returned.toNat ≤ available &&
+    (count == 0 || available == 0 || returned != 0#64)) ||
     0xfffffffffffff001#64 ≤ returned
 
 def mmapReturns (kernel : Kernel) (size : Nat) (offset returned : BitVec 64) : Bool :=
@@ -270,6 +279,22 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       overflowFlag := high != 0
       signFlag := choice.signFlag
       zeroFlag := choice.zeroFlag }
+  -- `rdx:rax` divided by the source, unsigned; `#DE` when the quotient does not fit the width,
+  -- which is when the high half is not below the divisor (a zero divisor among them).
+  | .div source =>
+    let width := (source.width.getD .qword).bits
+    let high := ((state.registers .rdx).setWidth width).toNat
+    let divisor := ((state.readOperand64 source).setWidth width).toNat
+    if (source.width == some .dword || source.width == some .qword) && state.canRead source &&
+        high < divisor then
+      let dividend := high * 2^width + ((state.registers .rax).setWidth width).toNat
+      next nextAddress { (state.write .rax (BitVec.ofNat 64 (dividend / divisor))).write .rdx
+          (BitVec.ofNat 64 (dividend % divisor)) with
+        carryFlag := choice.carryFlag
+        overflowFlag := choice.overflowFlag
+        signFlag := choice.signFlag
+        zeroFlag := choice.zeroFlag }
+    else { state with status := .fault }
   | .tzcnt destination source =>
     if validConditionalMove destination source && state.canRead source then
       let width := (destination.width.getD .qword).bits
@@ -400,7 +425,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let count := state.registers .rdx
       if permits state.kernel Access.writable buffer count.toNat then
         let unread := (state.files descriptor).unread
-        let returned := if readReturns unread.length count choice.returned then choice.returned
+        let returned := if readReturns unread.length count.toNat choice.returned then choice.returned
           else 0xfffffffffffffffb#64
         let taken := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
         let bytes := (unread.take taken).toArray
@@ -507,6 +532,25 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             if other = descriptor then
               { state.files descriptor with
                 written := (state.files descriptor).written ++ readSlices state.memory slices accepted }
+            else state.files other }
+      else { state with status := .fault }
+    -- Linux `readv`, number 19: `read` into the `rdx` buffers `rsi` lists, in order, as for `writev`.
+    else if state.registers .rax == 19#64 then
+      let descriptor := (state.registers .rdi).setWidth 32
+      let iov := state.registers .rsi
+      let count := (state.registers .rdx).toNat
+      let slices := iovecs state.memory iov count
+      if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) &&
+          slices.all fun slice => permits state.kernel Access.writable slice.1 slice.2 then
+        let total := (slices.map Prod.snd).sum
+        let unread := (state.files descriptor).unread
+        let returned := if readReturns unread.length total choice.returned then choice.returned
+          else 0xfffffffffffffffb#64
+        let taken := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
+        next nextAddress { ((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11 with
+          memory := storeSlices state.memory (unread.take taken) slices
+          files := fun other =>
+            if other = descriptor then { state.files descriptor with unread := unread.drop taken }
             else state.files other }
       else { state with status := .fault }
     else { state with status := .fault }

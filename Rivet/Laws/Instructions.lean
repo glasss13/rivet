@@ -9,7 +9,7 @@ import all Rivet.Laws.Block
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
 -- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
 -- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysArchPrctl`, `Contract.sysSetTidAddress`,
--- `Contract.sysIoctl` or `Contract.sysWritev`.
+-- `Contract.sysIoctl`, `Contract.sysReadv` or `Contract.sysWritev`.
 @[expose] public section
 namespace Rivet
 
@@ -506,6 +506,39 @@ theorem Contract.mul (address : BitVec 64) (source : Reg) (initial : MachineStat
   rw [one fetched location choice]
   simp [stepOp, next, MachineState.write]
 
+-- `rdx:rax` divided by the source, unsigned, each of `width`: the quotient to `rax` and the remainder
+-- to `rdx`. Every flag is undefined. `fits` keeps the quotient within the width (`#DE` otherwise).
+theorem Contract.div (address : BitVec 64) (source : Operand) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.div source))
+    (width : Width := match source.width with
+      | some width => width
+      | none => .qword)
+    (hasWidth : source.width = some width)
+    (valid : width = .dword ∨ width = .qword)
+    (readable : initial.canRead source = true)
+    (fits : (initial.registers .rdx).setWidth width.bits < initial.readOperand width source) :
+    let divisor := (initial.readOperand width source).toNat
+    let dividend := ((initial.registers .rdx).setWidth width.bits).toNat * 2^width.bits +
+      ((initial.registers .rax).setWidth width.bits).toNat
+    Block initial { registers := [.rax, .rdx] } (fun final => ∃ carry overflow sign zero : Bool,
+      final = { (initial.write .rax (BitVec.ofNat 64 (dividend / divisor))).write .rdx
+          (BitVec.ofNat 64 (dividend % divisor)) with
+        status := .running (address + BitVec.ofNat 64 length)
+        carryFlag := carry, overflowFlag := overflow, signFlag := sign, zeroFlag := zero }) := by
+  apply Block.of_step (by rintro _ ⟨_, _, _, _, rfl⟩; exact except_congr (write_write_except _ _ _ _ _))
+  intro choice
+  refine ⟨choice.carryFlag, choice.overflowFlag, choice.signFlag, choice.zeroFlag, ?_⟩
+  rw [one fetched location choice]
+  have encoded : (some width == some .dword || some width == some .qword) = true := by
+    rcases valid with rfl | rfl <;> rfl
+  rw [MachineState.readOperand, BitVec.lt_def] at fits
+  simp only [stepOp]
+  rw [hasWidth]
+  simp only [Option.getD_some, encoded, readable, fits, decide_true, Bool.and_self, ↓reduceIte, next,
+    MachineState.readOperand]
+
 theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)
     {length : Nat}
@@ -900,13 +933,13 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     funext address; simp [Internal.arrayAt, bytesAt]
   simp only [arrayBytes]
   have allowed : readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length
-      (initial.registers .rdx)
+      (initial.registers .rdx).toNat
       (if readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length
-          (initial.registers .rdx) choice.returned = true then choice.returned
+          (initial.registers .rdx).toNat choice.returned = true then choice.returned
         else 0xfffffffffffffffb#64) = true := by
     split <;> simp_all [readReturns]
   generalize (if readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length
-      (initial.registers .rdx) choice.returned = true then choice.returned
+      (initial.registers .rdx).toNat choice.returned = true then choice.returned
     else 0xfffffffffffffffb#64) = returned at allowed ⊢
   by_cases failed : 0xfffffffffffff001#64 ≤ returned
   · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
@@ -919,7 +952,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     funext other
     split <;> simp_all
   · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
-    simp_all [readReturns, or_assoc]
+    simp_all [readReturns, or_assoc, BitVec.le_def, ← BitVec.toNat_inj]
 
 namespace Internal
 
@@ -1100,7 +1133,7 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe7#64, by decide, by simp [zero, failed]⟩
 
-attribute [rivet] iovecs readSlices List.all_nil List.all_cons List.map_nil List.map_cons
+attribute [rivet] iovecs readSlices storeSlices List.all_nil List.all_cons List.map_nil List.map_cons
   List.sum_nil List.sum_cons Bool.and_true Nat.add_zero
 
 theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1173,5 +1206,93 @@ theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initi
   rw [one fetched location choice]
   simp [stepOp, next, valid, readable, writable, MachineState.readOperand, MachineState.writeOperand,
     MachineState.writeOperand64_setWidth initial destination _ hasWidth]
+
+private theorem storeSlices_outside (memory : Memory) (bytes : List (Fin 256))
+    (slices : List (BitVec 64 × Nat)) (other : BitVec 64)
+    (away : ∀ slice ∈ slices, other.toNat < slice.1.toNat ∨ slice.1.toNat + slice.2 ≤ other.toNat) :
+    storeSlices memory bytes slices other = memory other := by
+  induction slices generalizing memory bytes with
+  | nil => rfl
+  | cons slice rest ih =>
+    rw [storeSlices, ih _ _ fun slice inside => away slice (List.mem_cons_of_mem _ inside)]
+    have := away slice List.mem_cons_self
+    simp only [Memory.storeBytes]
+    split <;> first | omega | rfl
+
+private theorem storeSlices_nil (memory : Memory) (slices : List (BitVec 64 × Nat)) :
+    storeSlices memory [] slices = memory := by
+  induction slices generalizing memory with
+  | nil => rfl
+  | cons slice rest ih =>
+    rw [storeSlices, List.take_nil, List.drop_nil, ih]
+    funext other
+    simp [Memory.storeBytes, bytesAt]
+
+-- Linux reads some of the bytes into the buffers in order, at most their total, or none and returns
+-- an error.
+theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 19#64)
+    (file : (initial.registers .rdi).setWidth 32 = descriptor)
+    (count : (initial.registers .rdx).toNat ≤ 1024)
+    (table : permits initial.kernel Access.readable (initial.registers .rsi)
+      (16 * (initial.registers .rdx).toNat) = true)
+    (buffers : ((iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat).all fun slice =>
+      permits initial.kernel Access.writable slice.1 slice.2) = true) :
+    let slices := iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat
+    let total := (slices.map Prod.snd).sum
+    let unread := (initial.files descriptor).unread
+    Block initial { registers := [.rax, .rcx, .r11]
+                    memory := slices.map fun slice => (slice.1.toNat, slice.1.toNat + slice.2)
+                    files := true } (fun final =>
+      (∃ rcx r11 returned,
+        (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ returned.toNat ≤ unread.length ∧
+          (total = 0 ∨ unread = [] ∨ returned ≠ 0#64)) ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          memory := storeSlices initial.memory (unread.take returned.toNat) slices
+          files := fun other =>
+            if other = descriptor then { initial.files descriptor with unread := unread.drop returned.toNat }
+            else initial.files other
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, 0xfffffffffffff001#64 ≤ returned ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
+    · exact fun code =>
+        ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl,
+          fun _ address size away fits => Internal.readBytes_congr (fits := fits) fun other low high =>
+            storeSlices_outside _ _ _ _ fun slice inside => by
+              have := away _ (List.mem_map_of_mem inside)
+              omega,
+          fun _ _ => rfl, fun _ out => by simp at out, code⟩
+    · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl,
+        fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  subst file
+  have small : decide ((initial.registers .rdx).toNat ≤ 1024) = true := decide_eq_true count
+  simp only [stepOp, number, small, table, buffers, next, BitVec.reduceBEq, Bool.false_eq_true,
+    Bool.and_self, ↓reduceIte]
+  generalize iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat = slices
+  generalize (slices.map Prod.snd).sum = total
+  have allowed : readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length total
+      (if readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length total
+          choice.returned = true then choice.returned
+        else 0xfffffffffffffffb#64) = true := by
+    split <;> simp_all [readReturns]
+  generalize (if readReturns (initial.files ((initial.registers .rdi).setWidth 32)).unread.length total
+      choice.returned = true then choice.returned
+    else 0xfffffffffffffffb#64) = returned at allowed ⊢
+  by_cases failed : 0xfffffffffffff001#64 ≤ returned
+  · refine .inr ⟨choice.rcx, choice.r11, returned, failed, ?_⟩
+    simp only [failed, ite_true, List.take_zero, List.drop_zero, storeSlices_nil, MachineState.write]
+    congr 1
+    funext other
+    split <;> simp_all
+  · refine .inl ⟨choice.rcx, choice.r11, returned, ?_, by simp [failed]⟩
+    simp_all [readReturns, or_assoc]
 
 end Rivet

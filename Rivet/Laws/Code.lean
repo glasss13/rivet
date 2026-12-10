@@ -64,6 +64,20 @@ private theorem keptByte {s : MachineState} (allowed : permits s.kernel Access.w
     s.memory.storeBytes base size bytes address = s.memory address :=
   storeKept (fun access writable => by cases access <;> simp_all [Access.writable, Access.executable]) allowed exec
 
+private theorem slicesKept {s : MachineState} {memory : Memory} {bytes : List (Fin 256)}
+    {slices : List (BitVec 64 × Nat)}
+    (allowed : (slices.all fun slice => permits s.kernel Access.writable slice.1 slice.2) = true)
+    (exec : (s.kernel.access address).executable = true) :
+    storeSlices memory bytes slices address = memory address := by
+  induction slices generalizing memory bytes with
+  | nil => rfl
+  | cons slice rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at allowed
+    rw [storeSlices, ih allowed.2]
+    have plain (access : Access) (writable : access.writable = true) : access.executable = false := by
+      cases access <;> simp_all [Access.writable, Access.executable]
+    simp [Memory.storeBytes, outside plain allowed.1 exec]
+
 -- What the kernel says is executable is kept, and so is the byte at `address` when it is executable.
 private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
   (t.kernel.access address).executable = (s.kernel.access address).executable ∧
@@ -120,6 +134,8 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
         ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
+        fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       ⟨rfl, fun _ => rfl⟩
     case mmap =>
       split

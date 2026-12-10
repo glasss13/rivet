@@ -183,6 +183,7 @@ inductive Op where
   | shift (operation : ShiftOp) (destination : Operand) (count : Nat)
   | imul (destination source : Operand) (immediate : Option Int)
   | mul (source : Reg)
+  | div (source : Operand)
   | tzcnt (destination source : Operand)
   | not (destination : Operand)
   | neg (destination : Operand)
