@@ -337,10 +337,11 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       let mut step? := none
       for (proof, part) in facts do
         let some (other, from_, to_) := part.app3? ``Region.Same | continue
-        if from_ == earlier && to_ == final && (← Places.same other r) then
-          next := earlier
-          step? := some proof
-          break
+        if from_ == earlier && to_ == final then
+          if let some sub ← Places.inside? r other then
+            next := earlier
+            step? := some (mkApp6 (mkConst ``Region.Same.inside) r other earlier final proof sub)
+            break
       if step?.isNone then
         let (prev, step, why) ← scope.regionStep r final
         next := prev

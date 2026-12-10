@@ -102,4 +102,22 @@ theorem Starts.holds {file : Exe} {layout : Layout} {args env : List (List (Fin 
       starts.same segment member address inside] using fetched
   next => contradiction
 
+theorem Internal.Starts.readSlice {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
+    {stack : Region} {s : MachineState} (starts : Starts file layout args env stack s)
+    (address : BitVec 64) (size : Nat) (bytes : List (Fin 256))
+    (ok : (List.range size).mapM (fun i => Internal.Exe.byte file layout (address + BitVec.ofNat 64 i)) = some bytes) :
+    Rivet.readSlice s.memory address size = bytes := by
+  suffices ∀ {xs : List Nat} {ys}, xs.mapM (fun i => Internal.Exe.byte file layout (address + BitVec.ofNat 64 i)) = some ys →
+      xs.map (fun i => s.memory (address + BitVec.ofNat 64 i)) = ys from this ok
+  intro xs; induction xs with
+  | nil => rintro _ ⟨⟩; rfl
+  | cons x xs ih =>
+    intro ys h
+    simp only [List.mapM_cons, bind, pure, Option.bind_eq_some_iff, Internal.Exe.byte, Option.map_eq_some_iff] at h
+    obtain ⟨_, ⟨seg, hfind, rfl⟩, _, hrest, hcons⟩ := h; cases hcons
+    have hchk := List.find?_some hfind; simp only [Bool.and_eq_true, Nat.ble_eq, Nat.blt_eq] at hchk
+    rw [List.map_cons, ← starts.same seg (List.mem_of_find?_eq_some hfind) _ (by
+      simp only [Segment.bytes, Segment.region, Region.Contains, Region.part_base, Region.part_length,
+        Region.root_base, Internal.Segment.mapStart_toNat]; omega), ih hrest]
+
 end Rivet

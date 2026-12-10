@@ -242,6 +242,14 @@ theorem readBytes_congr {first second : Memory} {address : BitVec 64} {size : Na
   intro offset bound
   exact agree _ (by bv_omega) (by bv_omega)
 
+theorem readBytes_of_readSlice {memory : Memory} {address : BitVec 64} {size : Nat}
+    {bytes : List (Fin 256)} (same : readSlice memory address size = bytes)
+    {value : BitVec (8 * size)}
+    (folded : BitVec.ofNat (8 * size) (bytes.foldr (fun b v => b.val + 256 * v) 0) = value := by rfl) :
+    readBytes memory address size = value := by
+  subst same; subst folded
+  simp only [readBytes, readSlice, List.foldr_map]
+
 end Internal
 
 end Rivet
