@@ -9,16 +9,16 @@ open Lean Meta Elab Tactic
 
 namespace ReadBack
 
--- `Changes.Covers c r.range`: a region the change lists that `r` lies in.
+-- `Changes.Covers c r`: a region the change lists that `r` lies in.
 meta def covers (c r : Expr) : MetaM (Option Expr) := do
   let listed ← listItems (mkApp (mkConst ``Changes.memory) c)
-  let pairType ← rangeType
+  let regionType := mkConst ``Region
   for (item, index) in listed.zipIdx do
-    let some region := (← instantiateMVars item).app1? ``Region.range | continue
+    let region ← instantiateMVars item
     let some inside ← Places.inside? r region | continue
-    let mut proof ← mkAppOptM ``List.Mem.head #[pairType, item, ← mkListLit pairType (listed.toList.drop (index + 1))]
+    let mut proof ← mkAppOptM ``List.Mem.head #[regionType, item, ← mkListLit regionType (listed.toList.drop (index + 1))]
     for before in (listed.toList.take index).reverse do
-      proof ← mkAppOptM ``List.Mem.tail #[pairType, none, before, none, proof]
+      proof ← mkAppOptM ``List.Mem.tail #[regionType, none, before, none, proof]
     let member ← mkExpectedTypeHint proof (← mkAppM ``Membership.mem #[mkApp (mkConst ``Changes.memory) c, item])
     return some (← mkAppM ``Changes.Covers.inside #[member, inside])
   return none
@@ -46,13 +46,10 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
   if let some state := memory.app1? ``MachineState.memory then
     if let some (earlier, fact) := history.equations[memory]? then
       return ← mkAppM ``Changes.Same.of_eq #[fact, ← sameMemory scope c earlier start]
-    let motive ← withLocalDeclD `range (← rangeType) fun range => do
-      mkLambdaFVars #[range] (← mkAppM ``Changes.Covers #[c, range])
+    let motive := mkApp (mkConst ``Changes.Covers) c
     let mut missing := none
     for (earlier, inner, kept) in history.keptBy state do
-      match ← allRanges inner motive fun range => do
-          let some r := (← instantiateMVars range).app1? ``Region.range | return none
-          covers c r with
+      match ← allRegions inner motive (covers c) with
       | .inl proof =>
         return ← mkAppOptM ``Changes.Same.nested #[c, inner, state, earlier, start, kept, ← mkEqRefl (mkConst ``Bool.false), proof,
           ← sameMemory scope c (mkApp (mkConst ``MachineState.memory) earlier) start]

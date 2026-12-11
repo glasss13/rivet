@@ -47,11 +47,6 @@ theorem Region.at_has (r : Region) (pointer : BitVec 64) (length : Nat) (placed 
   ⟨Nat.le_of_eq (Region.at_base r pointer length placed).symm,
     Nat.le_of_eq (by rw [Region.at_base, Region.at_length])⟩
 
--- A change lists a region as its range.
-abbrev Region.range (r : Region) : Nat × Nat := (r.base, r.base + r.length)
-
-instance : Coe Region (Nat × Nat) := ⟨Region.range⟩
-
 -- The two memories agree on every byte of the region.
 def Region.Same (r : Region) (earlier later : Memory) : Prop :=
   ∀ address, r.Contains address → earlier address = later address
@@ -307,11 +302,11 @@ end Region.Same
 
 -- A block leaves alone every byte of a region its change misses.
 theorem MachineState.Except.same {t s : MachineState} {c : Changes} (kept : t.Except s c) {r : Region}
-    (limited : c.unrestricted = false) (misses : c.Misses r.base (r.base + r.length)) : r.Same s.memory t.memory := by
+    (limited : c.unrestricted = false) (misses : ∀ other ∈ c.memory, r.Apart other) : r.Same s.memory t.memory := by
   intro address inside
   have bound := address.isLt
   have same := kept.sameMemory limited address 1
-    (fun range member => by have := misses range member; simp only [Region.Contains] at inside; omega) (by omega)
+    (fun other member => by have := misses other member; unfold Region.Apart at this; unfold Region.Contains at inside; omega) (by omega)
   rw [readBytes_one, readBytes_one] at same
   have := congrArg BitVec.toNat same
   simp only [BitVec.toNat_ofNat] at this
@@ -322,15 +317,12 @@ def Changes.Same (c : Changes) (later earlier : Memory) : Prop :=
   ∀ (address : BitVec 64) (size : Nat), c.Misses address.toNat (address.toNat + size) →
     address.toNat + size ≤ 2^64 → readBytes later address size = readBytes earlier address size
 
--- A range lies inside one the change lists.
-def Changes.Covers (c : Changes) (range : Nat × Nat) : Prop :=
-  ∃ listed ∈ c.memory, listed.1 ≤ range.1 ∧ range.2 ≤ listed.2
+-- A region lies inside one the change lists.
+def Changes.Covers (c : Changes) (r : Region) : Prop :=
+  ∃ listed ∈ c.memory, Region.Inside r listed
 
--- A change covers the bytes inside a region it lists.
-theorem Changes.Covers.inside {c : Changes} {a b : Region} (member : b.range ∈ c.memory) (inside : Region.Inside a b) :
-    Changes.Covers c a.range := by
-  simp only [Region.Inside] at inside
-  exact ⟨b.range, member, by simp only; omega, by simp only; omega⟩
+theorem Changes.Covers.inside {c : Changes} {a b : Region} (member : b ∈ c.memory) (inside : Region.Inside a b) :
+    Changes.Covers c a := ⟨b, member, inside⟩
 
 namespace Changes.Same
 
@@ -341,14 +333,13 @@ theorem of_eq {c : Changes} {later middle earlier : Memory} (same : later = midd
 
 -- A store placed in a region the change covers.
 theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointer : BitVec 64} {size : Nat}
-    (placed : r.Has pointer size) (covers : Changes.Covers c r.range) (rest : Changes.Same c memory earlier)
+    (placed : r.Has pointer size) (covers : Changes.Covers c r) (rest : Changes.Same c memory earlier)
     (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
     Changes.Same c later earlier := by
   subst later
   intro address length misses fits
   obtain ⟨listed, member, low, high⟩ := covers
   have := misses _ member
-  simp only at low high
   have := placed.start
   have := placed.finish
   rw [Rivet.readBytes_congr (Memory.readSlice_storeBytes_outside _ _ (by omega) fits)]

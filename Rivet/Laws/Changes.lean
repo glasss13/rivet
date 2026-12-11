@@ -6,17 +6,22 @@ public import Rivet.Laws.Memory
 @[expose] public section
 namespace Rivet
 
--- Registers, vector registers, intervals `[low, high)` of address values, and whether what the kernel
--- keeps and what the process wrote to its descriptors change.
+-- A block lists the registers, vector registers and regions it may change.
+-- The kernel and files each have one flag.
 structure Changes where
   registers : List Reg := []
   xmm : List Xmm := []
-  memory : List (Nat × Nat) := []
+  memory : List Region := []
   kernel : Bool := false
   files : Bool := false
   unrestricted : Bool := false
 
 abbrev Changes.all : Changes := { unrestricted := true }
+
+-- A possible store names only bytes in the address space. Like storeBytes it never
+-- wraps. The instruction still checks permission for the full requested length.
+def Internal.Region.written (p : BitVec 64) (n : Nat) : Region :=
+  Internal.Region.root p (min n (2^64 - p.toNat)) (by have := p.isLt; omega)
 
 -- What writing an operand changes: its whole 64-bit register, or the bytes it stores.
 def Operand.changes (operand : Operand) (state : MachineState) : Changes :=
@@ -24,12 +29,11 @@ def Operand.changes (operand : Operand) (state : MachineState) : Changes :=
   | .reg8 register | .reg16 register | .reg32 register => { registers := [register.parent] }
   | .reg64 register => { registers := [register] }
   | .memory width address =>
-    let base := (address.evaluate state.registers).toNat
-    { memory := [(base, base + width.bytes)] }
+    { memory := [Internal.Region.written (address.evaluate state.registers) width.bytes] }
   | .immediate _ => {}
 
 def Changes.Misses (c : Changes) (low high : Nat) : Prop :=
-  ∀ range ∈ c.memory, RangesApart low high range.1 range.2
+  ∀ r ∈ c.memory, RangesApart low high r.base (r.base + r.length)
 
 -- Closes a goal that, with every value read back to the block's start, is a hypothesis or has two
 -- equal sides. Rivet's own: `Block.done` and `rivet_call` use it, and it starts no arithmetic.
