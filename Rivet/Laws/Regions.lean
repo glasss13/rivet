@@ -16,18 +16,19 @@ structure Region.Has (r : Region) (pointer : BitVec 64) (size : Nat) : Prop wher
 def Region.Apart (first second : Region) : Prop :=
   first.base + first.length ≤ second.base ∨ second.base + second.length ≤ first.base
 
-theorem Region.root_base (start : BitVec 64) (length : Nat)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length fits).base = start.toNat := by
-  unfold Region.root; rfl
+@[rivet] theorem Internal.Region.root_base (start : BitVec 64) (length : Nat)
+    (fits : start.toNat + length ≤ 2^64) : (Internal.Region.root start length fits).base = start.toNat := by
+  unfold Internal.Region.root; rfl
 
-@[rivet] theorem Region.root_length (start : BitVec 64) (length : Nat)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length fits).length = length := by
-  unfold Region.root; rfl
+@[rivet] theorem Internal.Region.root_length (start : BitVec 64) (length : Nat)
+    (fits : start.toNat + length ≤ 2^64) : (Internal.Region.root start length fits).length = length := by
+  unfold Internal.Region.root; rfl
 
 -- A root is placed where it starts.
-theorem Region.root_has (start : BitVec 64) (length : Nat)
-    (fits : start.toNat + length ≤ 2^64) : (Region.root start length fits).Has start length :=
-  ⟨Nat.le_of_eq (Region.root_base ..), Nat.le_of_eq (by rw [Region.root_base, Region.root_length])⟩
+theorem Internal.Region.root_has (start : BitVec 64) (length : Nat)
+    (fits : start.toNat + length ≤ 2^64) : (Internal.Region.root start length fits).Has start length :=
+  ⟨Nat.le_of_eq (Internal.Region.root_base ..),
+    Nat.le_of_eq (by rw [Internal.Region.root_base, Internal.Region.root_length])⟩
 
 -- A part's base as a sum, when a proof needs the number.
 theorem Region.part_base (r : Region) (offset length : Nat) (inside : offset + length ≤ r.length) :
@@ -60,13 +61,15 @@ theorem Kernel.Writes.reads {kernel : Kernel} {r : Region} (writes : kernel.Writ
   have h := writes address inside
   cases hacc : kernel.access address <;> simp_all [Access.writable, Access.readable]
 
--- What a successful `mmap` returns: `size` bytes from `base` that were free.
-structure Kernel.Mapped (kernel : Kernel) (base : BitVec 64) (size : Nat) : Prop where
+-- What a successful `mmap` returns: `region`, the `size` bytes from `base`, which were free.
+structure Kernel.Mapped (kernel : Kernel) (region : Region) (base : BitVec 64) (size : Nat) : Prop where
   positive : 0 < size
   low : 4096 ≤ base.toNat
   aligned : base.toNat % 4096 = 0
   below : base.toNat + size ≤ 2^63
-  free : kernel.Free (Region.root base size (by omega))
+  placed : region.Has base size
+  length : region.length = size
+  free : kernel.Free region
 
 theorem Region.Has.part {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
     {inner : BitVec 64} {less : Nat} (start : pointer.toNat ≤ inner.toNat)

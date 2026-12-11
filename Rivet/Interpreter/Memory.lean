@@ -85,7 +85,7 @@ private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitV
   base.toNat + length ≤ 2^64 && allPermitted kernel test base 0 length
 
 -- A region does not wrap: a mapping that crossed 2^64 would be two regions. Made only by
--- `Region.root` and `Region.part`.
+-- `Internal.Region.root` and `Region.part`.
 structure Region where
   private mk ::
   base : Nat
@@ -99,8 +99,10 @@ instance (region : Region) (address : BitVec 64) : Decidable (region.Contains ad
   inferInstanceAs (Decidable (_ ∧ _))
 
 -- `length` bytes from `start`. Closed, as `Region.part` is: what it is, is only its laws
--- (`Region.root_base` and the others), so nothing computes a region's base.
-@[no_expose] def Region.root (start : BitVec 64) (length : Nat)
+-- (`Internal.Region.root_base` and the others), so nothing computes a region's base. Internal: only
+-- the loader and the kernel know that bytes stand alone, so proofs take regions from `Starts`, a
+-- segment, `mmap` or `brk`, and cut them with `Region.part`.
+@[no_expose] def Internal.Region.root (start : BitVec 64) (length : Nat)
     (fits : start.toNat + length ≤ 2^64 := by decide) : Region :=
   { base := start.toNat, length, fits }
 

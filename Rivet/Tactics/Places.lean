@@ -66,6 +66,7 @@ meta def regions (type : Expr) : Array Expr :=
   | Region.Apart r other => #[r, other]
   | Region.Same r _ _ => #[r]
   | Kernel.All _ r _ => #[r]
+  | Eq _ length _ => if length.isAppOfArity ``Region.length 1 then #[length.appArg!] else #[]
   | _ => #[]
 
 -- Recover the constructor arguments as written, following only abbreviations.
@@ -136,13 +137,18 @@ meta def rootPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
     found := found.push (mkAppN (mkConst ``Region.root_has) args, place)
   return found
 
--- `r.length ≤ size`: `size` bytes fill the region.
-meta def fills? (r size : Expr) : MetaM (Option Expr) := do
+-- `r.length ≤ size`: `size` bytes fill the region, by the length its constructor was given or a
+-- hypothesis `r.length = size`.
+meta def fills? (known : Array (Expr × Expr)) (r size : Expr) : MetaM (Option Expr) := do
   let whole := mkApp (mkConst ``Region.length) r
   if ← same whole size then return some (mkApp (mkConst ``Nat.le_refl) whole)
-  let some (written, law) ← length? r | return none
-  unless ← same written size do return none
-  return some (mkApp3 (mkConst ``Nat.le_of_eq) whole size law)
+  if let some (written, law) ← length? r then
+    if ← same written size then return some (mkApp3 (mkConst ``Nat.le_of_eq) whole size law)
+  for (proof, type) in known do
+    let some (_, length, given) := type.eq? | continue
+    if (← same length whole) && (← same given size) then
+      return some (mkApp3 (mkConst ``Nat.le_of_eq) whole size proof)
+  return none
 
 -- Each place that has the access, in scope order, with its region: a place `r.Has q m` with that pointer and
 -- size, or one that covers it, the pointer a literal number of bytes past its own. A place that fills its
@@ -163,7 +169,7 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
     let delta := mkRawNatLit distance
     let positive := leProof (mkRawNatLit 1) size
     let bounds := leProof (mkRawNatLit (distance + bytes)) length
-    if let some filled ← fills? candidate length then
+    if let some filled ← fills? known candidate length then
       let limit := mkApp4 (mkConst ``Region.Has.size_le) candidate at_ length proof
       let inside := mkApp5 (mkConst ``Nat.le_trans) (mkRawNatLit (distance + bytes)) length
         (mkApp (mkConst ``Region.length) candidate) bounds limit
@@ -191,7 +197,7 @@ meta def has? (known : Array (Expr × Expr)) (r pointer size : Expr) : MetaM (Op
   for (proof, type) in known ++ (← rootPlaces #[parent]) do
     let_expr Region.Has candidate base filled := type | continue
     unless ← same candidate parent do continue
-    let some fills ← fills? parent filled | continue
+    let some fills ← fills? known parent filled | continue
     let place := mkAppN (mkConst ``Region.Has.part_at) #[parent, base, filled, proof, fills, offset, length, inside, positive]
     let_expr Region.Has _ placed _ := ← inferType place | continue
     if placed == pointer then return some place
@@ -280,7 +286,7 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (vis
       return some (mkApp both holds)
     for (q, placed) in ← places known pointer size do
       let some inside ← inside? r q | continue
-      let some fills ← fills? q size | continue
+      let some fills ← fills? known q size | continue
       return ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_inside)
         #[earlier, q, r, pointer, size, access, test, placed, fills, inside])
     return none
