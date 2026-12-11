@@ -94,8 +94,7 @@ theorem Starts.holds {file : Exe} {layout : Layout} {args env : List (List (Fin 
     obtain ⟨⟨⟨exec, ro⟩, lo⟩, hi⟩ := checks
     have member := List.mem_of_find?_eq_some found
     have inside : segment.bytes.Contains address := by
-      simp only [Segment.bytes, Segment.region, Region.Contains, Region.at_base,
-        Region.at_length, Internal.Region.root_base, Internal.Segment.mapStart_toNat]
+      simp only [Segment.bytes, Region.Contains, Region.at_base, Region.at_length]
       omega
     have mapped : segment.region.Contains address := by
       simp only [Segment.region, Segment.mapSize, Region.Contains, Internal.Region.root_base,
@@ -122,7 +121,6 @@ theorem Internal.Starts.readSlice {file : Exe} {layout : Layout} {args env : Lis
     obtain ⟨_, ⟨seg, hfind, rfl⟩, _, hrest, hcons⟩ := h; cases hcons
     have hchk := List.find?_some hfind; simp only [Bool.and_eq_true, Nat.ble_eq, Nat.blt_eq] at hchk
     rw [List.map_cons, ← starts.same seg (List.mem_of_find?_eq_some hfind) _ (by
-      simp only [Segment.bytes, Segment.region, Region.Contains, Region.at_base, Region.at_length,
-        Internal.Region.root_base, Internal.Segment.mapStart_toNat]; omega), ih hrest]
+      simp only [Segment.bytes, Region.Contains, Region.at_base, Region.at_length]; omega), ih hrest]
 
 end Rivet
