@@ -84,8 +84,6 @@ private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitV
 @[no_expose, irreducible] def permits (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) (length : Nat) : Bool :=
   base.toNat + length ≤ 2^64 && allPermitted kernel test base 0 length
 
--- A region does not wrap: a mapping that crossed 2^64 would be two regions. Made only by
--- `Internal.Region.root` and `Region.part`.
 structure Region where
   private mk ::
   base : Nat
