@@ -195,8 +195,8 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
     let low := mkApp (mkConst ``Region.base) r
     let high := mkNatAdd low (mkApp (mkConst ``Region.length) r)
     let motive ← withLocalDeclD `range (← rangeType) fun range => do
-      mkLambdaFVars #[range] (mkOr (mkNatLE high (← mkAppM ``Prod.fst #[range]))
-        (mkNatLE (← mkAppM ``Prod.snd #[range]) low))
+      mkLambdaFVars #[range] (mkApp4 (mkConst ``RangesApart) low high
+        (← mkAppM ``Prod.fst #[range]) (← mkAppM ``Prod.snd #[range]))
     let mut stop := none
     for (earlier, c, kept) in w.history.keptBy state do
       match ← allRanges c motive fun range => do

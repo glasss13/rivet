@@ -1,6 +1,7 @@
 module
 public import Rivet.Interpreter.Machine
 public import Rivet.Laws.Code
+public import Rivet.Laws.Memory
 -- What a block may change, and what it means for one state to be another except for that.
 @[expose] public section
 namespace Rivet
@@ -28,7 +29,7 @@ def Operand.changes (operand : Operand) (state : MachineState) : Changes :=
   | .immediate _ => {}
 
 def Changes.Misses (c : Changes) (low high : Nat) : Prop :=
-  ∀ range ∈ c.memory, high ≤ range.1 ∨ range.2 ≤ low
+  ∀ range ∈ c.memory, RangesApart low high range.1 range.2
 
 -- Closes a goal that, with every value read back to the block's start, is a hypothesis or has two
 -- equal sides. Rivet's own: `Block.done` and `rivet_call` use it, and it starts no arithmetic.
