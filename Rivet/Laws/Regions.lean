@@ -30,8 +30,8 @@ theorem Internal.Region.root_has (start : BitVec 64) (length : Nat)
     Nat.le_of_eq (by rw [Internal.Region.root_base, Internal.Region.root_length])⟩
 
 -- The `length` bytes of `r` at `pointer`.
-@[no_expose] def Region.«at» (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
-    Region :=
+@[no_expose] def Region.«at» (r : Region) (pointer : BitVec 64) (length : Nat)
+    (placed : r.Has pointer length := by rivet_known) : Region :=
   { base := pointer.toNat, length, fits := by have := r.fits; have := placed.finish; omega }
 
 theorem Region.at_base (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :

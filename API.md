@@ -52,7 +52,7 @@ open Rivet
 - **Auto-substitution:** Hypotheses (and public fields of `Prop` `structure`s) of the form `loc = expr` at the start state — or at the end of a nested block that modified `loc` — substitute automatically. Direction matters (`expr = loc` is ignored); first match wins; intermediate stepped-state equalities are ignored; unfolds `abbrev`, `let`, and public `Prop` `structure` fields, never `def`.
 - **Regions:** Name regions with `abbrev` (not `def`). `Region.at`, `readBytes`, and `littleEndianAt` are opaque — rewrite with their lemmas in `Rivet/Laws/{Regions,Memory}.lean`.
 - **Automatic geometry (literal offsets/sizes):**
-  - `r.at p n placed` is the `n` bytes of `r` at pointer `p`. Two regions made at pointers that are one expression plus or minus literals (`sp - 360#64`, `sp - 32#64`) resolve `Apart` and `Inside` automatically, as do segment regions, and `Kernel.Free` against mapped nonempty regions.
+  - `r.at p n` is the `n` bytes of `r` at pointer `p`; its place in `r` is found as an access's is (`rivet_known`), or pass it as a fourth argument. Two regions made at pointers that are one expression plus or minus literals (`sp - 360#64`, `sp - 32#64`) resolve `Apart` and `Inside` automatically, as do segment regions, and `Kernel.Free` against mapped nonempty regions.
   - A region made with `at` places itself, and a literal-sized `r.Has base len` covers literal-offset accesses inside it. Variable lengths/offsets need an explicit `have : r.Has p n := h.part ...`.
   - First matching `r.Has` in scope wins (a broad region before a narrower one can bind reads to the broad region).
   - Every store and nested `c₁.memory` region must lie within a single region listed in the outer `c.memory`.
