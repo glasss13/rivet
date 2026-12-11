@@ -1261,7 +1261,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
       (∃ rcx r11 returned,
         ((if fixed then returned = initial.registers .rdi ∧ 0 < size ∧ 4096 ≤ returned.toNat ∧
             returned.toNat % 4096 = 0 ∧ returned.toNat + size ≤ 2^63
-          else initial.kernel.Mapped returned size) ∧ (initial.registers .r9 &&& 4095#64) = 0#64) ∧
+          else ∃ region, initial.kernel.Mapped region returned size) ∧ (initial.registers .r9 &&& 4095#64) = 0#64) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes returned size (fun _ => 0)
           kernel := initial.kernel.setAccess returned size access
@@ -1294,8 +1294,10 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
       refine .inl ⟨choice.rcx, choice.r11, choice.returned, ⟨?_, offsetAligned⟩, rfl⟩
       cases fixed
       · obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp (by simpa using landed)
-        exact ⟨positive, low, aligned, below, fun other inside => by
-          simpa [Region.root_base, Region.root_length] using unmapped other inside.1 inside.2⟩
+        have fits : choice.returned.toNat + size ≤ 2^64 := by omega
+        exact ⟨Internal.Region.root choice.returned size fits, positive, low, aligned, below,
+          Internal.Region.root_has .., Internal.Region.root_length .., fun other inside => by
+          simpa [Internal.Region.root_base, Internal.Region.root_length] using unmapped other inside.1 inside.2⟩
       · exact ⟨by simpa using landed, positive, low, aligned, below⟩
   · cases fixed <;> simp only [allowed, Bool.false_eq_true, ↓reduceIte] <;>
       split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
@@ -1377,7 +1379,7 @@ theorem Contract.sysBrk (address : BitVec 64) (initial : MachineState)
       (∃ rcx r11 base size access,
         (initial.kernel.breakStart ≤ target ∧ newPage ≤ 2^63 ∧
           ((oldPage ≤ newPage ∧ base = BitVec.ofNat 64 oldPage ∧ size = newPage - oldPage ∧ access = .readWrite ∧
-              ∃ fit, initial.kernel.Free (Region.root base size fit)) ∨
+              ∃ region : Region, region.Has base size ∧ region.length = size ∧ initial.kernel.Free region) ∨
             (newPage < oldPage ∧ oldPage ≤ 2^63 ∧ base = BitVec.ofNat 64 newPage ∧ size = oldPage - newPage ∧
               access = .unmapped))) ∧
         final = { ((initial.write .rax target).write .rcx rcx).write .r11 r11 with
@@ -1401,8 +1403,9 @@ theorem Contract.sysBrk (address : BitVec 64) (initial : MachineState)
     obtain ⟨⟨⟨low, below⟩, returned⟩, moves⟩ := moves
     refine .inl ⟨choice.rcx, choice.r11, ?_⟩
   · obtain ⟨fit, free⟩ := Internal.permits_iff.mp moves
-    refine ⟨_, _, .readWrite, ⟨low, below, .inl ⟨trivial, rfl, rfl, rfl, fit, fun other inside => ?_⟩⟩, rfl⟩
-    simpa [Region.root_base, Region.root_length] using free other inside.1 inside.2
+    refine ⟨_, _, .readWrite, ⟨low, below, .inl ⟨trivial, rfl, rfl, rfl, Internal.Region.root _ _ fit,
+      Internal.Region.root_has .., Internal.Region.root_length .., fun other inside => ?_⟩⟩, rfl⟩
+    simpa [Internal.Region.root_base, Internal.Region.root_length] using free other inside.1 inside.2
   · exact ⟨_, _, .unmapped, ⟨low, below, .inr ⟨by omega, moves.1, rfl, rfl, rfl⟩⟩, rfl⟩
 
 -- `ARCH_SET_FS`: the `%fs:` base becomes `rsi`, an address below Linux's `TASK_SIZE_MAX`.

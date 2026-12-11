@@ -44,14 +44,14 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
         )?;
         writeln!(
             source,
-            "abbrev region_{suffix} : Rivet.Region := Rivet.Region.root {:#x}#64 {}",
+            "abbrev region_{suffix} : Rivet.Region := Rivet.Internal.Region.root {:#x}#64 {}",
             map_start,
             s.map_size()
         )?;
         writeln!(
             source,
-            "abbrev bytes_{suffix} : Rivet.Region := region_{suffix}.part {} {} (by rw [Rivet.Region.root_length]; decide)",
-            s.page_offset(),
+            "abbrev bytes_{suffix} : Rivet.Region := region_{suffix}.at {:#x}#64 {}",
+            s.vaddr,
             s.memsz
         )?;
         names.push(name);

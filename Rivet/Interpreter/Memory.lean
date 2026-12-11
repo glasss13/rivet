@@ -84,8 +84,6 @@ private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitV
 @[no_expose, irreducible] def permits (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) (length : Nat) : Bool :=
   base.toNat + length ≤ 2^64 && allPermitted kernel test base 0 length
 
--- A region does not wrap: a mapping that crossed 2^64 would be two regions. Made only by
--- `Region.root` and `Region.part`.
 structure Region where
   private mk ::
   base : Nat
@@ -98,15 +96,8 @@ def Region.Contains (region : Region) (address : BitVec 64) : Prop :=
 instance (region : Region) (address : BitVec 64) : Decidable (region.Contains address) :=
   inferInstanceAs (Decidable (_ ∧ _))
 
--- `length` bytes from `start`. Closed, as `Region.part` is: what it is, is only its laws
--- (`Region.root_base` and the others), so nothing computes a region's base.
-@[no_expose] def Region.root (start : BitVec 64) (length : Nat)
+@[no_expose] def Internal.Region.root (start : BitVec 64) (length : Nat)
     (fits : start.toNat + length ≤ 2^64 := by decide) : Region :=
   { base := start.toNat, length, fits }
-
--- `length` bytes of the region from `offset`.
-@[no_expose] def Region.part (r : Region) (offset length : Nat)
-    (inside : offset + length ≤ r.length := by simp only [rivet]) : Region :=
-  { base := r.base + offset, length, fits := by have := r.fits; omega }
 
 end Rivet

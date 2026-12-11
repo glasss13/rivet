@@ -46,11 +46,14 @@ theorem Segment.mapStart_toNat (segment : Segment) : segment.mapStart.toNat = se
 end Internal
 
 abbrev Segment.region (segment : Segment) : Region :=
-  Region.root segment.mapStart segment.mapSize (by
+  Internal.Region.root segment.mapStart segment.mapSize (by
     rw [Internal.Segment.mapStart_toNat]; exact segment.fits)
 
 abbrev Segment.bytes (segment : Segment) : Region :=
-  segment.region.part (segment.vaddr.toNat % 4096) segment.memsz (by rw [Region.root_length, Segment.mapSize]; omega)
+  segment.region.at segment.vaddr segment.memsz
+    ⟨by simp only [Internal.Region.root_base, Internal.Segment.mapStart_toNat]; omega,
+     by simp only [Internal.Region.root_base, Internal.Region.root_length, Internal.Segment.mapStart_toNat,
+       Segment.mapSize]; omega⟩
 
 def Segment.memory (segment : Segment) (file : Exe) : Memory := fun address =>
   let index := (address - segment.vaddr).toNat
@@ -140,7 +143,7 @@ def Exe.phdr (file : Exe) (layout : Layout) : Option (BitVec 64) :=
   | [] => none
 
 def Exe.code (file : Exe) (layout : Layout) : Code := fun address =>
-  -- Compute the byte bounds directly: Region.root and Region.part are sealed for proof automation.
+  -- Compute the byte bounds directly: regions are sealed for proof automation.
   let a := address.toNat
   match layout.segments.find? fun s =>
       s.executable && !s.writable && Nat.ble s.vaddr.toNat a && Nat.blt a (s.vaddr.toNat + s.memsz) with
