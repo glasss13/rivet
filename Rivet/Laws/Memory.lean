@@ -7,6 +7,10 @@ import all Rivet.Interpreter.Memory
 @[expose] public section
 namespace Rivet
 
+-- Half-open ranges share no byte if one ends at or before the other starts or either is empty.
+abbrev RangesApart (low high otherLow otherHigh : Nat) : Prop :=
+  high ≤ otherLow ∨ otherHigh ≤ low ∨ high ≤ low ∨ otherHigh ≤ otherLow
+
 private theorem foldr_bytes {first second : Nat → Nat} {size : Nat}
     (same : ∀ offset < size, first offset = second offset) :
     (List.range size).foldr (fun offset value => first offset + 256 * value) 0 =
@@ -47,7 +51,7 @@ private theorem Memory.read_storeBytes_outside {memory : Memory} {base : BitVec 
 
 theorem Memory.readSlice_storeBytes_outside (memory : Memory) (bytes : Memory)
     {base address : BitVec 64} {length size : Nat}
-    (outside : address.toNat + size ≤ base.toNat ∨ base.toNat + length ≤ address.toNat)
+    (outside : RangesApart address.toNat (address.toNat + size) base.toNat (base.toNat + length))
     (fits : address.toNat + size ≤ 2^64) :
     readSlice (memory.storeBytes base length bytes) address size = readSlice memory address size := by
   refine List.map_congr_left fun offset member => ?_

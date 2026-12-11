@@ -186,23 +186,10 @@ meta def decided? (law : Expr) : MetaM (Option Expr) := do
 meta def equals (access : Expr) : MetaM Expr :=
   withLocalDeclD `a (mkConst ``Access) fun a => do mkLambdaFVars #[a] (← mkAppM ``BEq.beq #[a, access])
 
--- `0 < r.length`: a literal length, or a place of a literal number of bytes.
-meta def nonempty? (known : Array (Expr × Expr)) (r : Expr) : MetaM (Option Expr) := do
-  let positive := leProof (mkRawNatLit 1)
-  if let some (length, law) ← length? r then
-    if (← getNatValue? length).any (0 < ·) then
-      let whole := mkApp (mkConst ``Region.length) r
-      return some (mkApp5 (mkConst ``Nat.lt_of_lt_of_eq) (mkRawNatLit 0) length whole (positive length) (← mkEqSymm law))
-  for (proof, type) in known do
-    let_expr Region.Has region pointer size := type | continue
-    unless (← getNatValue? size).any (0 < ·) && (← same region r) do continue
-    return some (mkApp5 (mkConst ``Region.Has.nonempty) r pointer size proof (positive size))
-  return none
-
 mutual
 
--- `r.Apart other`: two regions that start one expression plus literals apart and do not meet, by their numbers; a hypothesis, either way
--- round, about regions the two lie in; or a `Free` hypothesis whose kernel holds the other mapped, both nonempty.
+-- `r.Apart other`: compare literal offsets and lengths, use a hypothesis about enclosing regions
+-- in either order, find an empty region, or use the kernel's free and mapped permissions.
 -- `visiting` are the pairs asked already on the way here.
 meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visiting : List (Expr × Expr) := []) :
     MetaM (Option Expr) := do
@@ -216,6 +203,10 @@ meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visitin
       let some right ← inside? other b | continue
       let apart := if flip then mkApp3 (mkConst ``Region.Apart.symm) first second proof else proof
       return some (mkApp7 (mkConst ``Region.Apart.inside) r other a b apart left right)
+  for (a, b, flip) in [(r, other, false), (other, r, true)] do
+    if let some proof ← fills? known a (mkRawNatLit 0) then
+      let apart := mkApp3 (mkConst ``Region.Apart.of_empty) a b proof
+      return some (if flip then mkApp3 (mkConst ``Region.Apart.symm) a b apart else apart)
   if visiting.any fun (a, b) => (a == r && b == other) || (a == other && b == r) then return none
   let visiting := (r, other) :: visiting
   let free ← equals (mkConst ``Access.unmapped)
@@ -229,10 +220,8 @@ meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visitin
         else decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, a, given, free, holds])
       let some empty := empty? | continue
       let some mappedHolds ← all? known kernel b mapped visiting | continue
-      let (some first, some second) := (← nonempty? known a, ← nonempty? known b) | continue
-      let some law ← decided? (mkAppN (mkConst ``Region.Apart.of_free) #[kernel, a, b, mapped, empty, mappedHolds])
+      let some apart ← decided? (mkAppN (mkConst ``Region.Apart.of_free) #[kernel, a, b, mapped, empty, mappedHolds])
         | continue
-      let apart := mkApp2 law first second
       return some (if flip then mkApp3 (mkConst ``Region.Apart.symm) a b apart else apart)
   return none
 

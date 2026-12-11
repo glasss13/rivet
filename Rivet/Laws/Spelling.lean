@@ -1,6 +1,7 @@
 module
 public import Rivet.Laws.SimpSet
 meta import Lean
+public meta import Lean.Meta.Tactic.Grind.SimpUtil
 -- One spelling for what `rivet_step` states: conditions as comparisons, literal offsets
 -- folded, and register parts read back as the value written. Rivet's tactics use these through the
 -- `rivet` set; proofs never name them.
@@ -18,9 +19,9 @@ attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
   true_implies false_implies Nat.add_zero
   List.all_nil List.all_cons List.map_nil List.map_cons List.sum_nil List.sum_cons
 
--- A read of a register the step did not write skips the `if`s for the ones it did. Lean's own
--- `reduceCtorEq` and `reduceIte` are not `meta`, so a module cannot add them to a set directly.
-simproc [rivet] distinctConstructors (_ = _) := reduceCtorEq
+-- Skip writes to other registers by comparing visible constructors. Unfolding arbitrary
+-- equations here can recurse through large arithmetic expressions.
+simproc [rivet] distinctConstructors (_ = _) := Lean.Meta.Grind.reduceCtorEqCheap
 simproc ↓ [rivet] decidedIte (ite _ _ _) := reduceIte
 
 -- Literals are evaluated: `8 + 56`, `16 % 32`, `8 ≤ 56`, `3 + -1 : Int`, `1#64 = 0#64`, `(65546#32).toInt`.
@@ -65,6 +66,7 @@ dsimproc [rivet] wordSetWidth (BitVec.setWidth _ _) := BitVec.reduceSetWidth
 simproc [rivet] wordEq ((_ : BitVec _) = _) := BitVec.reduceEq
 simproc [rivet] wordLt ((_ : BitVec _) < _) := BitVec.reduceLT
 simproc [rivet] wordLe ((_ : BitVec _) ≤ _) := BitVec.reduceLE
+dsimproc [rivet] wordToNat (BitVec.toNat _) := BitVec.reduceToNat
 dsimproc [rivet] wordToInt (BitVec.toInt _) := BitVec.reduceToInt
 dsimproc [rivet] wordMsb (BitVec.msb _) := fun e => do
   let_expr BitVec.msb _ v := e | return .continue

@@ -14,7 +14,7 @@ structure Region.Has (r : Region) (pointer : BitVec 64) (size : Nat) : Prop wher
   finish : pointer.toNat + size ≤ r.base + r.length
 
 def Region.Apart (first second : Region) : Prop :=
-  first.base + first.length ≤ second.base ∨ second.base + second.length ≤ first.base
+  RangesApart first.base (first.base + first.length) second.base (second.base + second.length)
 
 @[rivet] theorem Internal.Region.root_base (start : BitVec 64) (length : Nat)
     (fits : start.toNat + length ≤ 2^64) : (Internal.Region.root start length fits).base = start.toNat := by
@@ -94,12 +94,12 @@ theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Sa
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 
-theorem Region.Apart.symm {first second : Region} (apart : first.Apart second) : second.Apart first :=
-  Or.symm apart
+theorem Region.Apart.symm {first second : Region} (apart : first.Apart second) : second.Apart first := by
+  unfold Region.Apart at *
+  omega
 
-theorem Region.Has.size_le {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size) : size ≤ r.length := by
-  have := placed.start
-  have := placed.finish
+theorem Region.Apart.of_empty {a b : Region} (empty : a.length ≤ 0) : a.Apart b := by
+  unfold Region.Apart
   omega
 
 theorem Region.Has.fits {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size) :
@@ -211,12 +211,9 @@ theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : B
 theorem Kernel.All.setBreak {kernel : Kernel} {r : Region} {test : Access → Bool} {target : BitVec 64}
     (holds : kernel.All r test) : (kernel.setBreak target).All r test := holds
 
-theorem Region.Has.nonempty {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
-    (positive : 0 < size) : 0 < r.length := Nat.lt_of_lt_of_le positive (Region.Has.size_le placed)
-
 -- No byte of a free region is a byte of one whose every byte has an access the test allows of none.
 theorem Region.Apart.of_free {kernel : Kernel} {a b : Region} {test : Access → Bool} (free : kernel.Free a)
-    (holds : kernel.All b test) (unmapped : test .unmapped = false) (first : 0 < a.length) (second : 0 < b.length) :
+    (holds : kernel.All b test) (unmapped : test .unmapped = false) :
     a.Apart b := by
   have := a.fits
   have := b.fits
@@ -350,8 +347,8 @@ theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointe
   subst later
   intro address length misses fits
   obtain ⟨listed, member, low, high⟩ := covers
-  have away : address.toNat + length ≤ r.base ∨ r.base + r.length ≤ address.toNat := by
-    have := misses _ member; simp only at low high; omega
+  have := misses _ member
+  simp only at low high
   have := placed.start
   have := placed.finish
   rw [Rivet.readBytes_congr (Memory.readSlice_storeBytes_outside _ _ (by omega) fits)]
@@ -427,7 +424,7 @@ theorem Region.Has.toNat_past {r : Region} {pointer inner : BitVec 64} {size dis
 theorem Region.Has.apart {r other : Region} {pointer stored : BitVec 64} {size length distance : Nat}
     (read : r.Has pointer size) (store : other.Has stored length)
     (place : pointer = stored + BitVec.ofNat 64 distance) (after : length ≤ distance) (before : distance + size ≤ 2^64) :
-    pointer.toNat + size ≤ stored.toNat ∨ stored.toNat + length ≤ pointer.toNat := by
+    RangesApart pointer.toNat (pointer.toNat + size) stored.toNat (stored.toNat + length) := by
   subst place
   have := Region.Has.fits read
   have := Region.Has.fits store

@@ -16,6 +16,8 @@ open Rivet
 
 ## Tactics
 
+Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluations. Add a rewrite with `@[rivet]` or use `attribute [local rivet] BitVec.toNat_signExtend` within a section. Rewrite toward one consistent form and leave arithmetic reasoning to `rivet_arith`.
+
 ### `rivet_step`
 - Forms: `rivet_step`, `rivet_step as t`, `rivet_step if h`, `rivet_step as t if h`, `rivet_step to <addr>`, `rivet_step to <addr> as t`.
 - `jcc`, `cmpxchg`, `bsr`, `rep stos` and `rep movs` whose condition simplifies to `True`/`False` step without `if`; `to <addr>` stops before undecided ones and fallible syscalls.
@@ -39,7 +41,6 @@ open Rivet
 - Traces the goal and listed facts back to start, then runs `lia +ac` using **only** the listed facts under a fixed 20,000-heartbeat cap (`maxHeartbeats` does not change it).
 - Splits `Prop` `structure` goals and listed hypotheses automatically. Never pass an uninstantiated `∀` fact.
 - For nonlinear products `x * y`, `generalize x * y = p at *` first.
-- For terms `lia` does not read (e.g. `toInt`, `signExtend`), tag rewrite lemmas `@[rivet]` (e.g. `attribute [rivet] BitVec.toInt_eq_toNat_cond BitVec.toNat_signExtend`).
 - Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.at_base`.
 
 ### Closing & composing blocks
@@ -52,7 +53,8 @@ open Rivet
 - **Auto-substitution:** Hypotheses (and public fields of `Prop` `structure`s) of the form `loc = expr` at the start state — or at the end of a nested block that modified `loc` — substitute automatically. Direction matters (`expr = loc` is ignored); first match wins; intermediate stepped-state equalities are ignored; unfolds `abbrev`, `let`, and public `Prop` `structure` fields, never `def`.
 - **Regions:** Name regions with `abbrev` (not `def`). `Region.at`, `readBytes`, and `littleEndianAt` are opaque — rewrite with their lemmas in `Rivet/Laws/{Regions,Memory}.lean`.
 - **Automatic geometry (literal offsets/sizes):**
-  - `r.at p n` is the `n` bytes of `r` at pointer `p`; its place in `r` is found as an access's is (`rivet_known`), or pass it as a fourth argument. Two regions made at pointers that are one expression plus or minus literals (`sp - 360#64`, `sp - 32#64`) resolve `Apart` and `Inside` automatically, as do segment regions, and `Kernel.Free` against mapped nonempty regions.
+  - `r.at p n` names the `n` bytes of `r` at pointer `p`. Rivet finds the placement proof with `rivet_known`, or you can pass it as a fourth argument. Two regions at pointers that are one expression plus or minus literals (`sp - 360#64`, `sp - 32#64`) resolve `Apart` and `Inside` automatically, as do segment regions.
+  - `a.Apart b` means the regions share no byte. An empty region is apart from every region. `rivet_known` also proves this for `Kernel.Free` against a mapped region of any size. Given a bound `h : a.base + a.length ≤ b.base`, use `unfold Region.Apart` then `rivet_arith [h]`.
   - A region made with `at` places itself, and a literal-sized `r.Has base len` covers literal-offset accesses inside it. Variable lengths/offsets need an explicit `have : r.Has p n := h.part ...`.
   - First matching `r.Has` in scope wins (a broad region before a narrower one can bind reads to the broad region).
   - Every store and nested `c₁.memory` region must lie within a single region listed in the outer `c.memory`.
