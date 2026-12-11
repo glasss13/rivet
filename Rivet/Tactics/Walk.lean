@@ -374,7 +374,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
 meta partial def Walk.places (w : Walk) : MetaM (Array (Expr × Expr)) := do
   if let some known ← w.placeCache.get then return known
   let written := w.fields.filter fun (_, part) => !(Places.regions part).isEmpty
-  let written := written ++ (← Places.rootPlaces (written.flatMap (Places.regions ·.2)))
+  let written := written ++ (← Places.ownPlaces (written.flatMap (Places.regions ·.2)))
   let mut known := written.flatMap fun fact => #[fact, fact]
   let mut pending := Array.range written.size
   repeat

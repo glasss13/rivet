@@ -50,8 +50,8 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
         )?;
         writeln!(
             source,
-            "abbrev bytes_{suffix} : Rivet.Region := region_{suffix}.part {} {}",
-            s.page_offset(),
+            "abbrev bytes_{suffix} : Rivet.Region :=\n  region_{suffix}.at {:#x}#64 {} ((Rivet.Internal.Region.root_has _ _ _).part (by decide) (by decide))",
+            s.vaddr,
             s.memsz
         )?;
         names.push(name);

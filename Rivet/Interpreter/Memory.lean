@@ -100,9 +100,4 @@ instance (region : Region) (address : BitVec 64) : Decidable (region.Contains ad
     (fits : start.toNat + length ≤ 2^64 := by decide) : Region :=
   { base := start.toNat, length, fits }
 
--- `length` bytes of the region from `offset`.
-@[no_expose] def Region.part (r : Region) (offset length : Nat)
-    (inside : offset + length ≤ r.length := by simp only [rivet]) : Region :=
-  { base := r.base + offset, length, fits := by have := r.fits; omega }
-
 end Rivet

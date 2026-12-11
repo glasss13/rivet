@@ -50,7 +50,10 @@ abbrev Segment.region (segment : Segment) : Region :=
     rw [Internal.Segment.mapStart_toNat]; exact segment.fits)
 
 abbrev Segment.bytes (segment : Segment) : Region :=
-  segment.region.part (segment.vaddr.toNat % 4096) segment.memsz (by rw [Internal.Region.root_length, Segment.mapSize]; omega)
+  segment.region.at segment.vaddr segment.memsz
+    ⟨by simp only [Internal.Region.root_base, Internal.Segment.mapStart_toNat]; omega,
+     by simp only [Internal.Region.root_base, Internal.Region.root_length, Internal.Segment.mapStart_toNat,
+       Segment.mapSize]; omega⟩
 
 def Segment.memory (segment : Segment) (file : Exe) : Memory := fun address =>
   let index := (address - segment.vaddr).toNat

@@ -391,11 +391,8 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       return none
     let notes ← scope.notes type shown
     if shown.isAppOf ``Region.Has then
-      let parent ← match ← Places.part? shown.appFn!.appFn!.appArg! with
-        | some (root, _, _, _) => pure m!" Or place what it is part of: `{root}.Has p {root}.length` places each part of `{root}`."
-        | none => pure m!""
       return some (← addMessageContext m!"{indentExpr shown}\nis not placed: no hypothesis `r.Has q n` has its pointer. \
-        Prove the place, from one you have (`placed.part`) or from its two bounds, and give it.{parent}{notes}")
+        Prove the place, from one you have (`placed.part`) or from its two bounds, and give it.{notes}")
     let reason ← stops scope shown
     unless (← reason.format).isEmpty do
       return some (← addMessageContext m!"{indentExpr shown}\nA read in it stopped short of the block's start.{reason}{notes}")

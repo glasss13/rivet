@@ -40,7 +40,7 @@ open Rivet
 - Splits `Prop` `structure` goals and listed hypotheses automatically. Never pass an uninstantiated `∀` fact.
 - For nonlinear products `x * y`, `generalize x * y = p at *` first.
 - For terms `lia` does not read (e.g. `toInt`, `signExtend`), tag rewrite lemmas `@[rivet]` (e.g. `attribute [rivet] BitVec.toInt_eq_toNat_cond BitVec.toNat_signExtend`).
-- Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.part_base`.
+- Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.at_base`.
 
 ### Closing & composing blocks
 - `exact Block.done` (proves `Q` and `t.Except s c` via `rivet_known`), `exact Block.done proofOfQ` (`t.Except` still automatic).
@@ -50,11 +50,11 @@ open Rivet
 ## Read-Back & Regions
 
 - **Auto-substitution:** Hypotheses (and public fields of `Prop` `structure`s) of the form `loc = expr` at the start state — or at the end of a nested block that modified `loc` — substitute automatically. Direction matters (`expr = loc` is ignored); first match wins; intermediate stepped-state equalities are ignored; unfolds `abbrev`, `let`, and public `Prop` `structure` fields, never `def`.
-- **Regions:** Name regions with `abbrev` (not `def`). `Region.part`, `readBytes`, and `littleEndianAt` are opaque — rewrite with their lemmas in `Rivet/Laws/{Regions,Memory}.lean`.
+- **Regions:** Name regions with `abbrev` (not `def`). `Region.at`, `readBytes`, and `littleEndianAt` are opaque — rewrite with their lemmas in `Rivet/Laws/{Regions,Memory}.lean`.
 - **Automatic geometry (literal offsets/sizes):**
-  - `Apart` and `Inside` resolve automatically for parts of one region, for distinct segment regions (and their parts), and between `Kernel.Free` and mapped nonempty regions.
-  - A segment region places itself; a literal-sized `r.Has base len` covers literal-offset accesses inside it, and with `r.length = len` in scope places each part of `r`. Variable lengths/offsets need an explicit `have : r.Has p n := h.part ...`.
-  - First matching `r.Has` in scope wins (a broad region before a narrower part can bind reads to the broad region).
+  - `r.at p n placed` is the `n` bytes of `r` at pointer `p`. Two regions made at pointers that are one expression plus or minus literals (`sp - 360#64`, `sp - 32#64`) resolve `Apart` and `Inside` automatically, as do segment regions, and `Kernel.Free` against mapped nonempty regions.
+  - A region made with `at` places itself, and a literal-sized `r.Has base len` covers literal-offset accesses inside it. Variable lengths/offsets need an explicit `have : r.Has p n := h.part ...`.
+  - First matching `r.Has` in scope wins (a broad region before a narrower one can bind reads to the broad region).
   - Every store and nested `c₁.memory` region must lie within a single region listed in the outer `c.memory`.
 - **Concrete memory:** Literal reads at literal addresses through `Starts` or `r.Same concrete m` evaluate automatically.
 - **Quantified invariants (`∀` / `def`):** Prove a carry lemma from `r.Same m m'` and apply `h.carry (by rivet_known)`.

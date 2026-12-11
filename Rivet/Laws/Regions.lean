@@ -29,14 +29,23 @@ theorem Internal.Region.root_has (start : BitVec 64) (length : Nat)
   ⟨Nat.le_of_eq (Internal.Region.root_base ..),
     Nat.le_of_eq (by rw [Internal.Region.root_base, Internal.Region.root_length])⟩
 
--- A part's base as a sum, when a proof needs the number.
-theorem Region.part_base (r : Region) (offset length : Nat) (inside : offset + length ≤ r.length) :
-    (r.part offset length inside).base = r.base + offset := by
-  unfold Region.part; rfl
+-- The `length` bytes of `r` at `pointer`.
+@[no_expose] def Region.«at» (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
+    Region :=
+  { base := pointer.toNat, length, fits := by have := r.fits; have := placed.finish; omega }
 
-@[rivet] theorem Region.part_length (r : Region) (offset length : Nat) (inside : offset + length ≤ r.length) :
-    (r.part offset length inside).length = length := by
-  unfold Region.part; rfl
+theorem Region.at_base (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
+    (r.at pointer length placed).base = pointer.toNat := by
+  unfold Region.at; rfl
+
+@[rivet] theorem Region.at_length (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
+    (r.at pointer length placed).length = length := by
+  unfold Region.at; rfl
+
+theorem Region.at_has (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
+    (r.at pointer length placed).Has pointer length :=
+  ⟨Nat.le_of_eq (Region.at_base r pointer length placed).symm,
+    Nat.le_of_eq (by rw [Region.at_base, Region.at_length])⟩
 
 -- A change lists a region as its range.
 abbrev Region.range (r : Region) : Nat × Nat := (r.base, r.base + r.length)
@@ -85,16 +94,6 @@ theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Sa
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 
--- A place that fills its region places each part of it: the part's bytes are at its offset from that
--- pointer.
-theorem Region.Has.part_at {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
-    (fills : r.length ≤ size) (offset length : Nat) (inside : offset + length ≤ r.length) (positive : 0 < length) :
-    (r.part offset length inside).Has (pointer + BitVec.ofNat 64 offset) length := by
-  have := r.fits
-  have := placed.start
-  have := placed.finish
-  constructor <;> simp only [Region.part_base, Region.part_length] <;> bv_omega
-
 theorem Region.Apart.symm {first second : Region} (apart : first.Apart second) : second.Apart first :=
   Or.symm apart
 
@@ -113,38 +112,45 @@ theorem Region.Has.fits {r : Region} {pointer : BitVec 64} {size : Nat} (placed 
 def Region.Inside (inner outer : Region) : Prop :=
   outer.base ≤ inner.base ∧ inner.base + inner.length ≤ outer.base + outer.length
 
--- `r` starts `offset` bytes past `base`.
-def Region.At (r : Region) (base offset : Nat) : Prop := r.base = base + offset
-
-theorem Region.At.refl (r : Region) : Region.At r r.base 0 := (Nat.add_zero _).symm
-
-theorem Region.At.part {r : Region} {base before : Nat} (at_ : Region.At r base before) (offset length : Nat)
-    (inside : offset + length ≤ r.length) :
-    Region.At (r.part offset length inside) base (before + offset) := by
-  simp only [Region.At, Region.part_base] at *; omega
-
 theorem Region.Inside.refl (r : Region) : Region.Inside r r := ⟨Nat.le_refl _, Nat.le_refl _⟩
 
-theorem Region.Inside.part (r : Region) (offset length : Nat) (inside : offset + length ≤ r.length) :
-    Region.Inside (r.part offset length inside) r := by
-  simp only [Region.Inside, Region.part_base, Region.part_length]; omega
+theorem Region.Inside.at (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
+    Region.Inside (r.at pointer length placed) r := by
+  have := placed.start
+  have := placed.finish
+  simp only [Region.Inside, Region.at_base, Region.at_length]; omega
 
 theorem Region.Inside.trans {a b c : Region} (first : Region.Inside a b) (second : Region.Inside b c) :
     Region.Inside a c := by
   simp only [Region.Inside] at *; omega
 
--- Two ranges off one base, compared by their numbers.
-theorem Region.Inside.of_at {a b : Region} {base i j n m : Nat} (first : Region.At a base i)
-    (second : Region.At b base j) (length : a.length = n) (room : b.length = m) (fits : decide (j ≤ i ∧ i + n ≤ j + m) = true) :
+-- Two regions that start one expression plus literals apart, as words, compared by their numbers: `b`
+-- starts `distance` bytes past `a`. Neither runs past the top of memory, so no wrap is left to ask about.
+theorem Region.Inside.of_start {a b : Region} {pointer other start : BitVec 64} {i j n m : Nat}
+    (first : a.base = pointer.toNat) (placed : pointer = start + BitVec.ofNat 64 i)
+    (second : b.base = other.toNat) (otherPlaced : other = start + BitVec.ofNat 64 j)
+    (length : a.length = n) (room : b.length = m)
+    (fits : decide ((i + (2^64 - j % 2^64)) % 2^64 + n ≤ m ∧ (i + (2^64 - j % 2^64)) % 2^64 < m) = true) :
     Region.Inside a b := by
   have := of_decide_eq_true fits
-  simp only [Region.Inside, Region.At] at *; omega
+  subst placed otherPlaced
+  have := a.fits
+  have := b.fits
+  simp only [Region.Inside, BitVec.toNat_add, BitVec.toNat_ofNat] at *
+  omega
 
-theorem Region.Apart.of_at {a b : Region} {base i j n m : Nat} (first : Region.At a base i)
-    (second : Region.At b base j) (length : a.length = n) (room : b.length = m) (apart : decide (i + n ≤ j ∨ j + m ≤ i) = true) :
+theorem Region.Apart.of_start {a b : Region} {pointer other start : BitVec 64} {i j n m : Nat}
+    (first : a.base = pointer.toNat) (placed : pointer = start + BitVec.ofNat 64 i)
+    (second : b.base = other.toNat) (otherPlaced : other = start + BitVec.ofNat 64 j)
+    (length : a.length = n) (room : b.length = m)
+    (apart : decide (n ≤ (j + (2^64 - i % 2^64)) % 2^64 ∧ (j + (2^64 - i % 2^64)) % 2^64 + m ≤ 2^64) = true) :
     a.Apart b := by
   have := of_decide_eq_true apart
-  simp only [Region.Apart, Region.At] at *; omega
+  subst placed otherPlaced
+  have := a.fits
+  have := b.fits
+  simp only [Region.Apart, BitVec.toNat_add, BitVec.toNat_ofNat] at *
+  omega
 
 theorem Region.Apart.inside {a b x y : Region} (apart : x.Apart y) (first : Region.Inside a x)
     (second : Region.Inside b y) : a.Apart b := by
@@ -242,12 +248,6 @@ theorem Kernel.setAccess_same {kernel : Kernel} {q : Region} {pointer : BitVec 6
   split
   · next inside => exact (beq_iff_eq.mp (same address (by simp only [Region.Contains]; omega))).symm
   · rfl
-
--- A place that fills its region puts an access a literal distance into it in exactly those bytes of it.
-theorem Region.Has.exact {r : Region} {pointer inner : BitVec 64} {size distance less : Nat}
-    (placed : r.Has pointer size) (fills : r.length ≤ size) (place : inner = pointer + BitVec.ofNat 64 distance)
-    (inside : distance + less ≤ r.length) (positive : 0 < less) : (r.part distance less inside).Has inner less :=
-  place ▸ Region.Has.part_at placed fills distance less inside positive
 
 theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Bool} {pointer : BitVec 64} {size : Nat}
     (holds : kernel.All r test) (placed : r.Has pointer size) : permits kernel test pointer size = true := by
