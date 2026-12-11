@@ -16,6 +16,8 @@ open Rivet
 
 ## Tactics
 
+Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluations. Add a rewrite with `@[rivet]` or use `attribute [local rivet] BitVec.toNat_signExtend` within a section. Rewrite toward one consistent form and leave arithmetic reasoning to `rivet_arith`.
+
 ### `rivet_step`
 - Forms: `rivet_step`, `rivet_step as t`, `rivet_step if h`, `rivet_step as t if h`, `rivet_step to <addr>`, `rivet_step to <addr> as t`.
 - `jcc`, `cmpxchg`, `bsr`, `rep stos` and `rep movs` whose condition simplifies to `True`/`False` step without `if`; `to <addr>` stops before undecided ones and fallible syscalls.
@@ -39,7 +41,6 @@ open Rivet
 - Traces the goal and listed facts back to start, then runs `lia +ac` using **only** the listed facts under a fixed 20,000-heartbeat cap (`maxHeartbeats` does not change it).
 - Splits `Prop` `structure` goals and listed hypotheses automatically. Never pass an uninstantiated `∀` fact.
 - For nonlinear products `x * y`, `generalize x * y = p at *` first.
-- For terms `lia` does not read (e.g. `toInt`, `signExtend`), tag rewrite lemmas `@[rivet]` (e.g. `attribute [rivet] BitVec.toInt_eq_toNat_cond BitVec.toNat_signExtend`).
 - Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.at_base`.
 
 ### Closing & composing blocks

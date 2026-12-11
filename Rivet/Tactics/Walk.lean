@@ -429,7 +429,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     if value.hasAnyFVar aliases.contains || (value.find? (location? · |>.isSome)).isSome then
       aliases := aliases.insert id
       lets := lets.addLetDeclToUnfold id
-  let all := #[← `(Lean.Parser.Tactic.simpLemma| rivet), ← `(Lean.Parser.Tactic.simpLemma| BitVec.reduceToNat)] ++ extra
+  let all := #[← `(Lean.Parser.Tactic.simpLemma| rivet)] ++ extra
   let saved ← getGoals
   setGoals [goal]
   let { ctx, simprocs, .. } ← try mkSimpContext (← `(tactic| simp only [$all,*])) (eraseLocal := false)
