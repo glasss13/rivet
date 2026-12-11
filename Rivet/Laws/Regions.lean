@@ -24,7 +24,6 @@ def Region.Apart (first second : Region) : Prop :=
     (fits : start.toNat + length ≤ 2^64) : (Internal.Region.root start length fits).length = length := by
   unfold Internal.Region.root; rfl
 
--- A root is placed where it starts.
 theorem Internal.Region.root_has (start : BitVec 64) (length : Nat)
     (fits : start.toNat + length ≤ 2^64) : (Internal.Region.root start length fits).Has start length :=
   ⟨Nat.le_of_eq (Internal.Region.root_base ..),

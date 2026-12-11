@@ -96,10 +96,6 @@ def Region.Contains (region : Region) (address : BitVec 64) : Prop :=
 instance (region : Region) (address : BitVec 64) : Decidable (region.Contains address) :=
   inferInstanceAs (Decidable (_ ∧ _))
 
--- `length` bytes from `start`. Closed, as `Region.part` is: what it is, is only its laws
--- (`Internal.Region.root_base` and the others), so nothing computes a region's base. Internal: only
--- the loader and the kernel know that bytes stand alone, so proofs take regions from `Starts`, a
--- segment, `mmap` or `brk`, and cut them with `Region.part`.
 @[no_expose] def Internal.Region.root (start : BitVec 64) (length : Nat)
     (fits : start.toNat + length ≤ 2^64 := by decide) : Region :=
   { base := start.toNat, length, fits }
