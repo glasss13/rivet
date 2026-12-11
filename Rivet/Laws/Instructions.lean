@@ -75,11 +75,19 @@ private theorem write_write_except (state : MachineState) (first second : Reg) (
     ((state.write first one).write second two).ExceptCode state { registers := [first, second] } := fun code =>
   ⟨fun _ other out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
+-- A read that fits cannot observe the part of a range past the end of memory.
+private theorem apart_written {p : BitVec 64} {n low high : Nat} (fits : high ≤ 2^64) :
+    RangesApart low high (Internal.Region.written p n).base
+        ((Internal.Region.written p n).base + (Internal.Region.written p n).length) ↔
+      RangesApart low high p.toNat (p.toNat + n) := by
+  simp only [Internal.Region.written, Internal.Region.root_base, Internal.Region.root_length]
+  omega
+
 private theorem store_except (state : MachineState) (base : BitVec 64) (length : Nat) (bytes : Memory) :
     ({ state with memory := state.memory.storeBytes base length bytes } : MachineState).ExceptCode state
-      { memory := [(base.toNat, base.toNat + length)] } := fun code =>
+      { memory := [Internal.Region.written base length] } := fun code =>
   ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ address size away fits => Internal.readBytes_congr (fits := fits) fun other low high => by
-    have := away _ List.mem_cons_self
+    have := (apart_written fits).mp (away _ List.mem_cons_self)
     simp only [Memory.storeBytes]
     split <;> first | omega | rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
@@ -92,11 +100,10 @@ private theorem writeXmm_except (state : MachineState) (destination : Xmm) (valu
 private theorem push_except (state : MachineState) (value : BitVec 64) :
     ((state.writeMemory (state.registers .rsp - 8#64) .qword value).write .rsp
       (state.registers .rsp - 8#64)).ExceptCode state
-      { registers := [.rsp], memory := [((state.registers .rsp - 8#64).toNat,
-        (state.registers .rsp - 8#64).toNat + 8)] } := fun code =>
+      { registers := [.rsp], memory := [Internal.Region.written (state.registers .rsp - 8#64) 8] } := fun code =>
   ⟨fun _ other out => by simp_all [MachineState.write, MachineState.writeMemory], fun _ _ _ => rfl,
     fun _ address size away fits => Internal.readBytes_congr (fits := fits) fun other low high => by
-    have := away _ List.mem_cons_self
+    have := (apart_written fits).mp (away _ List.mem_cons_self)
     simp only [MachineState.write, MachineState.writeMemory, Memory.storeBytes, Width.bytes]
     split <;> first | omega | rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
@@ -105,10 +112,10 @@ private theorem stored_except (state t : MachineState) (pointer : BitVec 64) (wi
     (written : List Reg) (registers : ∀ register, register ∉ written → t.registers register = state.registers register)
     (memory : t.memory = (state.writeMemory pointer width value).memory) (xmm : t.xmmRegisters = state.xmmRegisters)
     (kernel : t.kernel = state.kernel) (files : t.files = state.files) :
-    t.ExceptCode state { registers := written, memory := [(pointer.toNat, pointer.toNat + width.bytes)] } := fun code =>
+    t.ExceptCode state { registers := written, memory := [Internal.Region.written pointer width.bytes] } := fun code =>
   ⟨fun _ => registers, fun _ _ _ => xmm ▸ rfl, fun _ address size away fits => memory ▸ Internal.readBytes_congr (fits := fits)
     fun other low high => by
-    have := away _ List.mem_cons_self
+    have := (apart_written fits).mp (away _ List.mem_cons_self)
     simp only [MachineState.writeMemory, Memory.storeBytes]
     split <;> first | omega | rfl, fun _ _ => kernel, fun _ _ => files, code⟩
 
@@ -174,7 +181,7 @@ theorem Contract.storeXmm (address : BitVec 64) (aligned : Bool)
     (alignment : aligned = true → (destination.evaluate initial.registers).toNat % 16 = 0)
     (writable : permits initial.kernel Access.writable (destination.evaluate initial.registers) 16 = true) :
     let pointer := destination.evaluate initial.registers
-    Block initial { memory := [(pointer.toNat, pointer.toNat + 16)] } (· = { initial with
+    Block initial { memory := [Internal.Region.written pointer 16] } (· = { initial with
       memory := initial.memory.storeBytes pointer 16 (littleEndianAt (initial.xmmRegisters source) pointer)
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (store_except _ _ _ _))
@@ -956,8 +963,7 @@ theorem Contract.push (address : BitVec 64) (source : Reg) (initial : MachineSta
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.push source))
     (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
-    Block initial { registers := [.rsp], memory := [((initial.registers .rsp - 8#64).toNat,
-      (initial.registers .rsp - 8#64).toNat + 8)] } (· = {
+    Block initial { registers := [.rsp], memory := [Internal.Region.written (initial.registers .rsp - 8#64) 8] } (· = {
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword (initial.registers source)).write
         .rsp (initial.registers .rsp - 8#64) with status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (push_except _ _))
@@ -987,8 +993,7 @@ theorem Contract.call (address : BitVec 64) (target : Operand) (initial : Machin
     (valid : target.width.getD .qword = .qword)
     (readable : initial.canRead target = true)
     (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
-    Block initial { registers := [.rsp], memory := [((initial.registers .rsp - 8#64).toNat,
-      (initial.registers .rsp - 8#64).toNat + 8)] } (· = {
+    Block initial { registers := [.rsp], memory := [Internal.Region.written (initial.registers .rsp - 8#64) 8] } (· = {
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword
         (address + BitVec.ofNat 64 length)).write .rsp (initial.registers .rsp - 8#64) with
       status := .running (initial.readOperand .qword target) }) := by
@@ -1053,7 +1058,7 @@ theorem Contract.stos (address : BitVec 64) (width : Width) (repeated : Bool) (i
     let pointer := initial.registers .rdi
     let stored := (initial.writeMemory pointer width (initial.registers .rax)).write .rdi
       (pointer + BitVec.ofNat 64 width.bytes)
-    Block initial { registers := [.rdi, .rcx], memory := [(pointer.toNat, pointer.toNat + width.bytes)] }
+    Block initial { registers := [.rdi, .rcx], memory := [Internal.Region.written pointer width.bytes] }
       (· = if repeated = true ∧ count = 0#64 then { initial with status := .running (address + BitVec.ofNat 64 length) }
         else if repeated then { stored.write .rcx (count - 1#64) with
           status := .running (if count = 1#64 then address + BitVec.ofNat 64 length else address) }
@@ -1093,7 +1098,7 @@ theorem Contract.movs (address : BitVec 64) (width : Width) (repeated : Bool) (i
     let source := initial.registers .rsi
     let stored := ((initial.writeMemory pointer width (readBytes initial.memory source width.bytes)).write .rsi
       (source + BitVec.ofNat 64 width.bytes)).write .rdi (pointer + BitVec.ofNat 64 width.bytes)
-    Block initial { registers := [.rsi, .rdi, .rcx], memory := [(pointer.toNat, pointer.toNat + width.bytes)] }
+    Block initial { registers := [.rsi, .rdi, .rcx], memory := [Internal.Region.written pointer width.bytes] }
       (· = if repeated = true ∧ count = 0#64 then { initial with status := .running (address + BitVec.ofNat 64 length) }
         else if repeated then { stored.write .rcx (count - 1#64) with
           status := .running (if count = 1#64 then address + BitVec.ofNat 64 length else address) }
@@ -1189,7 +1194,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     let count := initial.registers .rdx
     let unread := (initial.files descriptor).unread
     Block initial { registers := [.rax, .rcx, .r11]
-                    memory := [(buffer.toNat, buffer.toNat + count.toNat)]
+                    memory := [Internal.Region.written buffer count.toNat]
                     files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ returned.toNat ≤ unread.length ∧
@@ -1457,7 +1462,7 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
     (request : (initial.registers .rsi).setWidth 32 = 0x5413#32)
     (writable : permits initial.kernel Access.writable (initial.registers .rdx) 8 = true) :
     let buffer := initial.registers .rdx
-    Block initial { registers := [.rax, .rcx, .r11], memory := [(buffer.toNat, buffer.toNat + 8)] } (fun final =>
+    Block initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written buffer 8] } (fun final =>
       (∃ rcx r11 bytes,
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes buffer 8 bytes
@@ -1589,7 +1594,7 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
     let total := (slices.map Prod.snd).sum
     let unread := (initial.files descriptor).unread
     Block initial { registers := [.rax, .rcx, .r11]
-                    memory := slices.map fun slice => (slice.1.toNat, slice.1.toNat + slice.2)
+                    memory := slices.map fun slice => Internal.Region.written slice.1 slice.2
                     files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ returned.toNat ≤ unread.length ∧
@@ -1609,7 +1614,7 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
         ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl,
           fun _ address size away fits => Internal.readBytes_congr (fits := fits) fun other low high =>
             storeSlices_outside _ _ _ _ fun slice inside => by
-              have := away _ (List.mem_map_of_mem inside)
+              have := (apart_written fits).mp (away _ (List.mem_map_of_mem inside))
               omega,
           fun _ _ => rfl, fun _ out => by simp at out, code⟩
     · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl,
@@ -1690,7 +1695,7 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineSta
     (writable : permits initial.kernel Access.writable (initial.registers .rdx) (initial.registers .rsi).toNat = true) :
     let mask := initial.registers .rdx
     let size := (initial.registers .rsi).toNat
-    Block initial { registers := [.rax, .rcx, .r11], memory := [(mask.toNat, mask.toNat + size)] } (fun final =>
+    Block initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written mask size] } (fun final =>
       (∃ (rcx r11 : BitVec 64) (written : List (Fin 256)), (written.length ≤ size ∧ ∃ byte ∈ written, byte ≠ 0) ∧
         final = { ((initial.write .rax (BitVec.ofNat 64 written.length)).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes mask size (bytesAt written mask initial.memory)

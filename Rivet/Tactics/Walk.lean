@@ -104,18 +104,16 @@ private meta def bucket (lhs : Expr) :=
   else if let some (files, _) := descriptor? lhs then files
   else lhs
 
-meta def rangeType : MetaM Expr := mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]
-
--- `∀ range ∈ c.memory, motive range`, from a proof for each range; or the first range without one.
-meta def allRanges (c motive : Expr) (each : Expr → MetaM (Option Expr)) : MetaM (Expr ⊕ Expr) := do
-  let pairType ← rangeType
-  let mut proof ← mkAppOptM ``List.forall_mem_nil #[pairType, motive]
-  let mut rest ← mkListLit pairType []
-  for range in (← listItems (mkApp (mkConst ``Changes.memory) c)).reverse do
-    let some holds ← each range | return .inr range
-    proof ← mkAppM ``Iff.mpr #[← mkAppOptM ``List.forall_mem_cons #[pairType, motive, range, rest],
-      ← mkAppM ``And.intro #[← mkExpectedTypeHint holds (motive.beta #[range]), proof]]
-    rest ← mkAppM ``List.cons #[range, rest]
+-- `∀ region ∈ c.memory, motive region`, from a proof for each region; or the first region without one.
+meta def allRegions (c motive : Expr) (each : Expr → MetaM (Option Expr)) : MetaM (Expr ⊕ Expr) := do
+  let regionType := mkConst ``Region
+  let mut proof ← mkAppOptM ``List.forall_mem_nil #[regionType, motive]
+  let mut rest ← mkListLit regionType []
+  for region in (← listItems (mkApp (mkConst ``Changes.memory) c)).reverse do
+    let some holds ← each (← instantiateMVars region) | return .inr region
+    proof ← mkAppM ``Iff.mpr #[← mkAppOptM ``List.forall_mem_cons #[regionType, motive, region, rest],
+      ← mkAppM ``And.intro #[← mkExpectedTypeHint holds (mkApp motive region), proof]]
+    rest ← mkAppM ``List.cons #[region, rest]
   return .inl proof
 
 -- Whether a memory is a later one: a store's, or a later state's.
@@ -192,26 +190,18 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
   if let some state := memory.app1? ``MachineState.memory then
     if let some (earlier, fact) := w.history.equations[memory]? then
       return ← next earlier fun first rest => pure (mkApp6 (mkConst ``Region.Same.of_eq) r first earlier memory fact rest)
-    let low := mkApp (mkConst ``Region.base) r
-    let high := mkNatAdd low (mkApp (mkConst ``Region.length) r)
-    let motive ← withLocalDeclD `range (← rangeType) fun range => do
-      mkLambdaFVars #[range] (mkApp4 (mkConst ``RangesApart) low high
-        (← mkAppM ``Prod.fst #[range]) (← mkAppM ``Prod.snd #[range]))
+    let motive := mkApp (mkConst ``Region.Apart) r
     let mut stop := none
     for (earlier, c, kept) in w.history.keptBy state do
-      match ← allRanges c motive fun range => do
-          let some other := (← instantiateMVars range).app1? ``Region.range | return none
-          w.apart r other with
+      match ← allRegions c motive (w.apart r) with
       | .inl proof =>
-        let misses ← mkExpectedTypeHint proof (← mkAppM ``Changes.Misses #[c, low, high])
         let prev := mkApp (mkConst ``MachineState.memory) earlier
-        let step := mkApp7 (mkConst ``MachineState.Except.same) state earlier c kept r (← mkEqRefl (mkConst ``Bool.false)) misses
+        let step := mkApp7 (mkConst ``MachineState.Except.same) state earlier c kept r (← mkEqRefl (mkConst ``Bool.false)) proof
         return ← next prev fun first rest =>
           pure (if first == prev then step else mkApp6 (mkConst ``Region.Same.trans) r first prev memory rest step)
       | .inr range => stop := stop <|> some do
         let where_ := m!"stopped at the nested block that ended in {← describe state}: "
-        let some other := (← instantiateMVars range).app1? ``Region.range
-          | return (m!"{where_}its change lists the range{indentExpr range}\nwhich is not a region.", false)
+        let other ← instantiateMVars range
         if (← Places.inside? r other).isSome then
           return (m!"{where_}`{r}` lies in `{other}`, which its change lists, so only its \
             postcondition says what `{r}` holds after it. State what you need there.", false)

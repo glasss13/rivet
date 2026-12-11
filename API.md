@@ -57,7 +57,7 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
   - `a.Apart b` means the regions share no byte. An empty region is apart from every region. `rivet_known` also proves this for `Kernel.Free` against a mapped region of any size. Given a bound `h : a.base + a.length ≤ b.base`, use `unfold Region.Apart` then `rivet_arith [h]`.
   - A region made with `at` places itself, and a literal-sized `r.Has base len` covers literal-offset accesses inside it. Variable lengths/offsets need an explicit `have : r.Has p n := h.part ...`.
   - First matching `r.Has` in scope wins (a broad region before a narrower one can bind reads to the broad region).
-  - Every store and nested `c₁.memory` region must lie within a single region listed in the outer `c.memory`.
+  - `Changes.memory` is a `List Region`. List the regions a block may modify directly, e.g. `{ memory := [buffer, stack.at sp 32] }`. Every store and each region a nested block may change must fit inside a single listed region.
 - **Concrete memory:** Literal reads at literal addresses through `Starts` or `r.Same concrete m` evaluate automatically.
 - **Quantified invariants (`∀` / `def`):** Prove a carry lemma from `r.Same m m'` and apply `h.carry (by rivet_known)`.
 
