@@ -429,9 +429,7 @@ meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := st
   let wanted := (← instantiateMVars (← start.getType)).headBeta
   let work ← mkFreshExprSyntheticOpaqueMVar wanted
   let mut failures := #[]
-  let mut trivial := true
   unless ← withReducible work.mvarId!.assumptionCore do
-    trivial := false
     let scope ← index
     let facts := scope.fields
     for (leaf, note) in ← leaves scope work.mvarId! do
@@ -442,11 +440,7 @@ meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := st
   unless failures.isEmpty do
     throwError "rivet_known: {failures.size} part(s) of{indentExpr wanted}\ndo not follow from what is known.\n\
       {MessageData.joinSep (failures.toList.map fun why => m!"• {why}") "\n"}"
-  let proof ← instantiateMVars work
-  if !trivial && !proof.hasMVar && !wanted.hasMVar then
-    start.assign (← mkAuxTheorem wanted (Lean.ShareCommon.shareCommon proof) (cache := false))
-  else
-    start.assign proof
+  start.assign (← instantiateMVars work)
 
 
 @[tactic rivetKnown] meta def evalRivetKnown : Tactic := fun _ => withMainContext <| reporting m!"rivet_known" do
