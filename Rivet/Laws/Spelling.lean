@@ -93,7 +93,6 @@ dsimproc [rivet] wordMsb (BitVec.msb _) := fun e => do
   let some ⟨_, value⟩ ← Lean.Meta.getBitVecValue? v | return .continue
   return .done (Lean.toExpr value.msb)
 
--- Keep symbolic overflow intact for the signed comparison rules below.
 private meta def wordOverflow (op : {w : Nat} → BitVec w → BitVec w → Bool) :
     Lean.Meta.Simp.DSimproc := fun e => do
   let some ⟨w, x⟩ ← Lean.Meta.getBitVecValue? e.appFn!.appArg! | return .continue
@@ -104,7 +103,6 @@ private meta def wordOverflow (op : {w : Nat} → BitVec w → BitVec w → Bool
 dsimproc [rivet] wordSaddOverflow (BitVec.saddOverflow _ _) := wordOverflow BitVec.saddOverflow
 dsimproc [rivet] wordSsubOverflow (BitVec.ssubOverflow _ _) := wordOverflow BitVec.ssubOverflow
 
--- Flag expressions can also be raw Booleans, before a branch tests them.
 private meta def boolBin (op : Bool → Bool → Bool) : Lean.Meta.Simp.DSimproc := fun e => do
   let some x := (Lean.Meta.Sym.getBoolValue? e.appFn!.appArg!).run | return .continue
   let some y := (Lean.Meta.Sym.getBoolValue? e.appArg!).run | return .continue
