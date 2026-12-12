@@ -23,7 +23,7 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
   let (holes, _, result) ← forallMetaTelescopeReducing type
   let names ← holes.mapM fun hole => return (← hole.mvarId!.getDecl).userName
   let result ← whnfR result
-  unless result.isAppOfArity ``Changes.Block 4 do throwError "rivet_call: not a block:{indentExpr result}"
+  unless result.isAppOfArity ``Block.Progress 4 do throwError "rivet_call: not a block:{indentExpr result}"
   unless ← isDefEq (result.getArg! 3) goalArgs[3]! do
     throwError "rivet_call: the block{indentExpr result}\ndoes not start at the current state `{goalArgs[3]!}`"
   for argument in named do
@@ -56,7 +56,7 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
     withLocalDeclD (← name "") (mkConst ``MachineState) fun next => do
     withLocalDeclD (← name "_kept") (mkApp3 (mkConst ``MachineState.Except) next args[0]! args[1]!) fun kept => do
     withLocalDeclD postName (args[2]!.beta #[next]) fun post => do
-      let target := mkApp4 (mkConst ``Changes.Block) goalArgs[0]! goalArgs[1]! goalArgs[2]! next
+      let target := mkApp4 (mkConst ``Block.Progress) goalArgs[0]! goalArgs[1]! goalArgs[2]! next
       let rest ← mkFreshExprSyntheticOpaqueMVar target (← main.getTag)
       main.assign (← mkAppM ``Block.then #[call, ← mkLambdaFVars #[next, kept, post] rest])
       (← ways rest.mvarId! post.fvarId! postName).filterMapM fun (goal, post) => goal.withContext do

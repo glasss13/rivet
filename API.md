@@ -28,8 +28,8 @@ abbrev saveRbx (stack : Region) : Effect where
     readBytes t.memory (t.registers .rsp) 8 = s.registers .rbx
 ```
 
-- Start a proof of `Block s e` with `intro pre`. The remaining goal is the ordinary
-  `Block s (e.changes s pre) (e.ensures s)`. The frame stays relative to `s`.
+- Start a proof of `Block s e` with `intro pre`. The goal tracks progress from the current
+  state while keeping `e.changes s pre` and `e.ensures s` fixed throughout the proof.
   For fixed changes write `changes _ _ := ...`. The default precondition is `True`.
 - `e.from code entry` means `Block s e` for every `s` holding `code` and running at
   `entry`. Use `intro s loaded pc pre` for a manual proof. State the desired final
@@ -40,9 +40,6 @@ abbrev saveRbx (stack : Region) : Effect where
   `head`. Use `Block.loop` to prove termination of the whole loop.
 - `rivet_call` uses any of these theorems. It checks `e.requires` at the call site.
   Pass `(pre := proof)` to supply that proof explicitly.
-- The original `Block s changes post` and `Block s changes post current` forms still
-  work. The two declarations behind the overloaded name are `Effect.Block` and
-  `Changes.Block`.
 
 ## Tactics
 
@@ -84,8 +81,9 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 - Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.at_base`.
 
 ### Closing & composing blocks
-- `exact Block.done` (proves `Q` and `t.Except s c` via `rivet_known`), `exact Block.done proofOfQ` (`t.Except` still automatic).
-- `Block.then (c₁ := c) (P := P) inner fun u kept post => ...` and `Block.loop inv measure holds body`.
+- `exact Block.done` proves the postcondition and the frame via `rivet_known`. With `exact Block.done proof`, supply the postcondition yourself.
+- Given `inner : Block t e` and `pre : e.requires t`, use `Block.then (inner pre) fun u kept post => ...` to compose by hand.
+- Use `Block.loop inv measure holds body` for a loop.
 - Multi-line `Changes` fields must start in the same column, or Lean reports `expected '}'`.
 
 ## Read-Back & Regions

@@ -6,7 +6,7 @@ public import Rivet.Laws.Regions
 import all Rivet.Interpreter.Machine
 import all Rivet.Interpreter.Memory
 import all Rivet.Laws.Block
--- Instruction contracts: one `Block` per modeled operation, proved against `step`. The contract for
+-- Instruction contracts: one step per modeled operation, proved against `step`. The contract for
 -- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
 -- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
 -- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysBrk`, `Contract.sysArchPrctl`,
@@ -134,7 +134,7 @@ theorem Contract.movd (address : BitVec 64) (destination : Xmm) (source : Reg32)
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.movd destination source)) :
     let value := ((initial.registers source.parent).setWidth 32).setWidth 128
-    Block initial { xmm := [destination] } (· = { initial with
+    Block.Progress initial { xmm := [destination] } (· = { initial with
       xmmRegisters := fun register => if register = destination then value else initial.xmmRegisters register
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
@@ -148,7 +148,7 @@ theorem Contract.xmm (address : BitVec 64) (operation : XmmOp) (destination sour
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.xmm operation destination source)) :
     let value := operation.result (initial.xmmRegisters destination) (initial.xmmRegisters source)
-    Block initial { xmm := [destination] } (· = { initial with
+    Block.Progress initial { xmm := [destination] } (· = { initial with
       xmmRegisters := fun register => if register = destination then value else initial.xmmRegisters register
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
@@ -165,7 +165,7 @@ theorem Contract.loadXmm (address : BitVec 64) (aligned : Bool)
     (readable : permits initial.kernel Access.readable (source.evaluate initial.registers) 16 = true) :
     let pointer := source.evaluate initial.registers
     let value := readBytes initial.memory pointer 16
-    Block initial { xmm := [destination] } (· = { initial with
+    Block.Progress initial { xmm := [destination] } (· = { initial with
       xmmRegisters := fun register => if register = destination then value else initial.xmmRegisters register
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeXmm_except _ _ _))
@@ -181,7 +181,7 @@ theorem Contract.storeXmm (address : BitVec 64) (aligned : Bool)
     (alignment : aligned = true → (destination.evaluate initial.registers).toNat % 16 = 0)
     (writable : permits initial.kernel Access.writable (destination.evaluate initial.registers) 16 = true) :
     let pointer := destination.evaluate initial.registers
-    Block initial { memory := [Internal.Region.written pointer 16] } (· = { initial with
+    Block.Progress initial { memory := [Internal.Region.written pointer 16] } (· = { initial with
       memory := initial.memory.storeBytes pointer 16 (littleEndianAt (initial.xmmRegisters source) pointer)
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (store_except _ _ _ _))
@@ -199,7 +199,7 @@ theorem Contract.lea (address : BitVec 64) (destination : Operand) (source : Add
       | none => .qword)
     (hasWidth : destination.width = some width)
     (valid : validLea destination = true) :
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination
         ((source.evaluate initial.registers).setWidth width.bits) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
@@ -219,7 +219,7 @@ theorem Contract.movzx (address : BitVec 64) (destination : Reg32) (source : Ope
     (hasWidth : source.width = some width)
     (valid : width = .byte ∨ width = .word)
     (readable : initial.canRead source = true) :
-    Block initial { registers := [destination.parent] } (· = { initial.write destination.parent ((initial.readOperand width source).setWidth 64) with
+    Block.Progress initial { registers := [destination.parent] } (· = { initial.write destination.parent ((initial.readOperand width source).setWidth 64) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
   intro choice
@@ -268,7 +268,7 @@ theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
     (valid : validMovsx destination source = true)
     (readable : initial.canRead source = true) :
     let value := initial.readOperand width source
-    Block initial (destination.changes initial) (· = { initial.writeOperand target destination
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand target destination
         (value.setWidth target.bits + if value < BitVec.ofNat width.bits (2 ^ (width.bits - 1)) then 0
           else BitVec.ofNat target.bits (2 ^ target.bits - 2 ^ width.bits)) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
@@ -299,7 +299,7 @@ private theorem binary (operation : BinaryOp) (address : BitVec 64)
     let right := initial.readOperand width source
     let result := operation.result left right initial.carryFlag
     let updated := if operation.writes then initial.writeOperand width destination result else initial
-    Block initial (if operation.writes then destination.changes initial else {}) (· = { updated with
+    Block.Progress initial (if operation.writes then destination.changes initial else {}) (· = { updated with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := operation.carry left right result initial.carryFlag,
       overflowFlag := operation.overflow left right result initial.carryFlag, signFlag := result.msb }) := by
@@ -335,7 +335,7 @@ theorem Contract.add (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left + right
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := result < left, overflowFlag := left.saddOverflow right,
       signFlag := result.msb }) := by
@@ -358,7 +358,7 @@ theorem Contract.adc (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left + right + (if initial.carryFlag then 1#width.bits else 0#width.bits)
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := result < left || (initial.carryFlag && result == left),
       overflowFlag := result.toInt != left.toInt + right.toInt + (if initial.carryFlag then 1 else 0),
@@ -382,7 +382,7 @@ theorem Contract.sub (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left - right
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := left < right, overflowFlag := left.ssubOverflow right,
       signFlag := result.msb }) := by
@@ -405,7 +405,7 @@ theorem Contract.sbb (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left - right - (if initial.carryFlag then 1#width.bits else 0#width.bits)
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := left < right || (initial.carryFlag && left == right),
       overflowFlag := result.toInt != left.toInt - right.toInt - (if initial.carryFlag then 1 else 0),
@@ -428,7 +428,7 @@ theorem Contract.cmp (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left - right
-    Block initial {} (· = { initial with
+    Block.Progress initial {} (· = { initial with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := left == right,
       carryFlag := left < right, overflowFlag := left.ssubOverflow right,
       signFlag := result.msb }) := by
@@ -452,7 +452,7 @@ theorem Contract.test (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left &&& right
-    Block initial {} (· = { initial with
+    Block.Progress initial {} (· = { initial with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := false, overflowFlag := false, signFlag := result.msb }) := by
   exact binary .test address destination source initial width location fetched hasWidth valid
@@ -474,7 +474,7 @@ theorem Contract.and (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left &&& right
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := false, overflowFlag := false, signFlag := result.msb }) := by
   exact binary .and address destination source initial width location fetched hasWidth valid
@@ -496,7 +496,7 @@ theorem Contract.or (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left ||| right
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := false, overflowFlag := false, signFlag := result.msb }) := by
   exact binary .or address destination source initial width location fetched hasWidth valid
@@ -518,7 +518,7 @@ theorem Contract.xor (address : BitVec 64) (destination source : Operand)
     let left := initial.readOperand width destination
     let right := initial.readOperand width source
     let result := left ^^^ right
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := false, overflowFlag := false, signFlag := result.msb }) := by
   exact binary .xor address destination source initial width location fetched hasWidth valid
@@ -541,7 +541,7 @@ theorem Contract.imul (address : BitVec 64) (destination source : Operand)
       | some value => BitVec.ofInt width.bits value
     let product := sourceValue.toInt * multiplier.toInt
     let result := sourceValue * multiplier
-    Block initial (destination.changes initial) (fun final => ∃ sign zero : Bool,
+    Block.Progress initial (destination.changes initial) (fun final => ∃ sign zero : Bool,
       final = { initial.writeOperand width destination result with
         status := .running (address + BitVec.ofNat 64 length)
         carryFlag := result.toInt != product, overflowFlag := result.toInt != product,
@@ -574,7 +574,7 @@ theorem Contract.mul (address : BitVec 64) (signed : Bool) (source : Reg) (initi
       else (initial.registers .rax).setWidth 128 * (initial.registers source).setWidth 128
     let high := (product >>> 64).setWidth 64
     let wide := if signed then product != low.signExtend 128 else high != 0#64
-    Block initial { registers := [.rax, .rdx] } (fun final => ∃ sign zero : Bool,
+    Block.Progress initial { registers := [.rax, .rdx] } (fun final => ∃ sign zero : Bool,
       final = { (initial.write .rax low).write .rdx high with
         status := .running (address + BitVec.ofNat 64 length)
         carryFlag := wide, overflowFlag := wide, signFlag := sign, zeroFlag := zero }) := by
@@ -600,7 +600,7 @@ theorem Contract.div (address : BitVec 64) (source : Operand) (initial : Machine
     let divisor := (initial.readOperand width source).toNat
     let dividend := ((initial.registers .rdx).setWidth width.bits).toNat * 2^width.bits +
       ((initial.registers .rax).setWidth width.bits).toNat
-    Block initial { registers := [.rax, .rdx] } (fun final => ∃ carry overflow sign zero : Bool,
+    Block.Progress initial { registers := [.rax, .rdx] } (fun final => ∃ carry overflow sign zero : Bool,
       final = { (initial.write .rax (BitVec.ofNat 64 (dividend / divisor))).write .rdx
           (BitVec.ofNat 64 (dividend % divisor)) with
         status := .running (address + BitVec.ofNat 64 length)
@@ -630,7 +630,7 @@ theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
     (readable : initial.canRead source = true) :
     let value := initial.readOperand width source
     let result := value.ctz
-    Block initial (destination.changes initial) (fun final => ∃ sign overflow : Bool,
+    Block.Progress initial (destination.changes initial) (fun final => ∃ sign overflow : Bool,
       final = { initial.writeOperand width destination result with
         status := .running (address + BitVec.ofNat 64 length)
         carryFlag := value == 0#width.bits, zeroFlag := result == 0#width.bits,
@@ -659,7 +659,7 @@ theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
     (valid : validConditionalMove destination source = true)
     (readable : initial.canRead source = true) :
     let value := initial.readOperand width source
-    Block initial (destination.changes initial) (fun final => ∃ carry sign overflow : Bool,
+    Block.Progress initial (destination.changes initial) (fun final => ∃ carry sign overflow : Bool,
       final = if value = 0#width.bits then
           { initial with
             status := .running (address + BitVec.ofNat 64 length)
@@ -691,7 +691,7 @@ theorem Contract.bt (address : BitVec 64) (base index : Operand) (initial : Mach
       | none => .qword)
     (hasWidth : base.width = some width)
     (valid : validBt base index = true) :
-    Block initial {} (fun final => ∃ sign overflow : Bool, final = { initial with
+    Block.Progress initial {} (fun final => ∃ sign overflow : Bool, final = { initial with
       status := .running (address + BitVec.ofNat 64 length)
       carryFlag := (initial.readOperand width base).getLsbD ((initial.readOperand width index).toNat % width.bits)
       signFlag := sign, overflowFlag := overflow }) := by
@@ -719,7 +719,7 @@ theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
     (writable : initial.canWrite destination = true) :
     let accumulator := initial.readOperand width width.accumulator
     let value := initial.readOperand width destination
-    Block initial { destination.changes initial with registers := .rax :: (destination.changes initial).registers }
+    Block.Progress initial { destination.changes initial with registers := .rax :: (destination.changes initial).registers }
       (· = if accumulator = value then
           { initial.writeOperand width destination (initial.readOperand width source) with
             status := .running (address + BitVec.ofNat 64 length)
@@ -769,7 +769,7 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp)
       | .shl => value <<< amount
       | .shr => value >>> amount
       | .sar => value.sshiftRight amount
-    Block initial (destination.changes initial) (fun final => ∃ carry overflow : Bool,
+    Block.Progress initial (destination.changes initial) (fun final => ∃ carry overflow : Bool,
       final = { initial.writeOperand width destination result with
         status := .running (address + BitVec.ofNat 64 length)
         carryFlag := if amount = 0 then initial.carryFlag else match operation with
@@ -812,7 +812,7 @@ theorem Contract.rotate (address : BitVec 64) (operation : RotateOp)
       | .rol => value.rotateLeft amount
       | .ror => value.rotateRight amount
     let carry := match operation with | .rol => result.getLsbD 0 | .ror => result.msb
-    Block initial (destination.changes initial) (fun final => ∃ overflow : Bool,
+    Block.Progress initial (destination.changes initial) (fun final => ∃ overflow : Bool,
       final = { initial.writeOperand width destination result with
         status := .running (address + BitVec.ofNat 64 length)
         carryFlag := if amount = 0 then initial.carryFlag else carry
@@ -842,7 +842,7 @@ theorem Contract.not (address : BitVec 64) (destination : Operand)
     (hasWidth : destination.width = some width)
     (readable : initial.canRead destination = true)
     (writable : initial.canWrite destination = true) :
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination (-initial.readOperand width destination - 1#width.bits) with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination (-initial.readOperand width destination - 1#width.bits) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   rw [← BitVec.not_eq_neg_add]
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
@@ -864,7 +864,7 @@ theorem Contract.neg (address : BitVec 64) (destination : Operand) (initial : Ma
     (writable : initial.canWrite destination = true) :
     let value := initial.readOperand width destination
     let result := 0#width.bits - value
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       carryFlag := 0#width.bits < value, overflowFlag := (0#width.bits).ssubOverflow value,
       signFlag := result.msb }) := by
@@ -882,7 +882,7 @@ theorem Contract.setcc (address : BitVec 64) (condition : Condition) (destinatio
     (fetched : InstructionAt initial.code address length (.setcc condition destination))
     (valid : destination.width = some .byte)
     (writable : initial.canWrite destination = true) :
-    Block initial (destination.changes initial) (· = { initial.writeOperand .byte destination (if condition.holds initial then 1#8 else 0#8) with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand .byte destination (if condition.holds initial then 1#8 else 0#8) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
   intro choice
@@ -906,7 +906,7 @@ theorem Contract.cmovcc (address : BitVec 64) (condition : Condition) (destinati
     (readable : initial.canRead source = true) :
     let value := if condition.holds initial then initial.readOperand width source
       else initial.readOperand width destination
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination value with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination value with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
   intro choice
@@ -928,7 +928,7 @@ theorem Contract.inc (address : BitVec 64) (destination : Operand) (initial : Ma
     (writable : initial.canWrite destination = true) :
     let value := initial.readOperand width destination
     let result := value + 1#width.bits
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       signFlag := result.msb, overflowFlag := value.saddOverflow 1#width.bits }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
@@ -952,7 +952,7 @@ theorem Contract.dec (address : BitVec 64) (destination : Operand) (initial : Ma
     (writable : initial.canWrite destination = true) :
     let value := initial.readOperand width destination
     let result := value - 1#width.bits
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination result with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination result with
       status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
       signFlag := result.msb, overflowFlag := value.ssubOverflow 1#width.bits }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
@@ -968,7 +968,7 @@ theorem Contract.nop (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .nop) :
-    Block initial {} (· = { initial with
+    Block.Progress initial {} (· = { initial with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
   intro choice
@@ -981,7 +981,7 @@ theorem Contract.jmp (address : BitVec 64) (target : Operand) (initial : Machine
     (fetched : InstructionAt initial.code address length (.jmp target))
     (valid : target.width.getD .qword = .qword)
     (readable : initial.canRead target = true) :
-    Block initial {} (· = { initial with status := .running (initial.readOperand .qword target) }) := by
+    Block.Progress initial {} (· = { initial with status := .running (initial.readOperand .qword target) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
   intro choice
   rw [one fetched location choice]
@@ -992,7 +992,7 @@ theorem Contract.jcc (address : BitVec 64) (condition : Condition) (target : Bit
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.jcc condition target)) :
-    Block initial {} (· = if condition.holds initial then { initial with status := .running target }
+    Block.Progress initial {} (· = if condition.holds initial then { initial with status := .running target }
       else { initial with status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by
     rintro _ rfl
@@ -1009,7 +1009,7 @@ theorem Contract.push (address : BitVec 64) (source : Operand) (initial : Machin
     (valid : source.width.getD .qword = .qword)
     (readable : initial.canRead source = true)
     (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
-    Block initial { registers := [.rsp], memory := [Internal.Region.written (initial.registers .rsp - 8#64) 8] } (· = {
+    Block.Progress initial { registers := [.rsp], memory := [Internal.Region.written (initial.registers .rsp - 8#64) 8] } (· = {
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword (initial.readOperand .qword source)).write
         .rsp (initial.registers .rsp - 8#64) with status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (push_except _ _))
@@ -1023,7 +1023,7 @@ theorem Contract.pop (address : BitVec 64) (destination : Reg) (initial : Machin
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.pop destination))
     (readable : permits initial.kernel Access.readable (initial.registers .rsp) 8 = true) :
-    Block initial { registers := [.rsp, destination] } (· = {
+    Block.Progress initial { registers := [.rsp, destination] } (· = {
       (initial.write .rsp (initial.registers .rsp + 8#64)).write destination
         (readBytes initial.memory (initial.registers .rsp) 8) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
@@ -1039,7 +1039,7 @@ theorem Contract.call (address : BitVec 64) (target : Operand) (initial : Machin
     (valid : target.width.getD .qword = .qword)
     (readable : initial.canRead target = true)
     (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
-    Block initial { registers := [.rsp], memory := [Internal.Region.written (initial.registers .rsp - 8#64) 8] } (· = {
+    Block.Progress initial { registers := [.rsp], memory := [Internal.Region.written (initial.registers .rsp - 8#64) 8] } (· = {
       (initial.writeMemory (initial.registers .rsp - 8#64) .qword
         (address + BitVec.ofNat 64 length)).write .rsp (initial.registers .rsp - 8#64) with
       status := .running (initial.readOperand .qword target) }) := by
@@ -1053,7 +1053,7 @@ theorem Contract.ret (address : BitVec 64) (initial : MachineState)
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .ret)
     (readable : permits initial.kernel Access.readable (initial.registers .rsp) 8 = true) :
-    Block initial { registers := [.rsp] } (· = { initial.write .rsp (initial.registers .rsp + 8#64) with
+    Block.Progress initial { registers := [.rsp] } (· = { initial.write .rsp (initial.registers .rsp + 8#64) with
       status := .running (readBytes initial.memory (initial.registers .rsp) 8) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
   intro choice
@@ -1066,7 +1066,7 @@ theorem Contract.leave (address : BitVec 64) (initial : MachineState)
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .leave)
     (readable : permits initial.kernel Access.readable (initial.registers .rbp) 8 = true) :
-    Block initial { registers := [.rsp, .rbp] } (· = {
+    Block.Progress initial { registers := [.rsp, .rbp] } (· = {
       (initial.write .rsp (initial.registers .rbp + 8#64)).write .rbp
         (readBytes initial.memory (initial.registers .rbp) 8) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
@@ -1104,7 +1104,7 @@ theorem Contract.stos (address : BitVec 64) (width : Width) (repeated : Bool) (i
     let pointer := initial.registers .rdi
     let stored := (initial.writeMemory pointer width (initial.registers .rax)).write .rdi
       (pointer + BitVec.ofNat 64 width.bytes)
-    Block initial { registers := [.rdi, .rcx], memory := [Internal.Region.written pointer width.bytes] }
+    Block.Progress initial { registers := [.rdi, .rcx], memory := [Internal.Region.written pointer width.bytes] }
       (· = if repeated = true ∧ count = 0#64 then { initial with status := .running (address + BitVec.ofNat 64 length) }
         else if repeated then { stored.write .rcx (count - 1#64) with
           status := .running (if count = 1#64 then address + BitVec.ofNat 64 length else address) }
@@ -1144,7 +1144,7 @@ theorem Contract.movs (address : BitVec 64) (width : Width) (repeated : Bool) (i
     let source := initial.registers .rsi
     let stored := ((initial.writeMemory pointer width (readBytes initial.memory source width.bytes)).write .rsi
       (source + BitVec.ofNat 64 width.bytes)).write .rdi (pointer + BitVec.ofNat 64 width.bytes)
-    Block initial { registers := [.rsi, .rdi, .rcx], memory := [Internal.Region.written pointer width.bytes] }
+    Block.Progress initial { registers := [.rsi, .rdi, .rcx], memory := [Internal.Region.written pointer width.bytes] }
       (· = if repeated = true ∧ count = 0#64 then { initial with status := .running (address + BitVec.ofNat 64 length) }
         else if repeated then { stored.write .rcx (count - 1#64) with
           status := .running (if count = 1#64 then address + BitVec.ofNat 64 length else address) }
@@ -1176,7 +1176,7 @@ theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 231#64) :
-    Block initial {} (· = { initial with
+    Block.Progress initial {} (· = { initial with
       status := .exited ((initial.registers .rdi).setWidth 8) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr fun _ => Internal.MachineState.Except.refl)
   intro choice
@@ -1194,7 +1194,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
     (readable : permits initial.kernel Access.readable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
     let buffer := initial.registers .rsi
     let count := initial.registers .rdx
-    Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ (count = 0#64 ∨ returned ≠ 0#64)) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
@@ -1239,9 +1239,9 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     let buffer := initial.registers .rsi
     let count := initial.registers .rdx
     let unread := (initial.files descriptor).unread
-    Block initial { registers := [.rax, .rcx, .r11]
-                    memory := [Internal.Region.written buffer count.toNat]
-                    files := true } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11]
+                             memory := [Internal.Region.written buffer count.toNat]
+                             files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ returned.toNat ≤ unread.length ∧
           (count = 0#64 ∨ unread = [] ∨ returned ≠ 0#64)) ∧
@@ -1308,7 +1308,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
     (sized : ((initial.registers .rsi).toNat + 4095) / 4096 * 4096 = size)
     (plain : permits initial.kernel (fun access => !access.executable) (initial.registers .rdi)
       (if fixed then size else 0) = true) :
-    Block initial .all (fun final =>
+    Block.Progress initial .all (fun final =>
       (∃ rcx r11 returned,
         ((if fixed then returned = initial.registers .rdi ∧ 0 < size ∧ 4096 ≤ returned.toNat ∧
             returned.toNat % 4096 = 0 ∧ returned.toNat + size ≤ 2^63
@@ -1364,7 +1364,7 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : 
     (plain : permits initial.kernel (fun access => access.mapped && !access.executable)
       (initial.registers .rdi) 4096 = true) :
     let base := initial.registers .rdi
-    Block initial .all (fun final =>
+    Block.Progress initial .all (fun final =>
       (∃ rcx r11,
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
           kernel := initial.kernel.setAccess base 4096 access
@@ -1394,7 +1394,7 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : Machine
     (below : (initial.registers .rdi).toNat + size ≤ 2^63)
     (plain : permits initial.kernel (fun access => !access.executable) (initial.registers .rdi) size = true) :
     let base := initial.registers .rdi
-    Block initial .all (fun final =>
+    Block.Progress initial .all (fun final =>
       (∃ rcx r11,
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
           kernel := initial.kernel.setAccess base size .unmapped
@@ -1426,7 +1426,7 @@ theorem Contract.sysBrk (address : BitVec 64) (initial : MachineState)
     let current := initial.kernel.programBreak
     let oldPage := (current.toNat + 4095) / 4096 * 4096
     let newPage := (target.toNat + 4095) / 4096 * 4096
-    Block initial .all (fun final =>
+    Block.Progress initial .all (fun final =>
       (∃ rcx r11 base size access,
         (initial.kernel.breakStart ≤ target ∧ newPage ≤ 2^63 ∧
           ((oldPage ≤ newPage ∧ base = BitVec.ofNat 64 oldPage ∧ size = newPage - oldPage ∧ access = .readWrite ∧
@@ -1467,7 +1467,7 @@ theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)
     (number : initial.registers .rax = 158#64)
     (code : initial.registers .rdi = 0x1002#64)
     (user : initial.registers .rsi < 0x7ffffffff000#64) :
-    Block initial { registers := [.rax, .rcx, .r11, .fsBase] } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11, .fsBase] } (fun final =>
       ∃ rcx r11,
         final = { (((initial.write .rax 0#64).write .rcx rcx).write .r11 r11).write .fsBase
             (initial.registers .rsi) with
@@ -1486,7 +1486,7 @@ theorem Contract.sysSetTidAddress (address : BitVec 64) (initial : MachineState)
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 218#64) :
-    Block initial { registers := [.rax, .rcx, .r11] } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11] } (fun final =>
       ∃ rcx r11,
         final = { ((initial.write .rax initial.kernel.tid).write .rcx rcx).write .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) }) := by
@@ -1508,7 +1508,7 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
     (request : (initial.registers .rsi).setWidth 32 = 0x5413#32)
     (writable : permits initial.kernel Access.writable (initial.registers .rdx) 8 = true) :
     let buffer := initial.registers .rdx
-    Block initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written buffer 8] } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written buffer 8] } (fun final =>
       (∃ rcx r11 bytes,
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes buffer 8 bytes
@@ -1545,7 +1545,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
       permits initial.kernel Access.readable slice.1 slice.2) = true) :
     let slices := iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat
     let total := (slices.map Prod.snd).sum
-    Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ (total = 0 ∨ returned ≠ 0#64)) ∧
         final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
@@ -1594,7 +1594,7 @@ theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initi
     (valid : validMove destination source = true)
     (readable : initial.canRead source = true)
     (writable : initial.canWrite destination = true) :
-    Block initial (destination.changes initial) (· = { initial.writeOperand width destination (initial.readOperand width source) with
+    Block.Progress initial (destination.changes initial) (· = { initial.writeOperand width destination (initial.readOperand width source) with
       status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (writeOperand_except _ _ _ _))
   intro choice
@@ -1639,9 +1639,9 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
     let slices := iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat
     let total := (slices.map Prod.snd).sum
     let unread := (initial.files descriptor).unread
-    Block initial { registers := [.rax, .rcx, .r11]
-                    memory := slices.map fun slice => Internal.Region.written slice.1 slice.2
-                    files := true } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11]
+                             memory := slices.map fun slice => Internal.Region.written slice.1 slice.2
+                             files := true } (fun final =>
       (∃ rcx r11 returned,
         (returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ returned.toNat ≤ unread.length ∧
           (total = 0 ∨ unread = [] ∨ returned ≠ 0#64)) ∧
@@ -1700,7 +1700,7 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initia
     (number : initial.registers .rax = 8#64)
     (file : (initial.registers .rdi).setWidth 32 = descriptor)
     (whence : (initial.registers .rdx).setWidth 32 ≤ 2#32) :
-    Block initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 position moved,
         (initial.files descriptor).seek (initial.registers .rsi).toInt ((initial.registers .rdx).setWidth 32) =
           some (position, moved) ∧
@@ -1741,7 +1741,7 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineSta
     (writable : permits initial.kernel Access.writable (initial.registers .rdx) (initial.registers .rsi).toNat = true) :
     let mask := initial.registers .rdx
     let size := (initial.registers .rsi).toNat
-    Block initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written mask size] } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written mask size] } (fun final =>
       (∃ (rcx r11 : BitVec 64) (written : List (Fin 256)), (written.length ≤ size ∧ ∃ byte ∈ written, byte ≠ 0) ∧
         final = { ((initial.write .rax (BitVec.ofNat 64 written.length)).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes mask size (bytesAt written mask initial.memory)
@@ -1783,7 +1783,7 @@ theorem Contract.sysClose (address : BitVec 64) (initial : MachineState)
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 3#64) :
-    Block initial { registers := [.rax, .rcx, .r11] } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11] } (fun final =>
       (∃ rcx r11,
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) }) ∨
@@ -1813,7 +1813,7 @@ theorem Contract.sysClockGettime (address : BitVec 64) (initial : MachineState)
     (clock : (initial.registers .rdi).setWidth 32 ≤ 7#32)
     (writable : permits initial.kernel Access.writable (initial.registers .rsi) 16 = true) :
     let time := initial.registers .rsi
-    Block initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written time 16] } (fun final =>
+    Block.Progress initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written time 16] } (fun final =>
       ∃ rcx r11 bytes, (readBytes bytes (time + 8#64) 8).toNat < 1000000000 ∧
         final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
           memory := initial.memory.storeBytes time 16 bytes

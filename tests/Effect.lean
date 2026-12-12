@@ -38,13 +38,13 @@ abbrev countdown : Effect where
   ensures _ t := t.status = .running 0x3005 ∧ t.registers .rcx = 0#64
 
 example (s : MachineState) (loaded : s.Holds down) (entry : s.status = .running 0x3000) :
-    Rivet.Block s countdown := by
+    Block s countdown := by
   intro positive
-  refine .loop (fun t => t.status = .running 0x3000 ∧ t.registers .rcx ≠ 0#64)
+  refine Block.loop (fun t => t.status = .running 0x3000 ∧ t.registers .rcx ≠ 0#64)
     (fun t => (t.registers .rcx).toNat) ⟨entry, positive⟩ ?_
   intro t kept inv
   rivet_call pass
-  · exact .done (.inl ⟨⟨by rivet_known, by rivet_known⟩, by rivet_arith [inv.2]⟩)
+  · exact Block.done (.inl ⟨⟨by rivet_known, by rivet_known⟩, by rivet_arith [inv.2]⟩)
   · exact Block.done (.inr ⟨by rivet_known, by rivet_known⟩)
 
 def push := Code.ofBytes 0x4000 [0x53]
@@ -62,12 +62,14 @@ example (stack : Region) : (save stack).from push 0x4000 := by
   rivet_call saved stack (pre := pre)
   exact Block.done
 
+abbrev unchanged : Effect where
+  changes _ _ := {}
+  ensures s t := t = s
+
 example (stack : Region) (s : MachineState) (_loaded : s.Holds push) (_entry : s.status = .running 0x4000)
-    (_writes : s.kernel.Writes stack) : Block s {} (fun t => t = s) := by
+    (_writes : s.kernel.Writes stack) : Block s unchanged := by
+  intro _
   fail_if_success rivet_call saved stack
   exact Block.done rfl
-
-example (s : MachineState) (h : Block s {} (fun t => t = s)) : Block s {} (fun t => t = s) :=
-  h.then fun _ kept post => .done post kept
 
 end Effects
