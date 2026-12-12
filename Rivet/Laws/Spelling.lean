@@ -31,6 +31,10 @@ dsimproc [rivet] natMul ((_ * _ : Nat)) := Nat.reduceMul
 dsimproc [rivet] natDiv ((_ / _ : Nat)) := Nat.reduceDiv
 dsimproc [rivet] natMod ((_ % _ : Nat)) := Nat.reduceMod
 dsimproc [rivet] natPow ((_ ^ _ : Nat)) := Nat.reducePow
+dsimproc [rivet] natMin (min (_ : Nat) _) := fun e => do
+  let_expr Min.min _ _ x y := e | return .continue
+  let (some x, some y) := (← Lean.Meta.getNatValue? x, ← Lean.Meta.getNatValue? y) | return .continue
+  return .done (Lean.toExpr (min x y))
 -- A comparison of two literals is decided; nothing else is rearranged, which is `lia`'s work.
 simproc [rivet] natLe ((_ : Nat) ≤ _) := fun e => do
   let_expr LE.le _ _ x y := e | return .continue
@@ -42,6 +46,10 @@ simproc [rivet] natEq ((_ : Nat) = _) := fun e => do
   Lean.Meta.Simp.evalPropStep e (x = y)
 attribute [rivet] Int.cast_ofNat_Int
 dsimproc [rivet] intAdd ((_ + _ : Int)) := Int.reduceAdd
+dsimproc [rivet] intSub ((_ - _ : Int)) := Int.reduceSub
+dsimproc [rivet] intMul ((_ * _ : Int)) := Int.reduceMul
+dsimproc [rivet] intBEq ((_ : Int) == _) := Int.reduceBEq
+dsimproc [rivet] intBNe ((_ : Int) != _) := Int.reduceBNe
 dsimproc [rivet] intPow ((_ ^ _ : Int)) := Int.reducePow
 dsimproc [rivet] intToNat (Int.toNat _) := Int.reduceToNat
 simproc [rivet] intLe ((_ : Int) ≤ _) := Int.reduceLE
@@ -60,9 +68,21 @@ dsimproc [rivet] wordShiftLeft' ((_ <<< _ : BitVec _)) := BitVec.reduceHShiftLef
 dsimproc [rivet] wordShiftRight ((_ >>> _ : BitVec _)) := BitVec.reduceHShiftRight
 dsimproc [rivet] wordShiftRight' ((_ >>> _ : BitVec _)) := BitVec.reduceHShiftRight'
 dsimproc [rivet] wordSshiftRight (BitVec.sshiftRight _ _) := BitVec.reduceSShiftRight
+dsimproc [rivet] wordRotateLeft (BitVec.rotateLeft _ _) := BitVec.reduceRotateLeft
+dsimproc [rivet] wordRotateRight (BitVec.rotateRight _ _) := BitVec.reduceRotateRight
+dsimproc [rivet] wordGetLsb (BitVec.getLsbD _ _) := BitVec.reduceGetLsb
+dsimproc [rivet] wordGetMsb (BitVec.getMsbD _ _) := BitVec.reduceGetMsb
+dsimproc [rivet] wordClz (BitVec.clz _) := BitVec.reduceClz
+dsimproc [rivet] wordCtz (BitVec.ctz _) := fun e => do
+  let_expr BitVec.ctz _ v := e | return .continue
+  let some ⟨_, value⟩ ← Lean.Meta.getBitVecValue? v | return .continue
+  return .done (Lean.toExpr value.ctz)
 dsimproc [rivet] wordExtract (BitVec.extractLsb' _ _ _) := BitVec.reduceExtractLsb'
 dsimproc [rivet] wordAppend ((_ ++ _ : BitVec _)) := BitVec.reduceAppend
 dsimproc [rivet] wordSetWidth (BitVec.setWidth _ _) := BitVec.reduceSetWidth
+dsimproc [rivet] wordSignExtend (BitVec.signExtend _ _) := BitVec.reduceSignExtend
+dsimproc [rivet] wordBEq ((_ : BitVec _) == _) := BitVec.reduceBEq
+dsimproc [rivet] wordBNe ((_ : BitVec _) != _) := BitVec.reduceBNe
 simproc [rivet] wordEq ((_ : BitVec _) = _) := BitVec.reduceEq
 simproc [rivet] wordLt ((_ : BitVec _) < _) := BitVec.reduceLT
 simproc [rivet] wordLe ((_ : BitVec _) ≤ _) := BitVec.reduceLE
@@ -72,6 +92,30 @@ dsimproc [rivet] wordMsb (BitVec.msb _) := fun e => do
   let_expr BitVec.msb _ v := e | return .continue
   let some ⟨_, value⟩ ← Lean.Meta.getBitVecValue? v | return .continue
   return .done (Lean.toExpr value.msb)
+
+-- Keep symbolic overflow intact for the signed comparison rules below.
+private meta def wordOverflow (op : {w : Nat} → BitVec w → BitVec w → Bool) :
+    Lean.Meta.Simp.DSimproc := fun e => do
+  let some ⟨w, x⟩ ← Lean.Meta.getBitVecValue? e.appFn!.appArg! | return .continue
+  let some ⟨v, y⟩ ← Lean.Meta.getBitVecValue? e.appArg! | return .continue
+  if h : v = w then return .done (Lean.toExpr (op x (h ▸ y)))
+  return .continue
+
+dsimproc [rivet] wordSaddOverflow (BitVec.saddOverflow _ _) := wordOverflow BitVec.saddOverflow
+dsimproc [rivet] wordSsubOverflow (BitVec.ssubOverflow _ _) := wordOverflow BitVec.ssubOverflow
+
+-- Flag expressions can also be raw Booleans, before a branch tests them.
+private meta def boolBin (op : Bool → Bool → Bool) : Lean.Meta.Simp.DSimproc := fun e => do
+  let some x := (Lean.Meta.Sym.getBoolValue? e.appFn!.appArg!).run | return .continue
+  let some y := (Lean.Meta.Sym.getBoolValue? e.appArg!).run | return .continue
+  return .done (Lean.toExpr (op x y))
+
+dsimproc [rivet] boolAnd (_ && _) := boolBin Bool.and
+dsimproc [rivet] boolOr (_ || _) := boolBin Bool.or
+dsimproc [rivet] boolBEq ((_ : Bool) == _) := boolBin (· == ·)
+dsimproc [rivet] boolBNe ((_ : Bool) != _) := boolBin (· != ·)
+attribute [rivet] Bool.not_true Bool.not_false
+
 attribute [rivet] BitVec.extractLsb'_eq_self
 
 -- A byte register below bit 8 is its parent shifted by zero.
