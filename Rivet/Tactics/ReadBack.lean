@@ -390,6 +390,13 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
     if shown.isAppOf ``Region.Has then
       return some (← addMessageContext m!"{indentExpr shown}\nis not placed: no hypothesis `r.Has q n` has its pointer. \
         Prove the place, from one you have (`placed.part`) or from its two bounds, and give it.{notes}")
+    if shown.isAppOf ``Region.Apart then
+      return some (← addMessageContext m!"{indentExpr shown}\nis not known apart: no hypothesis says two regions that \
+        hold these are apart. State it: for memory `mmap` or `brk` returned, `mapped.free.apart writes`; from a \
+        bound, `unfold Region.Apart` then `rivet_arith [h]`.{notes}")
+    if (← whnfR shown).isAppOf ``Kernel.All then
+      return some (← addMessageContext m!"{indentExpr shown}\nis not known: no hypothesis gives this permission for a \
+        region that holds this one, in this kernel or one the steps lead from. State it.{notes}")
     let reason ← stops scope shown
     unless (← reason.format).isEmpty do
       return some (← addMessageContext m!"{indentExpr shown}\nA read in it stopped short of the block's start.{reason}{notes}")
