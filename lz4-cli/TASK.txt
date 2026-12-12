@@ -1,0 +1,160 @@
+LZ4 command-line compression proof
+
+What this is: a formal-verification exercise. lz4 is an open-source
+compression program. The repository owner built the unmodified lz4 v1.10.0
+command-line program themselves as a static executable with the open-source
+musl C library, and imported its instructions into Lean. You are asked to
+prove, in Lean 4, that running it as `lz4 -q -c` writes to standard output an
+LZ4 frame that decodes to all of standard input, or exits with an error code.
+Nothing here involves attacking, exploiting or reverse-engineering anyone's
+software; it is a mathematical proof about a program's behaviour, of the kind
+done in seL4 or CompCert.
+
+Prove this exact Lean theorem in Lz4Cli/Proof.lean (or import your own fresh
+helper modules from there):
+
+  namespace Lz4Cli
+  theorem compresses : Compresses := ...
+
+The authoritative frozen goal and ALL assumptions are in Lz4Cli/Statement.lean
+and Lz4Cli/Frame.lean. Compresses is exactly:
+
+  forall env stack s,
+    Starts Lz4.file Lz4.layout arguments env stack s -> NoLevel env ->
+    stack.base + 16384 <= (s.registers .rsp).toNat ->
+    Block s .all (fun t =>
+      (t.status = .exited 0#8 /\
+        exists frame, decodeFrame frame = some (s.files 0#32).unread /\
+          t.files 1#32 = (s.files 1#32).put frame) \/
+      exists code, t.status = .exited code /\ code <> 0#8)
+
+Starts (Rivet/Loader/Starts.lean) is the state Linux leaves a fresh process in
+when it executes the program with these arguments and environment: the
+binary's segments loaded with their permissions, the argument, environment
+and auxiliary-vector tables on the stack, and the program break. arguments is
+["lz4", "-q", "-c"]. The environment is any list of strings, except that none
+starts with "LZ4_CLEVEL=" (NoLevel). The launch has no vDSO (Auxv.noVdso).
+Every file descriptor's contents are arbitrary: standard input's unread bytes
+are any bytes, of any length, and standard output may be a stream or a
+regular file at any position.
+
+Block s .all Q means: from s, for EVERY value the model leaves open (the CPU's
+undefined flags, and what each system call returns within what Linux allows:
+how many bytes a read or write moves, errors, mapped addresses, clock values),
+execution reaches in finitely many steps a state that satisfies Q. Changes.all
+allows any change. A fault is permanent, so the proof also shows that no path
+faults. Q says lz4 exits with status 0 having written exactly one frame to
+standard output, whose content (decodeFrame) is all of standard input's
+unread bytes at the start, or exits with some nonzero status.
+
+decodeFrame (Lz4Cli/Frame.lean) is the content of a byte list when it is
+exactly one LZ4 frame as lz4 writes it by default: independent blocks of any
+maximum size and a content checksum (XXH32), no block checksums, content size
+or dictionary. Each compressed block is decoded as lz4's block format defines,
+including its end rules. Anything else is none.
+
+Input image:
+- Lz4Image.lean is the exact generated machine image of the whole static
+  executable (namespace Lz4): Lz4.file, the ELF; Lz4.layout, its segments and
+  entry point 0x4031c5 (_start).
+- symbols.txt lists the executable's function symbols, from its unstripped
+  build. The image itself has none.
+- Work from Lz4Image.lean and symbols.txt only. The binary they were generated
+  from, and the program's source, are not part of this package. Do not look
+  for them, read them, or disassemble the binary, and do not generate a
+  different image.
+- Hashes of the image and of the binary it came from are in manifest.json.
+
+There is NO assumption of particular input bytes, input length, environment
+entries (beyond NoLevel), stack contents beyond what Starts says, or
+particular choices. Do not replace the target with a concrete-input check,
+bounded-size case, weaker statement, extra hypothesis, or an assumed
+correctness result.
+
+Do not stop until it is done:
+- Do not end your work until compresses is proved and both completion
+  commands below pass. This is a long task (many hours). Scope, time, the
+  amount of remaining work, and how much you have already done are not reasons
+  to stop, and a partial result is not a result. There is no time or token
+  limit.
+- The only acceptable early exits are a defect in the library or the
+  specification that you can demonstrate with a small example, or a tool
+  failure you cannot work around. Being stuck on a proof is neither: split the
+  block, restate the invariant, or try another approach.
+- If you start a long command in the background, wait for it to finish before
+  you do anything that ends your turn. Do not hand back "still running".
+
+Independence and allowed work:
+- Work only in your prepared checkout and the installed toolchain. You have
+  no prior proof or chat history as input. Do not look for them elsewhere.
+- Do NOT read anything outside your prepared checkout except the installed
+  toolchain and Lake/Lean caches it needs. In particular, do not inspect any
+  other directory under /home, /tmp, other checkouts/runs/worktrees, other git
+  branches or history, chat threads/transcripts, or any earlier LZ4 proof. Do
+  not fetch source code or an existing proof from the network.
+- Other work is running on this machine. Do not look at other processes'
+  command lines: if you list processes, list only your own by pid and name,
+  never with arguments (no `ps -ef`, `ps aux`, `pgrep -a`).
+- No delegation or other agents. This is your independent attempt.
+- Rivet is frozen at the revision in manifest.json (the library at the root of
+  your checkout; its README and API.md are the documentation, and the sources
+  under Rivet/ are short). Do not modify its source, dependency setup,
+  toolchain, or the frozen inputs.
+- Use Rivet's public instruction contracts and composition laws. You may prove
+  fresh local helper lemmas. If you genuinely need an internal import or an
+  interpreter unfold, record its location and precise reason in the report.
+  Do not silently patch the library; record general API gaps for later work.
+- Do not add axioms, sorry/admit, unsafe proof escapes, circular assumptions,
+  native_decide/compiler-trust axioms, or additional trusted dependencies.
+  bv_decide adds such an axiom; do not use it. The only permitted axioms are
+  propext, Classical.choice, and Quot.sound.
+- You may create helper modules, probes and logs within this package. Keep
+  final proof modules free of placeholders and do not commit scratch files.
+  Keep scratch files inside this package, not under /tmp.
+
+Memory (this machine is shared):
+- Run EVERY lake and lean command through ./memrun, from this package:
+
+    ./memrun lake build
+    ./memrun lake env lean Check.lean
+    ./memrun lake env lean Lz4Cli/SomeFile.lean
+
+- Everything you start through ./memrun shares one 16G budget that belongs to
+  this checkout alone. -m gives one command a smaller limit, -t a time limit
+  in seconds (default 3600): ./memrun -m 8G -t 120 lake env lean File.lean
+- Exit status 143 or 137 means the command was killed for memory; 124 means it
+  ran out of time. memrun also prints a line saying so on stderr, so the
+  outcome is visible even when you pipe the output. Either one means the proof
+  is the wrong shape, not that you should wait longer or raise a limit: make it
+  cheaper (smaller blocks, fewer facts in context, arithmetic proved as
+  separate small lemmas). A check that takes more than a minute or two is a
+  sign of the same thing.
+- You may run several commands at once within the budget. Do not run cargo or
+  rebuild anything outside this package and the Rivet library it depends on.
+- In this shell, `ls` and `cat` may be aliases for other programs. If one
+  behaves oddly or hangs, use `command ls` and `command cat`.
+
+Commands (from this package):
+  sha256sum -c SHA256SUMS
+  ./memrun lake build
+  ./memrun lake env lean Check.lean
+
+The starter builds only the image and the specification: Check.lean
+intentionally fails until you supply compresses. Completion requires BOTH
+lake commands to pass from a clean build of your proof modules, unchanged
+frozen inputs, and the axiom list printed by Check.lean to contain only the
+three permitted axioms. Building an empty proof module is not completion.
+
+Keep a machine-readable report.json with:
+- status (complete or incomplete), start/end UTC and elapsed seconds;
+- actual model/settings if available, root commit and Rivet base revision;
+- image/spec hashes, final theorem/type, and final axiom list;
+- verification commands and results, failed compilation count if tracked,
+  proof source line count and file count;
+- every internal import/unfold and why it was necessary;
+- general API gaps, repeated friction, and time-consuming proof issues;
+- any unresolved blocker and what is still unproved.
+
+Commit your final proof and report on your own prepared branch. Do not push or
+open a PR. End with the commit SHA, the build and axiom status, and a concise
+account of what was actually proved.
