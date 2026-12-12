@@ -563,16 +563,21 @@ private theorem toNat_beq_zero (value : BitVec w) : (value.toNat == 0) = (value 
   · intro equal; exact BitVec.eq_of_toNat_eq equal
   · intro equal; rw [equal]; rfl
 
-theorem Contract.mul (address : BitVec 64) (source : Reg) (initial : MachineState)
+-- `rdx:rax` is `rax` times the source, signed or not. The carry and overflow flags say whether the
+-- product needed `rdx`; the sign and zero flags are undefined.
+theorem Contract.mul (address : BitVec 64) (signed : Bool) (source : Reg) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
-    (fetched : InstructionAt initial.code address length (.mul source)) :
-    let product := (initial.registers .rax).setWidth 128 * (initial.registers source).setWidth 128
+    (fetched : InstructionAt initial.code address length (.mul signed source)) :
+    let low := initial.registers .rax * initial.registers source
+    let product := if signed then (initial.registers .rax).signExtend 128 * (initial.registers source).signExtend 128
+      else (initial.registers .rax).setWidth 128 * (initial.registers source).setWidth 128
     let high := (product >>> 64).setWidth 64
+    let wide := if signed then product != low.signExtend 128 else high != 0#64
     Block initial { registers := [.rax, .rdx] } (fun final => ∃ sign zero : Bool,
-      final = { (initial.write .rax (initial.registers .rax * initial.registers source)).write .rdx high with
+      final = { (initial.write .rax low).write .rdx high with
         status := .running (address + BitVec.ofNat 64 length)
-        carryFlag := high != 0#64, overflowFlag := high != 0#64, signFlag := sign, zeroFlag := zero }) := by
+        carryFlag := wide, overflowFlag := wide, signFlag := sign, zeroFlag := zero }) := by
   apply Block.of_step (by rintro _ ⟨_, _, rfl⟩; exact except_congr (write_write_except _ _ _ _ _))
   intro choice
   refine ⟨choice.signFlag, choice.zeroFlag, ?_⟩
@@ -788,6 +793,44 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp)
   · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
   · cases operation <;> simp only [toNat_beq_zero] <;> simp [zero, next]
 
+-- The destination rotated by the count, masked as a shift's, modulo its width. A nonzero count sets
+-- the carry to the bit that went around last; a count of 1 sets the overflow flag, and any other
+-- leaves it undefined. The sign and zero flags stay.
+theorem Contract.rotate (address : BitVec 64) (operation : RotateOp)
+    (destination count : Operand) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.rotate operation destination count))
+    (width : Width := match destination.width with
+      | some width => width
+      | none => .qword)
+    (hasWidth : destination.width = some width)
+    (valid : validShift destination count = true) :
+    let amount : Nat := (initial.readOperand .byte count).toNat % if width = .qword then 64 else 32
+    let value := initial.readOperand width destination
+    let result : BitVec width.bits := match operation with
+      | .rol => value.rotateLeft amount
+      | .ror => value.rotateRight amount
+    let carry := match operation with | .rol => result.getLsbD 0 | .ror => result.msb
+    Block initial (destination.changes initial) (fun final => ∃ overflow : Bool,
+      final = { initial.writeOperand width destination result with
+        status := .running (address + BitVec.ofNat 64 length)
+        carryFlag := if amount = 0 then initial.carryFlag else carry
+        overflowFlag := if amount = 0 then initial.overflowFlag else if amount = 1 then
+            (match operation with | .rol => result.msb != carry | .ror => result.msb != result.getMsbD 1)
+          else overflow }) := by
+  apply Block.of_step (by rintro _ ⟨_, rfl⟩; exact except_congr (writeOperand_except _ _ _ _))
+  intro choice
+  refine ⟨choice.overflowFlag, ?_⟩
+  rw [one fetched location choice]
+  simp only [stepOp, valid, ite_true]
+  rw [hasWidth]
+  simp only [Option.getD_some, MachineState.readOperand, MachineState.writeOperand, beq_iff_eq]
+  generalize ((initial.readOperand64 count).setWidth 8).toNat % (if width = .qword then 64 else 32) = amount
+  by_cases zero : amount = 0
+  · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
+  · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
+
 theorem Contract.not (address : BitVec 64) (destination : Operand)
     (initial : MachineState)
     {length : Nat}
@@ -958,19 +1001,22 @@ theorem Contract.jcc (address : BitVec 64) (condition : Condition) (target : Bit
   rw [one fetched location choice]
   rfl
 
-theorem Contract.push (address : BitVec 64) (source : Reg) (initial : MachineState)
+-- The source, a register, a qword in memory or a sign-extended immediate, read before `rsp` moves.
+theorem Contract.push (address : BitVec 64) (source : Operand) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length (.push source))
+    (valid : source.width.getD .qword = .qword)
+    (readable : initial.canRead source = true)
     (writable : permits initial.kernel Access.writable (initial.registers .rsp - 8#64) 8 = true) :
     Block initial { registers := [.rsp], memory := [Internal.Region.written (initial.registers .rsp - 8#64) 8] } (· = {
-      (initial.writeMemory (initial.registers .rsp - 8#64) .qword (initial.registers source)).write
+      (initial.writeMemory (initial.registers .rsp - 8#64) .qword (initial.readOperand .qword source)).write
         .rsp (initial.registers .rsp - 8#64) with status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by rintro _ rfl; exact except_congr (push_except _ _))
   intro choice
   rw [one fetched location choice]
-  simp only [stepOp, writable, ite_true]
-  simp [next, MachineState.write, MachineState.writeMemory]
+  simp only [stepOp, valid, readable, writable, beq_self_eq_true, Bool.and_self, ite_true]
+  simp [next, MachineState.write, MachineState.writeMemory, MachineState.readOperand]
 
 theorem Contract.pop (address : BitVec 64) (destination : Reg) (initial : MachineState)
     {length : Nat}

@@ -74,6 +74,9 @@ dsimproc [rivet] wordMsb (BitVec.msb _) := fun e => do
   return .done (Lean.toExpr value.msb)
 attribute [rivet] BitVec.extractLsb'_eq_self
 
+-- A byte register below bit 8 is its parent shifted by zero.
+attribute [rivet] BitVec.ushiftRight_zero BitVec.shiftLeft_zero
+
 -- Literal displacements: `BitVec.ofInt 64 (-8)` becomes a subtraction of `8#64` before `wordNeg`
 -- evaluates the negation, and a zero displacement is dropped.
 attribute [rivet] BitVec.ofInt_ofNat BitVec.ofInt_neg BitVec.add_neg_eq_sub

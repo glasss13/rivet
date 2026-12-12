@@ -39,7 +39,7 @@ open MachineState Address
       width.bytes := by simp [canWrite]
 
 @[rivet] theorem MachineState.readOperand_reg8 (state : MachineState) (register : Reg8) :
-    state.readOperand .byte (.reg8 register) = (state.registers register.parent).setWidth 8 := by
+    state.readOperand .byte (.reg8 register) = (state.registers register.parent >>> register.offset).setWidth 8 := by
   simp [readOperand, readOperand64]
 @[rivet] theorem MachineState.readOperand_reg16 (state : MachineState) (register : Reg16) :
     state.readOperand .word (.reg16 register) = (state.registers register.parent).setWidth 16 := by
@@ -69,7 +69,8 @@ open MachineState Address
 
 @[rivet] theorem MachineState.writeOperand_reg8 (state : MachineState) (register : Reg8) (value : BitVec 8) :
     state.writeOperand .byte (.reg8 register) value = state.write register.parent
-      ((state.registers register.parent &&& ~~~(255#64)) ||| value.setWidth 64) := by
+      ((state.registers register.parent &&& ~~~(255#64 <<< register.offset)) |||
+        value.setWidth 64 <<< register.offset) := by
   simp [writeOperand, writeOperand64]
 @[rivet] theorem MachineState.writeOperand_reg16 (state : MachineState) (register : Reg16) (value : BitVec 16) :
     state.writeOperand .word (.reg16 register) value = state.write register.parent
@@ -96,9 +97,9 @@ open MachineState Address
     state.writeOperand width (.immediate operand) value = state := by
   simp [writeOperand, writeOperand64]
 
--- Register aliases name their parent: `Reg32.edx.parent` is `.rdx`. Syntax only, so
--- these stay open; they are in the `rivet` set but not the default simp set.
-attribute [rivet] Reg8.parent Reg16.parent Reg32.parent
+-- Register aliases name their parent: `Reg32.edx.parent` is `.rdx`, and `Reg8.ah.offset` is 8.
+-- Syntax only, so these stay open; they are in the `rivet` set but not the default simp set.
+attribute [rivet] Reg8.parent Reg8.offset Reg16.parent Reg32.parent
 
 -- The accumulator as its alias of `rax`: `Width.accumulator .dword` is `.reg32 .eax`.
 attribute [rivet] Width.accumulator
