@@ -47,9 +47,43 @@ theorem Region.at_has (r : Region) (pointer : BitVec 64) (length : Nat) (placed 
   ⟨Nat.le_of_eq (Region.at_base r pointer length placed).symm,
     Nat.le_of_eq (by rw [Region.at_base, Region.at_length])⟩
 
+/-- A slice that fills its parent names exactly the same region. -/
+theorem Region.Has.at_eq_self {r : Region} {p : BitVec 64} {n : Nat}
+    (placed : r.Has p n) (full : r.length = n) : r.at p n placed = r := by
+  have start : p.toNat = r.base := by
+    have := placed.start
+    have := placed.finish
+    omega
+  unfold Region.at
+  simp only [start, ← full]
+
 -- The two memories agree on every byte of the region.
 def Region.Same (r : Region) (earlier later : Memory) : Prop :=
   ∀ address, r.Contains address → earlier address = later address
+
+/-- Inside a write, memory agrees with the source bytes. Apply this to the exact slice
+`r.at pointer size` or to a named region the write fills. See also `Region.Same.storeBytes_apart`. -/
+theorem Region.Same.storeBytes_inside {r : Region} {pointer : BitVec 64} {size : Nat}
+    (placed : r.Has pointer size) (fills : r.length ≤ size) (memory bytes : Memory) :
+    r.Same bytes (memory.storeBytes pointer size bytes) := by
+  intro address inside
+  have := placed.start
+  have := placed.finish
+  unfold Region.Contains at inside
+  exact (ite_eq_left (show pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size by omega)).symm
+
+/-- Apart from a write, memory agrees with the previous memory.
+See also `Region.Same.storeBytes_inside`. -/
+theorem Region.Same.storeBytes_apart {r other : Region} {pointer : BitVec 64} {size : Nat}
+    (placed : other.Has pointer size) (apart : r.Apart other) (memory bytes : Memory) :
+    r.Same memory (memory.storeBytes pointer size bytes) := by
+  intro address inside
+  have := placed.start
+  have := placed.finish
+  unfold Region.Apart at apart
+  unfold Region.Contains at inside
+  have away : ¬ (pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size) := by omega
+  exact (ite_eq_right away).symm
 
 -- Every byte of the region has an access the test allows.
 def Kernel.All (kernel : Kernel) (region : Region) (test : Access → Bool) : Prop :=
@@ -133,6 +167,14 @@ theorem Region.Inside.at (r : Region) (pointer : BitVec 64) (length : Nat) (plac
 theorem Region.Inside.trans {a b c : Region} (first : Region.Inside a b) (second : Region.Inside b c) :
     Region.Inside a c := by
   simp only [Region.Inside] at *; omega
+
+-- A region covered by the parent also lies in a slice which fills the parent.
+theorem Region.Inside.at_of_full_length {inner parent : Region} {pointer : BitVec 64} {size : Nat}
+    (placed : parent.Has pointer size) (fills : parent.length ≤ size) (within : Region.Inside inner parent) :
+    Region.Inside inner (parent.at pointer size placed) := by
+  have := placed.start
+  have := placed.finish
+  rwa [placed.at_eq_self (by omega)]
 
 -- Two regions that start one expression plus literals apart, as words, compared by their numbers: `b`
 -- starts `distance` bytes past `a`. Neither runs past the top of memory, so no wrap is left to ask about.
@@ -282,21 +324,6 @@ theorem inside {inner outer : Region} {earlier later : Memory} (same : outer.Sam
 theorem of_eq {r : Region} {earlier middle later : Memory} (same : later = middle)
     (rest : r.Same earlier middle) : r.Same earlier later := same ▸ rest
 
--- A store placed in a region apart from this one.
-theorem store {r other : Region} {earlier memory : Memory} {pointer : BitVec 64} {size : Nat}
-    (placed : other.Has pointer size) (apart : r.Apart other) (bytes : Memory) (rest : r.Same earlier memory)
-    (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
-    r.Same earlier later := by
-  subst later
-  intro address inside
-  have := placed.start
-  have := placed.finish
-  simp only [Region.Apart] at apart
-  simp only [Region.Contains] at inside
-  have away : ¬ (pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size) := by omega
-  simp only [Memory.storeBytes, away, ↓reduceIte]
-  exact rest address inside
-
 end Region.Same
 
 -- A block leaves alone every byte of a region its change misses.
@@ -400,25 +427,6 @@ theorem Region.Has.cover {r : Region} {pointer inner : BitVec 64} {size less dis
   have := placed.start
   have := placed.finish
   constructor <;> bv_omega
-
-theorem Region.Has.toNat_past {r : Region} {pointer inner : BitVec 64} {size distance : Nat}
-    (placed : r.Has pointer size) (place : inner = pointer + BitVec.ofNat 64 distance)
-    (inside : distance < size) : inner.toNat = pointer.toNat + distance := by
-  subst place
-  have := r.fits
-  have := placed.finish
-  bv_omega
-
--- Two places a literal number of bytes apart, as words, with room for both: their bytes do not meet.
--- It is what `Memory.readSlice_storeBytes_outside` asks, proved by evaluation.
-theorem Region.Has.apart {r other : Region} {pointer stored : BitVec 64} {size length distance : Nat}
-    (read : r.Has pointer size) (store : other.Has stored length)
-    (place : pointer = stored + BitVec.ofNat 64 distance) (after : length ≤ distance) (before : distance + size ≤ 2^64) :
-    RangesApart pointer.toNat (pointer.toNat + size) stored.toNat (stored.toNat + length) := by
-  subst place
-  have := Region.Has.fits read
-  have := Region.Has.fits store
-  bv_omega
 
 end Internal
 

@@ -145,9 +145,7 @@ meta def fills? (known : Array (Expr × Expr)) (r size : Expr) : MetaM (Option E
       return some (mkApp3 (mkConst ``Nat.le_of_eq) whole size proof)
   return none
 
--- Each place that has the access, in scope order, with its region: a place `r.Has q m` with that pointer and
--- size, or one that covers it, the pointer a literal number of bytes past its own, which puts the access
--- in exactly those bytes of `r`, `r.at pointer size`.
+-- Each placement gives the exact slice. `inside?` can follow its parent.
 meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Array (Expr × Expr)) := do
   let pointer ← instantiateMVars pointer
   let size ← instantiateMVars size
@@ -155,17 +153,27 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
   let mut found := #[]
   for (proof, type) in known do
     let_expr Region.Has candidate at_ length := type | continue
-    if (← same at_ pointer) && (← same length size) then found := found.push (candidate, proof); continue
-    let some bytes := bytes? | continue
-    if bytes == 0 then continue
-    let some room := (← getNatValue? length) <|> (← getNatValue? (← whnfR length)) | continue
-    let some (distance, place) ← between? pointer at_ | continue
-    unless distance + bytes ≤ room do continue
-    let cover := mkAppN (mkConst ``Region.Has.cover) #[candidate, at_, pointer, length, size, mkRawNatLit distance,
-      proof, place, leProof (mkRawNatLit (distance + bytes)) length, leProof (mkRawNatLit 1) size]
+    let cover ← if (← same at_ pointer) && (← same length size) then do
+      pure proof
+    else do
+      let some bytes := bytes? | continue
+      if bytes == 0 then continue
+      let some room := (← getNatValue? length) <|> (← getNatValue? (← whnfR length)) | continue
+      let some (distance, place) ← between? pointer at_ | continue
+      unless distance + bytes ≤ room do continue
+      pure <| mkAppN (mkConst ``Region.Has.cover) #[candidate, at_, pointer, length, size, mkRawNatLit distance,
+        proof, place, leProof (mkRawNatLit (distance + bytes)) length, leProof (mkRawNatLit 1) size]
     let args := #[candidate, pointer, size, cover]
     found := found.push (mkAppN (mkConst ``Region.at) args, mkAppN (mkConst ``Region.at_has) args)
   return found
+
+-- Containment in an updated range. A full-length slice can also be known by its parent.
+meta def insideSlice? (known : Array (Expr × Expr)) (r slice : Expr) : MetaM (Option Expr) := do
+  if let some proof ← inside? r slice then return some proof
+  let_expr Region.at parent pointer size placed := slice | return none
+  let some sub ← inside? r parent | return none
+  let some fills ← fills? known parent size | return none
+  return some (mkApp7 (mkConst ``Region.Inside.at_of_full_length) r parent pointer size placed fills sub)
 
 -- `r.Has pointer size`: a place of the access in bytes inside `r`.
 meta def has? (known : Array (Expr × Expr)) (r pointer size : Expr) : MetaM (Option Expr) := do
@@ -226,7 +234,7 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : Me
     if let some holds ← all? known earlier r test then
       return some (mkApp both holds)
     for (q, placed) in ← places known pointer size do
-      let some inside ← inside? r q | continue
+      let some inside ← insideSlice? known r q | continue
       let some fills ← fills? known q size | continue
       return ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_inside)
         #[earlier, q, r, pointer, size, access, test, placed, fills, inside])

@@ -99,10 +99,12 @@ private theorem foldr_littleEndian (value offset size : Nat) :
     rw [shifted, inductionHypothesis (offset + 1), Nat.pow_succ 256 size, Nat.mul_comm _ 256,
       Nat.mod_mul, Nat.pow_succ 256 offset, ← Nat.div_div_eq_div_mul]
 
-private theorem readBytes_littleEndianAt_add (value : BitVec n) (address : BitVec 64) (offset size : Nat)
-    (fits : offset + size ≤ 2^64) :
-    readBytes (littleEndianAt value address) (address + BitVec.ofNat 64 offset) size =
+/-- Read a word from a little-endian encoding at a known byte offset. -/
+theorem readBytes_littleEndianAt (value : BitVec n) (base address : BitVec 64) (offset size : Nat)
+    (place : address = base + BitVec.ofNat 64 offset) (fits : offset + size ≤ 2^64) :
+    readBytes (littleEndianAt value base) address size =
       value.extractLsb' (8 * offset) (8 * size) := by
+  subst address
   apply BitVec.eq_of_toNat_eq
   simp only [readBytes, BitVec.toNat_ofNat, BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
   rw [foldr_bytes (second := fun index => value.toNat / 256^(offset + index) % 256) (fun index bound => by
@@ -120,9 +122,8 @@ theorem Memory.readBytes_stored (memory : Memory) (value : BitVec n)
     (fits : pointer.toNat + size ≤ 2^64) :
     readBytes (memory.storeBytes stored length (littleEndianAt value stored)) pointer size =
       value.extractLsb' (8 * offset) (8 * size) := by
-  rw [readBytes_storeBytes_inside _ _ (by omega) (by omega) fits,
-    show pointer = stored + BitVec.ofNat 64 offset by bv_omega]
-  exact readBytes_littleEndianAt_add value stored offset size (by omega)
+  rw [readBytes_storeBytes_inside _ _ (by omega) (by omega) fits]
+  exact readBytes_littleEndianAt value stored pointer offset size (by bv_omega) (by omega)
 
 private theorem foldr_bytes_lt {byte : Nat → Nat} (offsets : List Nat) (small : ∀ offset, byte offset < 256) :
     offsets.foldr (fun offset value => byte offset + 256 * value) 0 < 256 ^ offsets.length := by

@@ -178,10 +178,20 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
     let places ← w.placements base length
     if places.isEmpty then
       return (memory, none, some (do return (m!"stopped at {← which}which no hypothesis places in a region.", false)))
+    let stored := mkApp4 (mkConst ``Memory.storeBytes) earlier base length bytes
+    let ofStoreEq (source same : Expr) := mkApp6 (mkConst ``Region.Same.of_eq) r source stored memory fact same
     for (other, placed) in places do
       if let some apart ← w.apart r other then
-        return ← next earlier fun first rest => pure (mkAppN (mkConst ``Region.Same.store)
-          #[r, other, first, earlier, base, length, placed, apart, bytes, rest, memory, fact])
+        let same := mkAppN (mkConst ``Rivet.Region.Same.storeBytes_apart)
+          #[r, other, base, length, placed, apart, earlier, bytes]
+        return ← next earlier fun first rest =>
+          pure (mkApp6 (mkConst ``Region.Same.trans) r first earlier memory rest (ofStoreEq earlier same))
+    for (other, placed) in places do
+      let some inside ← Places.insideSlice? (← w.places) r other | continue
+      let some fills ← Places.fills? (← w.places) other length | continue
+      let written := mkApp7 (mkConst ``Rivet.Region.Same.storeBytes_inside) other base length placed fills earlier bytes
+      let same := mkApp6 (mkConst ``Region.Same.inside) r other bytes stored written inside
+      return (bytes, some (ofStoreEq bytes same), none)
     let other := places[0]!.1
     return (memory, none, some (do
       if (← Places.inside? other r).isSome || (← Places.inside? r other).isSome then
@@ -208,38 +218,6 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
         return (m!"{where_}its change lists `{other}`. {← notApart r other}", false)
     if stop.isSome then return (memory, none, stop)
   return (memory, none, none)
-
--- A placed read at a store it did not pass by its region. When the two pointers are a literal number of
--- bytes apart, what the laws ask is evaluated: the read misses the store, or is bytes of the value stored.
-meta partial def Walk.atStore (w : Walk) (region read memory address size : Expr) :
-    MetaM (Option (Expr × Expr)) := do
-  let some (earlier, base, length, bytes, fact) ← store? w.history memory | return none
-  let some (distance, place) ← Places.between? address base | return none
-  let (some bytesRead, some bytesStored) := (← getNatValue? size, ← getNatValue? length) | return none
-  let some (regionStored, placed) := (← w.placements base length)[0]? | return none
-  let renamed (step : Expr) : MetaM Expr := do
-    let motive ← withLocalDeclD `memory (mkConst ``Memory) fun x =>
-      mkLambdaFVars #[x] (mkApp3 (mkConst ``readBytes) x address size)
-    mkEqTrans (← mkCongrArg motive fact) step
-  let offset := mkNatLit distance
-  let endAt := mkNatLit (distance + bytesRead)
-  let fits := mkApp4 (mkConst ``Region.Has.fits) region address size read
-  if bytesStored ≤ distance && distance + bytesRead ≤ 2^64 then
-    let outside := mkAppN (mkConst ``Region.Has.apart) #[region, regionStored, address, base, size, length,
-      offset, read, placed, place, Places.leProof length offset, Places.leProof endAt (mkNatLit (2^64))]
-    let slice := mkAppN (mkConst ``Memory.readSlice_storeBytes_outside)
-      #[earlier, bytes, base, address, length, size, outside, fits]
-    let stored := mkApp4 (mkConst ``Memory.storeBytes) earlier base length bytes
-    let proof := mkApp6 (mkConst ``Rivet.readBytes_congr) stored earlier address address size slice
-    return some (mkApp3 (mkConst ``readBytes) earlier address size, ← renamed proof)
-  unless 0 < bytesRead && distance + bytesRead ≤ bytesStored do return none
-  let_expr littleEndianAt width value anchor := bytes | return none
-  unless anchor == base do return none
-  let start := mkAppN (mkConst ``Region.Has.toNat_past) #[regionStored, base, address, length, offset, placed,
-    place, Places.leProof (mkNatLit (distance + 1)) length]
-  let proof := mkAppN (mkConst ``Memory.readBytes_stored) #[width, earlier, value, base, address, length, size,
-    offset, start, Places.leProof endAt length, fits]
-  return some ((← inferType proof).eq?.get!.2.2, ← renamed proof)
 
 private meta partial def Walk.concreteRead? (w : Walk) (word : Bool) (memory address size : Expr) :
     MetaM (Option (Expr × Expr)) := do
@@ -303,9 +281,14 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
             let eq := mkApp7 (mkConst ``Region.Same.readSlice) r earlier memory same address size placed
             let eq := if word then mkApp6 (mkConst ``Rivet.readBytes_congr) earlier memory address address size eq else eq
             return .visit { expr := mkApp3 sub.getAppFn earlier address size, proof? := some (← mkEqSymm eq) }
-          if word then
-            if let some (value, proof) ← w.atStore r placed memory address size then
-              return .visit { expr := value, proof? := some proof }
+      if word then
+        if let some (width, value, base) := memory.app3? ``littleEndianAt then
+          if let some (distance, place) ← Places.between? address base then
+            if let some n ← getNatValue? size then
+              if distance + n ≤ 2^64 then
+                let proof := mkAppN (mkConst ``readBytes_littleEndianAt) #[width, value, base, address, mkNatLit distance,
+                  size, place, Places.leProof (mkNatLit (distance + n)) (mkNatLit (2^64))]
+                return .visit { expr := (← inferType proof).eq?.get!.2.2, proof? := some proof }
     for (rank, source, lhs, rhs) in w.candidates[bucket sub]?.getD #[] do
       if rank ≥ limit then break
       let mut proof := source

@@ -181,7 +181,6 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
         why := why ++ m!"\nThe files were read back to the nested block that ended in {← describe state}: its change \
           lists the files, and its postcondition does not say what the files are."
       continue
-    let bytes := read.isAppOf ``readBytes
     if let some (memory, address, size) := read.app3? ``readBytes <|> read.app3? ``readSlice then
       if moves history memory then
         match (← scope.placements address size)[0]? with
@@ -194,28 +193,12 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
           if let (final, _, some whyStopped) ← scope.regionStep r memory then
             let (reason, own) ← whyStopped
             why := why ++ m!"\nThe read{indentExpr read}\nplaced in `{r}`, {reason}"
-            if let (true, some (_, base, length, stored, _)) := (own, ← store? history final) then
-              let fromRead := stored.isAppOf ``bytesAt
-              if (← Places.between? address base).isSome then
-                if fromRead then
-                  why := why ++ m!"\nThe store is a `read`'s; Rivet does not read its bytes back. \
-                    Rewrite with its `mₙ_def` and use `Memory.readSlice_stored` \
-                    (or `Memory.readSlice_storeBytes_outside` if the read lies outside it)."
-                else if bytes then
-                  why := why ++ m!"\nThe store holds only some of the read's bytes. Rivet reads back a read wholly outside \
-                    a store or wholly inside it: read the bytes as two such reads."
-                continue
-              if bytes then
-                let number (e : Expr) := mkAppM ``BitVec.toNat #[e]
-                let ends (e n : Expr) := do mkAppM ``HAdd.hAdd #[← number e, n]
-                let misses := mkOr (← mkAppM ``LE.le #[← ends address size, ← number base])
-                  (← mkAppM ``LE.le #[← ends base length, ← number address])
-                let insideAdvice ←
-                  if fromRead then pure m!"or `Memory.readSlice_stored` for the bytes the `read` wrote."
-                  else pure m!"or{indentD m!"{← number address} = {← number base} + offset"}\nfor `Memory.readBytes_stored`."
-                why := why ++ m!"\nRivet compares two pointers into one region only when they are a literal number of bytes apart. \
-                  Place the two in regions that are apart, or prove how they lie and rewrite the read with the law:{indentExpr misses}\n\
-                  for `Memory.readSlice_storeBytes_outside`, {insideAdvice}"
+            if let (true, some (_, _, _, stored, _)) := (own, ← store? history final) then
+              why := why ++ m!"\nA read must be wholly inside the write or apart from it. \
+                If the read crosses a boundary, split it there. For a symbolic range, prove agreement with \
+                `Region.Same.storeBytes_inside` or `Region.Same.storeBytes_apart`."
+              if stored.isAppOf ``bytesAt then
+                why := why ++ m!"\nFor the list of bytes written by `read`, rewrite with `mₙ_def` and use `Memory.readSlice_stored`."
     else if !(history.keptBy read.appArg!).isEmpty then
       why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
         nested block. A change says nothing of them: only the block's postcondition does."
@@ -356,8 +339,8 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       return none
     return some (← addMessageContext m!"{indentExpr (← leaf.getType)}\nFollowing `{r}` back from{indentExpr memory}\n\
       {match stop? with
-        | some (reason, true) => m!"{reason} So `{r}` is not the same across it. Say instead what the store left alone: \
-            a read that misses it, by `Memory.readSlice_storeBytes_outside`."
+        | some (reason, true) => m!"{reason} Prove agreement separately on the written and untouched parts \
+            with `Region.Same.storeBytes_inside` and `Region.Same.storeBytes_apart`."
         | some (reason, false) => reason
         | none => m!"ended at{indentExpr final}\nwhich is not the memory asked for."}")
   if let some (left, right) := type.app2? ``Or then
