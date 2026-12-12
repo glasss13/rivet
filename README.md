@@ -91,6 +91,47 @@ proves its preconditions the same way (`add_body` asks for its code and its entr
 from the state it ends in, with its postcondition and what it left alone. A precondition it
 cannot prove is an error at the call naming it; give it by name, `rivet_call f a (room := …)`.
 
+## Reusing a block
+
+Name an `Effect` when several blocks should satisfy the same contract. For example, these
+two implementations both increment RAX. A caller that needs the carry flag preserved
+would have to ask for that explicitly in `ensures`.
+
+```lean
+module
+import Rivet
+open Rivet
+
+abbrev increment : Effect where
+  changes _ _ := { registers := [.rax] }
+  ensures s t := t.registers .rax = s.registers .rax + 1#64
+
+def pair := Code.ofBytes 0x1000
+  [0x48, 0xff, 0xc0,        -- inc rax
+   0x48, 0x83, 0xc0, 0x01]  -- add rax, 1
+
+theorem first : increment.at pair 0x1000 0x1003 := by rivet_verify
+theorem second : increment.at pair 0x1003 0x1007 := by rivet_verify
+
+abbrev addTwo (exit : BitVec 64) : Effect where
+  changes _ _ := { registers := [.rax] }
+  ensures s t := t.status = .running exit ∧ t.registers .rax = s.registers .rax + 2#64
+
+theorem pair_correct (s : MachineState) (loaded : s.Holds pair) (entry : s.status = .running 0x1000) :
+    Block s (addTwo 0x1007) := by
+  intro _
+  rivet_call first
+  rivet_call second
+  exact Block.done
+```
+
+`increment.at` adds the code, entry and exit addresses to the effect. `rivet_verify`
+steps to the exit and checks the result with `Block.done`. The caller combines the
+proofs with `rivet_call`. Its own effect specifies the exit directly. The `intro _`
+introduces the effect's precondition, which defaults to `True`.
+
+## Importing a binary
+
 To work on a real binary, import a static ELF executable:
 
 ```sh

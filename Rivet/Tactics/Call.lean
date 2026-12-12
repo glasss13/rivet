@@ -13,17 +13,17 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
 @[tactic rivetCall] meta partial def evalRivetCall : Tactic := fun stx => withMainContext <| reporting m!"rivet_call" do
   let main ← getMainGoal
   let pending := (← getGoals).tail
-  let goalArgs := (← whnfR (← main.getType)).getAppArgs
+  let goalArgs := (← blockGoal "rivet_call" main).getAppArgs
   let positional := stx[2].getArgs.filter (·.getKind != ``Lean.Parser.Term.namedArgument)
   let named := stx[2].getArgs.filter (·.getKind == ``Lean.Parser.Term.namedArgument)
   let head : TSyntax `term := ⟨stx[1]⟩
   let applied ← if positional.isEmpty then pure head else `($head $(positional.map (⟨·⟩))*)
   let given ← Tactic.elabTerm applied none (mayPostpone := true)
   let type ← whnfR (← inferType given)
-  let names := type.getForallBinderNames.toArray
   let (holes, _, result) ← forallMetaTelescopeReducing type
+  let names ← holes.mapM fun hole => return (← hole.mvarId!.getDecl).userName
   let result ← whnfR result
-  unless result.isAppOfArity ``Block 4 do throwError "rivet_call: not a block:{indentExpr result}"
+  unless result.isAppOfArity ``Changes.Block 4 do throwError "rivet_call: not a block:{indentExpr result}"
   unless ← isDefEq (result.getArg! 3) goalArgs[3]! do
     throwError "rivet_call: the block{indentExpr result}\ndoes not start at the current state `{goalArgs[3]!}`"
   for argument in named do
@@ -56,7 +56,7 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
     withLocalDeclD (← name "") (mkConst ``MachineState) fun next => do
     withLocalDeclD (← name "_kept") (mkApp3 (mkConst ``MachineState.Except) next args[0]! args[1]!) fun kept => do
     withLocalDeclD postName (args[2]!.beta #[next]) fun post => do
-      let target := mkApp4 (mkConst ``Block) goalArgs[0]! goalArgs[1]! goalArgs[2]! next
+      let target := mkApp4 (mkConst ``Changes.Block) goalArgs[0]! goalArgs[1]! goalArgs[2]! next
       let rest ← mkFreshExprSyntheticOpaqueMVar target (← main.getTag)
       main.assign (← mkAppM ``Block.then #[call, ← mkLambdaFVars #[next, kept, post] rest])
       (← ways rest.mvarId! post.fvarId! postName).filterMapM fun (goal, post) => goal.withContext do

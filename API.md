@@ -14,9 +14,49 @@ open Rivet
 - `module` stops Lean from unfolding model internals (preventing slowness and recursion-limit hits).
 - Never use `bv_decide` (introduces `Lean.ofReduceBool`). Avoid raw `omega`/`bv_omega` inside `Block` proofs (unbudgeted and reads the full context; use `rivet_arith`, or extract a small standalone lemma).
 
+## Effects
+
+`Block s effect` packages the precondition, allowed changes and postcondition of a block.
+Use `abbrev` so read-back can see the fields. The starting state and the proof of
+`requires` are available when naming memory regions in `changes`.
+
+```lean
+abbrev saveRbx (stack : Region) : Effect where
+  requires s := s.kernel.Writes stack ∧ stack.Has (s.registers .rsp - 8#64) 8
+  changes s h := { registers := [.rsp], memory := [stack.at (s.registers .rsp - 8#64) 8 h.2] }
+  ensures s t := t.registers .rsp = s.registers .rsp - 8#64 ∧
+    readBytes t.memory (t.registers .rsp) 8 = s.registers .rbx
+```
+
+- Start a proof of `Block s e` with `intro pre`. The remaining goal is the ordinary
+  `Block s (e.changes s pre) (e.ensures s)`. The frame stays relative to `s`.
+  For fixed changes write `changes _ _ := ...`. The default precondition is `True`.
+- `e.from code entry` means `Block s e` for every `s` holding `code` and running at
+  `entry`. Use `intro s loaded pc pre` for a manual proof. State the desired final
+  status in `ensures`. Flags and status are outside the frame, and a block can take zero steps.
+- `e.at code entry exit` additionally requires the final status to be `.running exit`.
+- `e.branch code head exit stop` describes one pass. Both paths must establish the
+  effect. When `stop s` holds on entry the pass reaches `exit`, otherwise it returns to
+  `head`. Use `Block.loop` to prove termination of the whole loop.
+- `rivet_call` uses any of these theorems. It checks `e.requires` at the call site.
+  Pass `(pre := proof)` to supply that proof explicitly.
+- The original `Block s changes post` and `Block s changes post current` forms still
+  work. The two declarations behind the overloaded name are `Effect.Block` and
+  `Changes.Block`.
+
 ## Tactics
 
 Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluations. Add a rewrite with `@[rivet]` or use `attribute [local rivet] BitVec.toNat_signExtend` within a section. Rewrite toward one consistent form and leave arithmetic reasoning to `rivet_arith`.
+
+### `rivet_verify`
+
+- `rivet_verify` proves an `e.at` goal by introducing the arguments, running
+  `rivet_step to` the concrete exit and closing with `Block.done`.
+- `rivet_verify step` executes a single instruction, including a return with a dynamic target.
+- `rivet_verify branch addr` steps to the conditional jump at `addr`, splits it,
+  then checks the taken path against the left disjunct (back edge) and fallthrough
+  against the right (exit). For a different layout or extra reasoning, use
+  `rivet_step` and `Block.done` directly.
 
 ### `rivet_step`
 - Forms: `rivet_step`, `rivet_step as t`, `rivet_step if h`, `rivet_step as t if h`, `rivet_step to <addr>`, `rivet_step to <addr> as t`.

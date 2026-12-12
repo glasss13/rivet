@@ -40,11 +40,13 @@ private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState
 -- From `current`, for every choice of what a step does not determine, execution reaches in finitely many steps a
 -- state that is `start` except for `changes` and satisfies `post`. A contract is stated from its start
 -- (`current` is `start`); while stepping through it, `current` is the state reached so far.
-structure Block (start : MachineState) (changes : Changes) (post : MachineState → Prop)
+structure Changes.Block (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
   private mk ::
   private allChoices : ∀ choices : ArbitraryChoices, ∃ final,
     (∃ steps, execute steps current choices = final) ∧ final.Except start changes ∧ post final
+
+export Changes (Block)
 
 -- `t.Except s c`, the code aside: what an instruction's writes leave alone. That the code of `t` is the
 -- code of `s` is the step's to say, of every instruction at once.
@@ -102,5 +104,38 @@ theorem Block.loop {t : MachineState} {c : Changes} {exit : MachineState → Pro
       match outcome with
       | .inl ⟨again, smaller⟩ => ih (measure next) (eq ▸ smaller) next rfl kept again
       | .inr out => Block.done out kept
+
+-- Preserve `.done` and `inner.then` when Lean resolves the name from the execution proof.
+namespace Changes.Block
+export Rivet.Block (done «then» thenStep loop)
+end Changes.Block
+
+/-- A contract independent of a particular implementation. The initial state and its
+precondition determine which registers and regions may differ on exit. -/
+structure Effect where
+  requires : MachineState → Prop := fun _ => True
+  changes : ∀ s, «requires» s → Changes
+  ensures : MachineState → MachineState → Prop
+
+/-- Discharge the precondition once, before stepping. The frame and postcondition
+stay relative to the original state throughout the proof. -/
+abbrev Effect.Block (start : MachineState) (effect : Effect) : Prop :=
+  ∀ pre : effect.requires start, Changes.Block start (effect.changes start pre) (effect.ensures start)
+
+export Effect (Block)
+
+/-- The effect includes its own exit condition, for example a return address. -/
+def Effect.from (e : Effect) (code : Code) (entry : BitVec 64) : Prop :=
+  ∀ (s : MachineState) (_loaded : s.Holds code) (_pc : s.status = .running entry), Block s e
+
+/-- Bind a reusable effect to code with a fixed exit. -/
+def Effect.at (e : Effect) (code : Code) (entry exit : BitVec 64) : Prop :=
+  Effect.from { e with ensures := fun s t => t.status = .running exit ∧ e.ensures s t } code entry
+
+/-- One pass. The predicate on the starting state selects the exit or the back edge. -/
+def Effect.branch (e : Effect) (code : Code) (head exit : BitVec 64) (stop : MachineState → Prop) : Prop :=
+  Effect.from { e with ensures := fun s t =>
+    (¬ stop s ∧ t.status = .running head ∧ e.ensures s t) ∨
+    (stop s ∧ t.status = .running exit ∧ e.ensures s t) } code head
 
 end Rivet

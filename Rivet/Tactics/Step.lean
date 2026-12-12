@@ -20,13 +20,18 @@ meta def reporting {α} (doing : MessageData) (tactic : TacticM α) : TacticM α
     if error.isMaxRecDepth then throwError "{doing}: it reached Lean's recursion limit."
     throw error
 
+meta def blockGoal (tactic : String) (goal : MVarId) : MetaM Expr := do
+  let type ← whnfR (← instantiateMVars (← goal.getType))
+  if type.isForall then
+    throwError "{tactic}: introduce the remaining hypotheses first. For `Block s effect`, use `intro pre`."
+  unless type.isAppOfArity ``Changes.Block 4 do
+    throwError "{tactic}: goal is not a `Block`"
+  return type
+
 namespace Step
 
 private meta def currentState (goal : MVarId) : MetaM Expr := do
-  let type ← whnfR (← instantiateMVars (← goal.getType))
-  unless type.isAppOfArity ``Block 4 do
-    throwError "rivet_step: goal is not a `Block`"
-  let state := type.getArg! 3
+  let state := (← blockGoal "rivet_step" goal).getArg! 3
   unless state.isFVar do throwError "rivet_step: the current state must be a variable"
   return state
 
@@ -177,13 +182,13 @@ private meta def sequenceRule (name : Name) : MetaM Expr := do
     let levels := contract.levelParams.map Level.param
     forallTelescope contract.type fun args block => do
       let block ← whnfR block
-      unless block.isAppOfArity ``Block 4 do throwError "rivet_step: unexpected contract type {block}"
-      forallBoundedTelescope (← inferType (mkConst ``Block)) (some 3) fun outer _ => do
+      unless block.isAppOfArity ``Changes.Block 4 do throwError "rivet_step: unexpected contract type {block}"
+      forallBoundedTelescope (← inferType (mkConst ``Changes.Block)) (some 3) fun outer _ => do
         let step := mkAppN (mkConst ``Block.thenStep) #[outer[0]!, block.getArg! 0, block.getArg! 1,
           outer[1]!, block.getArg! 2, outer[2]!, mkAppN (mkConst name levels) args]
         let rest ← mkFreshExprSyntheticOpaqueMVar (← inferType step).bindingDomain!
         let (locals, goal) ← rest.mvarId!.introN 3 [`rivet_next, `rivet_fact_code, `post]
-        let target := mkAppN (mkConst ``Block) (outer.push block.appArg!)
+        let target := mkAppN (mkConst ``Changes.Block) (outer.push block.appArg!)
         let (body, type, _) ← continuations (mkApp step rest) target (← outcomes goal locals[2]!)
         let value ← mkLambdaFVars (outer ++ args) body
         addDecl <| .thmDecl {
