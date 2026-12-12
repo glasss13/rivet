@@ -208,6 +208,11 @@ fn starts(
             .find(|entry| entry.0 == key)
             .map_or(0, |entry| entry.1)
     };
+    require!(
+        !auxv.iter().any(|&(key, _)| key == 33),
+        "auxv.noVdso: AT_SYSINFO_EHDR is {:#x}",
+        auxv_value(33)
+    );
     let phoff = u64::from_le_bytes(file[32..40].try_into().unwrap());
     let phnum = u16::from_le_bytes(file[56..58].try_into().unwrap()) as u64;
     if let Some((first, rest)) = layout.segments.split_first()
@@ -316,6 +321,23 @@ pub fn check(
         .collect::<Result<Vec<_>, _>>()?;
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
     let mut child = TracedChild::start(&program, &args, &env, stdin)?;
+    // Linux maps a vDSO and names it in auxv as AT_SYSINFO_EHDR (33). `Starts` describes a launch
+    // without one, as under `vdso=0`, so the entry becomes AT_IGNORE (1) and libc makes the syscall.
+    let stack = File::options()
+        .read(true)
+        .write(true)
+        .open(format!("/proc/{}/mem", child.pid))?;
+    let mut pair = ptrace::getregs(child.pid)?.rsp + 8 * (args.len() + env.len() + 4) as u64;
+    loop {
+        let mut key = [0; 8];
+        stack.read_exact_at(&mut key, pair)?;
+        match u64::from_le_bytes(key) {
+            0 => break,
+            33 => stack.write_all_at(&1u64.to_le_bytes(), pair)?,
+            _ => (),
+        }
+        pair += 16;
+    }
     let (mappings, start_break) =
         match starts(&layout, &file, &expected_args, &expected_env, child.pid)? {
             Ok(started) => started,

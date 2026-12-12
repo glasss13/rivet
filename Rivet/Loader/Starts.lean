@@ -21,6 +21,7 @@ structure Auxv (file : Exe) (layout : Layout) (base : BitVec 64) (stack : Region
     readBytes memory (base + BitVec.ofNat 64 (16 * i)) 8 = entries[i].1 ∧
     readBytes memory (base + BitVec.ofNat 64 (16 * i + 8)) 8 = entries[i].2
   distinct : (entries.map Prod.fst).Nodup
+  noVdso : 33#64 ∉ entries.map Prod.fst
   nullKey : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length)) 8 = 0#64
   nullValue : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length + 8)) 8 = 0#64
   phdr : ∀ addr, file.phdr layout = some addr → auxvValue entries 3#64 = addr
