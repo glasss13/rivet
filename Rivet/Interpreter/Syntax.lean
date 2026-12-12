@@ -33,6 +33,7 @@ def Reg32.parent : Reg32 → Reg
 
 inductive Reg8 where
   | al | bl | cl | dl | sil | dil | bpl | spl | r8l | r9l | r10l | r11l | r12l | r13l | r14l | r15l
+  | ah | bh | ch | dh
   deriving DecidableEq
 def Reg8.parent : Reg8 → Reg
   | .al => .rax
@@ -51,6 +52,14 @@ def Reg8.parent : Reg8 → Reg
   | .r13l => .r13
   | .r14l => .r14
   | .r15l => .r15
+  | .ah => .rax
+  | .bh => .rbx
+  | .ch => .rcx
+  | .dh => .rdx
+-- The lowest bit of its parent a byte register is: `ah` is bits 8 to 15 of `rax`.
+def Reg8.offset : Reg8 → Nat
+  | .ah | .bh | .ch | .dh => 8
+  | _ => 0
 inductive Reg16 where
   | ax | bx | cx | dx | si | di | bp | sp | r8w | r9w | r10w | r11w | r12w | r13w | r14w | r15w
   deriving DecidableEq
@@ -147,7 +156,7 @@ def validBinary (operation : BinaryOp) (destination source : Operand) : Bool :=
 
 inductive Condition where
   | equal | notEqual | below | aboveOrEqual | belowOrEqual | above | sign | notSign
-  | less | greaterOrEqual | lessOrEqual | greater
+  | less | greaterOrEqual | lessOrEqual | greater | overflow | notOverflow
   deriving DecidableEq
 
 def validConditionalMove (destination source : Operand) : Bool :=
@@ -165,7 +174,11 @@ inductive ShiftOp where
   | shl | shr | sar
   deriving DecidableEq
 
--- A register shifted by an immediate or by `cl`.
+inductive RotateOp where
+  | rol | ror
+  deriving DecidableEq
+
+-- A register shifted or rotated by an immediate or by `cl`.
 def validShift (destination count : Operand) : Bool :=
   (match destination with | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ => true | _ => false) &&
     match count with | .immediate _ | .reg8 .cl => true | _ => false
@@ -205,8 +218,9 @@ inductive Op where
   | movsx (destination source : Operand)
   | mov (destination source : Operand)
   | shift (operation : ShiftOp) (destination count : Operand)
+  | rotate (operation : RotateOp) (destination count : Operand)
   | imul (destination source : Operand) (immediate : Option Int)
-  | mul (source : Reg)
+  | mul (signed : Bool) (source : Reg)
   | div (source : Operand)
   | tzcnt (destination source : Operand)
   | bsr (destination source : Operand)
@@ -220,7 +234,7 @@ inductive Op where
   | jcc (condition : Condition) (target : BitVec 64)
   | setcc (condition : Condition) (destination : Operand)
   | cmovcc (condition : Condition) (destination source : Operand)
-  | push (source : Reg)
+  | push (source : Operand)
   | pop (destination : Reg)
   | call (target : Operand)
   | ret

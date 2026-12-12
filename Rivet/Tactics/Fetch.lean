@@ -31,6 +31,7 @@ deriving instance ToExpr for Operand
 deriving instance ToExpr for Condition
 deriving instance ToExpr for BinaryOp
 deriving instance ToExpr for ShiftOp
+deriving instance ToExpr for RotateOp
 deriving instance ToExpr for Xmm
 deriving instance ToExpr for XmmOp
 deriving instance ToExpr for Op
