@@ -1,0 +1,15 @@
+{
+  "rivet_revision": "c2b17d9065a6f6fb3cddd5b7f5fece75110f43e9",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "source": "lz4 v1.10.0 command-line program (lib/lz4.c, lz4hc.c, lz4frame.c, xxhash.c, programs/*.c), unmodified, with musl 1.2.6; gcc 11.5.0 through musl-gcc -O2 -DLZ4IO_MULTITHREAD=0 -ffunction-sections -fdata-sections -static -no-pie -Wl,-z,noexecstack -Wl,--gc-sections; stripped",
+  "elf_sha256": "05b9b1d33021826a3f3e073965cf74b1152ffc4ce0b3ea9f3825a8fbf6843f3c",
+  "imported_image_sha256": "cdbc21f849fcdae51a4117c79198fdaabfb23195ce7efc807244e4a509b40e97",
+  "entry": "0x4031c5",
+  "goal": "Lz4Cli.compresses : Lz4Cli.Compresses",
+  "meaning": "Every modeled launch of lz4 -q -c under Starts, NoLevel and 16 KiB stack headroom exits nonzero or satisfies Returned and Flush. At successful main return, sent plus buffered output decodes to the original stdin. Musl exits zero after delivering the remainder or after a final stdout writev error, which must leave the error flag set and exactly the undelivered suffix missing.",
+  "permitted_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ]
+}
