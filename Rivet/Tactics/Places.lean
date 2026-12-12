@@ -7,7 +7,7 @@ public meta import Lean
 -- are a literal number of bytes apart, and so are two regions that start at them. Two ranges are asked one
 -- thing: is one inside the other, or are they apart? A pointer is placed by a hypothesis `r.Has q n`, or a
 -- region where it starts. What the kernel allows a region is a hypothesis, or an access it set; two regions are
--- apart by a hypothesis, or when the kernel holds one free and the other mapped.
+-- apart by a hypothesis.
 public section
 namespace Rivet.Internal
 open Lean Meta
@@ -186,13 +186,9 @@ meta def decided? (law : Expr) : MetaM (Option Expr) := do
 meta def equals (access : Expr) : MetaM Expr :=
   withLocalDeclD `a (mkConst ``Access) fun a => do mkLambdaFVars #[a] (← mkAppM ``BEq.beq #[a, access])
 
-mutual
-
 -- `r.Apart other`: compare literal offsets and lengths, use a hypothesis about enclosing regions
--- in either order, find an empty region, or use the kernel's free and mapped permissions.
--- `visiting` are the pairs asked already on the way here.
-meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visiting : List (Expr × Expr) := []) :
-    MetaM (Option Expr) := do
+-- in either order, or find an empty region.
+meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option Expr) := do
   let test i n j m := let distance := (j + (2^64 - i)) % 2^64; n ≤ distance && distance + m ≤ 2^64
   if let some proof ← compareRanges r other ``Region.Apart.of_start test then
     return some proof
@@ -207,29 +203,12 @@ meta partial def apart? (known : Array (Expr × Expr)) (r other : Expr) (visitin
     if let some proof ← fills? known a (mkRawNatLit 0) then
       let apart := mkApp3 (mkConst ``Region.Apart.of_empty) a b proof
       return some (if flip then mkApp3 (mkConst ``Region.Apart.symm) a b apart else apart)
-  if visiting.any fun (a, b) => (a == r && b == other) || (a == other && b == r) then return none
-  let visiting := (r, other) :: visiting
-  let free ← equals (mkConst ``Access.unmapped)
-  let mapped := mkConst ``Access.mapped
-  for (proof, type) in known do
-    let_expr Kernel.All kernel region given := type | continue
-    for (a, b, flip) in [(r, other, false), (other, r, true)] do
-      let some inside ← inside? a region | continue
-      let holds := mkApp6 (mkConst ``Kernel.All.inside) kernel a region given proof inside
-      let empty? ← if ← same given free then pure (some holds)
-        else decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, a, given, free, holds])
-      let some empty := empty? | continue
-      let some mappedHolds ← all? known kernel b mapped visiting | continue
-      let some apart ← decided? (mkAppN (mkConst ``Region.Apart.of_free) #[kernel, a, b, mapped, empty, mappedHolds])
-        | continue
-      return some (if flip then mkApp3 (mkConst ``Region.Apart.symm) a b apart else apart)
   return none
 
 -- `kernel.All r test`: a hypothesis about a region `r` lies in, with a test that implies this one; or past
 -- `setBreak`, which keeps every access; or past `setAccess`, when the access itself passes the test and
 -- `earlier` does, or on a region `r` lies in or is apart from.
-meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (visiting : List (Expr × Expr) := []) :
-    MetaM (Option Expr) := do
+meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : MetaM (Option Expr) := do
   let kernel ← instantiateMVars kernel
   for (proof, type) in known do
     let_expr Kernel.All other region given := type | continue
@@ -240,11 +219,11 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (vis
     if let some weaker ← decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, r, given, test, holds]) then
       return some weaker
   if let some (earlier, target) := kernel.app2? ``Kernel.setBreak then
-    return (← all? known earlier r test visiting).map
+    return (← all? known earlier r test).map
       (mkAppN (mkConst ``Kernel.All.setBreak) #[earlier, r, test, target, ·])
   let_expr Kernel.setAccess earlier pointer size access := kernel | return none
   if let some both ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_both) #[earlier, r, pointer, size, access, test]) then
-    if let some holds ← all? known earlier r test visiting then
+    if let some holds ← all? known earlier r test then
       return some (mkApp both holds)
     for (q, placed) in ← places known pointer size do
       let some inside ← inside? r q | continue
@@ -254,12 +233,10 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) (vis
     return none
   for (q, placed) in ← places known pointer size do
     if (← inside? r q).isSome then return none
-    let some apart ← apart? known r q visiting | continue
-    let some holds ← all? known earlier r test visiting | continue
+    let some apart ← apart? known r q | continue
+    let some holds ← all? known earlier r test | continue
     return some (mkAppN (mkConst ``Kernel.All.setAccess_apart) #[earlier, q, r, pointer, size, access, test, placed, apart, holds])
   return none
-
-end
 
 -- For an error only: the regions named in scope, by a place, a permission or apartness.
 meta def named (known : Array (Expr × Expr)) : MetaM MessageData := do

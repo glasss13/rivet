@@ -74,6 +74,21 @@ structure Kernel.Mapped (kernel : Kernel) (region : Region) (base : BitVec 64) (
   length : region.length = size
   free : kernel.Free region
 
+theorem Kernel.Free.apart {kernel : Kernel} {free other : Region} {test : Access → Bool}
+    (isFree : kernel.Free free) (holds : kernel.All other test)
+    (unmapped : test .unmapped = false := by decide) : free.Apart other := by
+  have := free.fits
+  have := other.fits
+  refine Classical.byContradiction fun meet => ?_
+  simp only [Region.Apart] at meet
+  have inFree : free.Contains (BitVec.ofNat 64 (max free.base other.base)) := by
+    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
+  have inOther : other.Contains (BitVec.ofNat 64 (max free.base other.base)) := by
+    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
+  have := isFree _ inFree
+  have := holds _ inOther
+  simp_all
+
 theorem Region.Has.part {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
     {inner : BitVec 64} {less : Nat} (start : pointer.toNat ≤ inner.toNat)
     (finish : inner.toNat + less ≤ pointer.toNat + size) : r.Has inner less :=
@@ -205,22 +220,6 @@ theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : B
 
 theorem Kernel.All.setBreak {kernel : Kernel} {r : Region} {test : Access → Bool} {target : BitVec 64}
     (holds : kernel.All r test) : (kernel.setBreak target).All r test := holds
-
--- No byte of a free region is a byte of one whose every byte has an access the test allows of none.
-theorem Region.Apart.of_free {kernel : Kernel} {a b : Region} {test : Access → Bool} (free : kernel.Free a)
-    (holds : kernel.All b test) (unmapped : test .unmapped = false) :
-    a.Apart b := by
-  have := a.fits
-  have := b.fits
-  refine Classical.byContradiction fun meet => ?_
-  simp only [Region.Apart] at meet
-  have inA : a.Contains (BitVec.ofNat 64 (max a.base b.base)) := by
-    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
-  have inB : b.Contains (BitVec.ofNat 64 (max a.base b.base)) := by
-    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
-  have := free _ inA
-  have := holds _ inB
-  simp_all
 
 theorem Kernel.setAccess_overwrite (kernel : Kernel) (pointer : BitVec 64) (size : Nat) (first second : Access) :
     (kernel.setAccess pointer size first).setAccess pointer size second = kernel.setAccess pointer size second := by
