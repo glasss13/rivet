@@ -768,6 +768,24 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             else 0xffffffffffffffea#64
           next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
       else { state with status := .fault }
+    -- Linux `close`, number 3: returns 0, or fails (`-EBADF` when the descriptor is not open). The
+    -- model keeps no record of which descriptors are open: every call on a descriptor may fail, so
+    -- one on a closed descriptor is among what it allows.
+    else if state.registers .rax == 3#64 then
+      let returned := if choice.returned == 0#64 || syscallError choice.returned then choice.returned
+        else 0xfffffffffffffff7#64
+      next nextAddress (((state.write .rax returned).write .rcx choice.rcx).write .r11 choice.r11)
+    -- Linux `clock_gettime`, number 228, of a clock Linux always has, 0 to 7 (`CLOCK_REALTIME` to
+    -- `CLOCK_BOOTTIME`): some time in the 16-byte `struct timespec` at `rsi`, its nanoseconds below a
+    -- second. An unwritable one faults, as for `read`.
+    else if state.registers .rax == 228#64 then
+      let time := state.registers .rsi
+      if (state.registers .rdi).setWidth 32 ≤ 7#32 && permits state.kernel Access.writable time 16 then
+        let bytes := if (readBytes choice.bytes (time + 8#64) 8).toNat < 1000000000 then choice.bytes
+          else fun _ => 0
+        next nextAddress { ((state.write .rax 0#64).write .rcx choice.rcx).write .r11 choice.r11 with
+          memory := state.memory.storeBytes time 16 bytes }
+      else { state with status := .fault }
     else { state with status := .fault }
 
 def MachineState.code (state : MachineState) : Code := fun address =>

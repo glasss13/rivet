@@ -51,6 +51,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
 -- tag of the goal where it succeeds.
 meta def syscalls : List (Nat × String × Name × Option Name) :=
   [(0, "read", ``Rivet.Contract.sysRead, some `read), (1, "write", ``Rivet.Contract.sysWrite, some `written),
+    (3, "close", ``Rivet.Contract.sysClose, some `closed),
     (8, "lseek", ``Rivet.Contract.sysLseek, some `sought), (9, "mmap", ``Rivet.Contract.sysMmap, some `mapped),
     (10, "mprotect", ``Rivet.Contract.sysMprotect, some `reprotected),
     (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped), (12, "brk", ``Rivet.Contract.sysBrk, some `moved),
@@ -59,6 +60,7 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
     (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, none),
     (204, "sched_getaffinity", ``Rivet.Contract.sysSchedGetaffinity, some `affinity),
     (218, "set_tid_address", ``Rivet.Contract.sysSetTidAddress, none),
+    (228, "clock_gettime", ``Rivet.Contract.sysClockGettime, none),
     (231, "exit_group", ``Rivet.Contract.sysExitGroup, none)]
 
 -- The instructions whose contract ends in `if c then … else …`: what each is, and the tags of the

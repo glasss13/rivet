@@ -11,7 +11,7 @@ import all Rivet.Laws.Block
 -- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
 -- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysBrk`, `Contract.sysArchPrctl`,
 -- `Contract.sysSetTidAddress`, `Contract.sysIoctl`, `Contract.sysReadv`, `Contract.sysWritev`,
--- `Contract.sysLseek` or `Contract.sysSchedGetaffinity`.
+-- `Contract.sysLseek`, `Contract.sysSchedGetaffinity`, `Contract.sysClose` or `Contract.sysClockGettime`.
 @[expose] public section
 namespace Rivet
 
@@ -1774,5 +1774,60 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineSta
   by_cases failed : syscallError choice.returned = true
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffea#64, by decide, by simp [failed]⟩
+
+-- Linux closes the descriptor and returns 0, or fails (`-EBADF` when it is not open). The model keeps
+-- no record of which descriptors are open: every call on a descriptor may fail, so one on a closed
+-- descriptor is among what it allows.
+theorem Contract.sysClose (address : BitVec 64) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 3#64) :
+    Block initial { registers := [.rax, .rcx, .r11] } (fun final =>
+      (∃ rcx r11,
+        final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64) ∧
+        final = { ((initial.write .rax returned).write .rcx rcx).write .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) <;> exact fun code =>
+      ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl, fun _ _ _ _ _ => rfl,
+        fun _ _ => rfl, fun _ _ => rfl, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  simp only [stepOp, number, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  by_cases zero : choice.returned = 0#64
+  · exact .inl ⟨choice.rcx, choice.r11, by simp [zero]⟩
+  by_cases failed : syscallError choice.returned = true
+  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [zero, failed]⟩
+  · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by decide, by simp [zero, failed]⟩
+
+-- A clock Linux always has, 0 to 7 (`CLOCK_REALTIME` to `CLOCK_BOOTTIME`): Linux writes some time to
+-- the 16-byte `struct timespec` at `rsi`, its nanoseconds below a second, and returns 0.
+theorem Contract.sysClockGettime (address : BitVec 64) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 228#64)
+    (clock : (initial.registers .rdi).setWidth 32 ≤ 7#32)
+    (writable : permits initial.kernel Access.writable (initial.registers .rsi) 16 = true) :
+    let time := initial.registers .rsi
+    Block initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written time 16] } (fun final =>
+      ∃ rcx r11 bytes, (readBytes bytes (time + 8#64) 8).toNat < 1000000000 ∧
+        final = { ((initial.write .rax 0#64).write .rcx rcx).write .r11 r11 with
+          memory := initial.memory.storeBytes time 16 bytes
+          status := .running (address + BitVec.ofNat 64 length) }) := by
+  apply Block.of_step (by
+    rintro _ ⟨_, _, _, _, rfl⟩
+    exact fun code => ⟨fun _ _ out => by simp_all [MachineState.write], fun _ _ _ => rfl,
+      (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  simp only [stepOp, number, clock, writable, next, BitVec.reduceBEq, Bool.false_eq_true, decide_true,
+    Bool.and_self, ↓reduceIte]
+  by_cases small : (readBytes choice.bytes (initial.registers .rsi + 8#64) 8).toNat < 1000000000
+  · exact ⟨choice.rcx, choice.r11, choice.bytes, small, by simp [small]⟩
+  · exact ⟨choice.rcx, choice.r11, fun _ => 0, by simp [readBytes, List.range_succ], by simp [small]⟩
 
 end Rivet
