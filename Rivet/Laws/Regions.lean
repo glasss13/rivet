@@ -368,7 +368,7 @@ theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointe
   have := misses _ member
   have := placed.start
   have := placed.finish
-  rw [Rivet.readBytes_congr (Memory.readSlice_storeBytes_outside _ _ (by omega) fits)]
+  rw [Rivet.readSlice_eq_iff_readBytes.mp (readSlice_storeBytes_apart _ _ (by omega) fits)]
   exact rest address length misses fits
 
 -- A nested block whose change this one covers.

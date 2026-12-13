@@ -198,7 +198,8 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
                 If the read crosses a boundary, split it there. For a symbolic range, prove agreement with \
                 `Region.Same.storeBytes_inside` or `Region.Same.storeBytes_apart`."
               if stored.isAppOf ``bytesAt then
-                why := why ++ m!"\nFor the list of bytes written by `read`, rewrite with `mₙ_def` and use `Memory.readSlice_stored`."
+                why := why ++ m!"\nFor the list of bytes written by `read`, rewrite with `mₙ_def`, then use \
+                  `readSlice_storeBytes_inside` followed by `readSlice_bytesAt`."
     else if !(history.keptBy read.appArg!).isEmpty then
       why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
         nested block. A change says nothing of them: only the block's postcondition does."

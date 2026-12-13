@@ -279,7 +279,9 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
         for (r, placed) in ← w.placements address size do
           if let (earlier, some same) ← w.region r memory then
             let eq := mkApp7 (mkConst ``Region.Same.readSlice) r earlier memory same address size placed
-            let eq := if word then mkApp6 (mkConst ``Rivet.readBytes_congr) earlier memory address address size eq else eq
+            let eq ← if word then
+              mkAppM ``Iff.mp #[mkApp5 (mkConst ``Rivet.readSlice_eq_iff_readBytes) earlier memory address address size, eq]
+            else pure eq
             return .visit { expr := mkApp3 sub.getAppFn earlier address size, proof? := some (← mkEqSymm eq) }
       if word then
         if let some (width, value, base) := memory.app3? ``littleEndianAt then
