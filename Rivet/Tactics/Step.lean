@@ -22,8 +22,11 @@ meta def reporting {α} (doing : MessageData) (tactic : TacticM α) : TacticM α
 
 meta def blockGoal (tactic : String) (goal : MVarId) : MetaM Expr := do
   let type ← whnfR (← instantiateMVars (← goal.getType))
-  if type.isForall then
-    throwError "{tactic}: introduce the remaining hypotheses first. For `Block entry effect`, use `intro s atEntry pre`."
+  if type.isAppOf ``Block then
+    throwError "{tactic}: introduce the block's state and hypotheses first with `intro s entry pre`."
+  if type.isForall && type.getForallBody.isAppOf ``Internal.Reaches then
+    let names := type.getForallBinderNames
+    throwError "{tactic}: introduce the remaining block hypotheses first with `intro {String.intercalate " " (names.map toString)}`."
   unless type.isAppOfArity ``Internal.Reaches 4 do
     throwError "{tactic}: goal is not a `Block`"
   return type
@@ -206,11 +209,16 @@ meta def noAddress (tactic : String) (state : Expr) : MetaM MessageData := do
       if rhs.isAppOfArity ``ExecutionStatus.exited 1 then
         return m!"{tactic}: the program has exited:{indentExpr part}\nNothing runs after that. End the block: \
           `exact Block.done`."
+      if rhs.isConstOf ``ExecutionStatus.fault then
+        return m!"{tactic}: `{state}` has faulted. No instruction can run. Check the block's postcondition."
       let some address := rhs.app1? ``ExecutionStatus.running | continue
-      return m!"{tactic}: `{state}` is at{indentExpr address}\nwhich is not a literal address. After `ret` it is \
-        the return address read from the stack, and after an indirect `jmp` or `call` the target read from its \
-        operand: say where that is, \
-        `have : {state}.status = .running <address> := by rivet_known`."
+      return m!"{tactic}: I could not evaluate the address{indentExpr address}\n\
+        Prove `{state}.status = .running <concrete address>` before stepping."
+  for decl in ← getLCtx do
+    if let some (t, _, _) := decl.type.app3? ``MachineState.SameExcept then
+      if t == state then
+        return m!"{tactic}: I could not find a running address for `{state}` after the call. \
+          Expose the endpoint in the block's postcondition, for example with `Effect.endingAt`."
   return m!"{tactic}: no hypothesis `{state}.status = .running <address>`"
 
 private meta def currentPc (state : Expr) : TacticM (Option (Expr × Nat × Expr)) := do
@@ -352,10 +360,10 @@ private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : 
   let known ← scope.places
   let places ← scope.placements pointer size
   let some (first, _) := places[0]?
-    | throwError "rivet_step: the access `{tag}` of {at_} is not placed. State its place before this step, \
+    | throwError "rivet_step: the access `{tag}` of {at_} could not be placed. Prove its placement before this step, \
         from one you have (`placed.subrange`) or from its two bounds:\
         {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) pointer size)}\nfor the region `r` it lies in; \
-        `r.Has p r.length` places every part of `r`. {← Places.named known}{← scope.notes asked pointer}"
+        `r.Has p r.length` places every part of `r`. {← Places.nearby known pointer}{← scope.notes asked pointer}"
   for (region, placed) in places do
     let some holds ← Places.all? known kernel region test | continue
     return ← granted (mkApp7 (mkConst ``Kernel.All.permits) kernel region test pointer size holds placed)
@@ -420,7 +428,7 @@ private meta def Step.writeTheorems : MetaM SimpTheorems :=
 
 open Step in
 private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named? condition? : Option Name)
-    (target? : Option Nat := none) : TacticM Bool := withMainContext do
+    (target? : Option Nat := none) (advanced := false) : TacticM Bool := withMainContext do
   let old ← currentState (← getMainGoal)
   let some (written, pc, location) ← currentPc old | throwError (← noAddress "rivet_step" old)
   reporting m!"rivet_step, at the instruction at 0x{Fetch.hex pc}" do
@@ -430,20 +438,25 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     let status := mkApp (mkConst ``MachineState.status) old
     pure (address, ← mkExpectedTypeHint location (← mkEq status (mkApp (mkConst ``ExecutionStatus.running) address)))
   let mainGoal ← getMainGoal
-  let (operation, instructionProof) ← fetch scope old address pc
+  let (operation, instructionProof) ← try fetch scope old address pc catch error =>
+    let some target := target? | throw error
+    throwError "{error.toMessageData}\nThe requested endpoint was 0x{Fetch.hex target}."
   let (name, operands) ← contractFor scope old pc operation
   -- A step that splits the proof in two says so.
   let branch? := branches.find? (·.1 == name)
   let call? : Option (String × Name) := syscalls.findSome? fun (_, call, contract, tag?) =>
     if contract == name then tag?.map (call, ·) else none
+  let splitHint (yes no : Name) :=
+    let before := if advanced then m!"`rivet_step to 0x{Fetch.hex pc}`, then " else m!""
+    let step := match named?, target? with
+      | some name, none => m!"`rivet_step as {name} if h`"
+      | _, _ => m!"`rivet_step if h`"
+    m!"Use {before}{step}. The cases are `{yes}` and `{no}`."
   if let (some (call, tag), none) := (call?, condition?) then
-    throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`, a `{call}`. \
-      Step it with `rivet_step if h`: it splits the proof in two, `{tag}` and `failed`."
+    throwError "rivet_step: the `{call}` syscall at 0x{Fetch.hex pc} may fail.\n{splitHint tag `failed}"
   if let some condition := condition? then
     unless branch?.isSome || call?.isSome do
-      throwError "rivet_step: `if {condition}` names a branch condition, and the instruction at \
-        0x{Fetch.hex pc} is neither a conditional jump, `cmpxchg`, `bsr`, `rep stos`, `rep movs` nor a system call \
-        that may fail"
+      throwError "rivet_step: `{operation}` at 0x{Fetch.hex pc} does not branch. Remove `if {condition}`."
   -- 1. The contract, with side conditions as goals; discharge what we can.
   let mut unsolved : Array MVarId := #[]
   -- Goals left open by earlier steps (unproved side conditions) stay open, after ours.
@@ -479,8 +492,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
         decidedBranch? := some (Lean.mkLambda `h .default test (← mkEqMP (← walked.getProof' test) (.bvar 0)))
       else
         throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
-          decided:{indentExpr walked.expr}\nStep it with `rivet_step if h`: it splits the proof in two, \
-          `{yes}` and `{no}`, with its condition as `h` in each."
+          decided:{indentExpr walked.expr}\n{splitHint yes no}"
     else test? := some test
   -- 2. Continue from the successor, its preserved code, and the instruction postcondition.
   mainGoal.assign proof
@@ -579,8 +591,8 @@ syntax (name := rivetStepTo) "rivet_step" &" to " term (" as " ident)? : tactic
 -- branch or fallible system call stops it, as a bare step does.
 open Step in
 @[tactic rivetStepTo] meta def Step.evalRivetStepTo : Tactic := fun stx => withMainContext do
-  let some target ← Fetch.addressValue? (← Term.elabTermAndSynthesize stx[2] (mkApp (mkConst ``BitVec) (mkNatLit 64)))
-    | throwError "rivet_step to: `{stx[2]}` is not an address"
+  let some target ← Fetch.addressValue? (← withoutRecover <| Term.elabTermAndSynthesize stx[2] (mkApp (mkConst ``BitVec) (mkNatLit 64)))
+    | throwError "rivet_step to: expected a concrete address, could not evaluate `{stx[2]}`"
   let named? := if stx[3].getNumArgs > 0 then some stx[3][1].getId else none
   let goal ← getMainGoal
   let state ← currentState goal
@@ -592,7 +604,7 @@ open Step in
   let writes ← writeTheorems
   let mut scope ← ReadBack.Walk.make goal
   repeat
-    if ← run scope writes named? none (some target) then
+    if ← run scope writes named? none (some target) ((← getMainGoal) != goal) then
       return ← closeStep goal ((← getGoals).filter (!pending.contains ·)).toArray
     scope ← ReadBack.Walk.make (← getMainGoal) (prior? := some scope)
 

@@ -246,13 +246,21 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : Me
     return some (mkAppN (mkConst ``Kernel.All.setAccess_apart) #[earlier, q, r, pointer, size, access, test, placed, apart, holds])
   return none
 
--- For an error only: the regions named in scope, by a place, a permission or apartness.
-meta def named (known : Array (Expr × Expr)) : MetaM MessageData := do
+-- Prefer a placement at the requested pointer to a list of unrelated regions.
+meta def nearby (known : Array (Expr × Expr)) (pointer : Expr) : MetaM MessageData := do
+  let mut nearby := #[]
+  for (_, type) in known do
+    let_expr Region.Has _ p _ := type | continue
+    if ← same pointer p then nearby := nearby.push type
+    if nearby.size == 3 then break
+  unless nearby.isEmpty do
+    return m!"Placements at this pointer include {MessageData.joinSep (nearby.toList.map fun h => m!"`{h}`") ", "}."
   let mut found : Array Expr := #[]
   for r in known.flatMap (regions ·.2) do
     unless ← found.anyM (same · r) do found := found.push r
-  if found.isEmpty then return m!"No region is named in scope."
-  return m!"The regions named in scope: {MessageData.joinSep (found.toList.map fun r => m!"`{r}`") ", "}."
+    if found.size == 3 then break
+  if found.isEmpty then return m!"I found no named region."
+  return m!"Regions in scope include {MessageData.joinSep (found.toList.map fun r => m!"`{r}`") ", "}."
 
 end Places
 

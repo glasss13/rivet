@@ -23,7 +23,7 @@ meta partial def listItems (list : Expr) : MetaM (Array Expr) := do
   let list ← whnfD list
   if list.isAppOfArity ``List.nil 1 then return #[]
   if list.isAppOfArity ``List.cons 3 then return #[list.getArg! 1] ++ (← listItems (list.getArg! 2))
-  throwError "a change lists its registers and regions one by one; this is not such a list:{indentExpr list}"
+  throwError "automatic framing could not enumerate this change list:{indentExpr list}"
 
 -- A read of a register or a vector register: where a change lists such registers, and the law that a
 -- block keeps the ones its change does not list.
@@ -36,7 +36,7 @@ meta def registerFile? (read : Expr) : Option (Name × Name) :=
 meta def changedRegisters (c : Expr) (listed : Name := ``Changes.registers) : MetaM (Array Name) := do
   (← listItems (mkApp (mkConst listed) c)).mapM fun register => do
     let some name := (← whnfD register).constName?
-      | throwError "a change names its registers; this is not a register name:{indentExpr register}"
+      | throwError "automatic framing needs a concrete register here:{indentExpr register}"
     return name
 
 -- What the block did, read from the context once: what each step says of the state it ends in, and what
