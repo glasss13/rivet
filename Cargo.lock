@@ -211,6 +211,7 @@ dependencies = [
  "clap",
  "iced-x86",
  "nix",
+ "rivet-import",
  "serde",
  "serde_json",
  "subprocess",

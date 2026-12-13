@@ -82,7 +82,7 @@ fn evaluate(
         .stdin(serde_json::to_vec(&request)?)
         .stdout(Redirection::Pipe)
         .start()
-        .context("starting Lean model")?;
+        .with_context(|| format!("starting Lean model {}", model.display()))?;
 
     let process = job.processes[0].clone();
     // The model reads back every writable byte after every step.
@@ -109,14 +109,17 @@ fn run(args: Arguments) -> Result<u8> {
             .args(["build", "model"])
             .stdin(Stdio::null())
             .current_dir(root)
-            .status()?
+            .status()
+            .with_context(|| format!("starting lake build model in {}", root.display()))?
             .success(),
         "Lean model build failed"
     );
 
     let mut stdin = vec![];
     if !std::io::stdin().is_terminal() {
-        std::io::stdin().read_to_end(&mut stdin)?;
+        std::io::stdin()
+            .read_to_end(&mut stdin)
+            .context("reading standard input")?;
     }
     let (program, program_args) = args.command.split_first().unwrap();
     Ok(

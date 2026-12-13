@@ -3,7 +3,7 @@ use crate::{
     evaluate,
     native::{self, Access, Action, Mapping, Status, TracedChild},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{sys::ptrace, unistd::Pid};
 use serde::Deserialize;
@@ -124,7 +124,7 @@ fn starts(
     );
     require!(
         permissions == "rw-",
-        "stackWrites: the stack is {permissions}"
+        "stackWritable: the stack is {permissions}, expected rw-"
     );
     require!(
         stack.start % 4096 == 0 && stack.end % 4096 == 0,
@@ -295,16 +295,34 @@ pub fn check(
     max_steps: usize,
     rlimit_as: Option<u64>,
 ) -> Result<Result<String, String>> {
-    let file = fs::read(path)?;
+    let file = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let layout = Command::new(model)
         .arg(path)
         .stderr(Stdio::inherit())
-        .output()?;
-    let layout: Option<Layout> =
-        serde_json::from_slice(&layout.stdout).context("reading the layout from Lean")?;
+        .output()
+        .with_context(|| {
+            format!(
+                "starting {} to read the layout of {}",
+                model.display(),
+                path.display()
+            )
+        })?;
+    ensure!(
+        layout.status.success(),
+        "Lean layout process for {} failed ({})",
+        path.display(),
+        layout.status
+    );
+    let layout: Option<Layout> = serde_json::from_slice(&layout.stdout)
+        .with_context(|| format!("invalid Lean layout response for {}", path.display()))?;
     let Some(layout) = layout else {
+        // Lean decides acceptance. Consult the importer only to explain a rejection.
+        let reason = match rivet_import::layout(&file) {
+            Err(error) => format!("the importer reports {error}"),
+            Ok(_) => "the importer accepted the same file".to_owned(),
+        };
         return Ok(Err(format!(
-            "UNSUPPORTED: Exe.layout rejects {}",
+            "UNSUPPORTED: Exe.layout rejects {} ({reason})",
             path.display()
         )));
     };
@@ -320,7 +338,8 @@ pub fn check(
         .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
         .collect::<Result<Vec<_>, _>>()?;
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
-    let mut child = TracedChild::start(&program, &args, &env, stdin)?;
+    let mut child = TracedChild::start(&program, &args, &env, stdin)
+        .with_context(|| format!("starting {}", path.display()))?;
     // Linux maps a vDSO and names it in auxv as AT_SYSINFO_EHDR (33). `Starts` describes a launch
     // without one, as under `vdso=0`, so the entry becomes AT_IGNORE (1) and libc makes the syscall.
     let stack = File::options()

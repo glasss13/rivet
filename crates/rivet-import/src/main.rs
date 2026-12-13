@@ -1,4 +1,3 @@
-mod elf;
 mod emit;
 
 use anyhow::{Context, Result};
@@ -18,14 +17,22 @@ struct Arguments {
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    let bytes = fs::read(&args.input).context("reading ELF file")?;
-    let layout = elf::layout(&bytes)?;
+    let bytes =
+        fs::read(&args.input).with_context(|| format!("reading {}", args.input.display()))?;
+    let layout = rivet_import::layout(&bytes)
+        .with_context(|| format!("importing {}", args.input.display()))?;
     let namespace = args
         .namespace
         .as_deref()
         .or_else(|| args.input.file_stem()?.to_str())
-        .context("input has no UTF-8 stem, specify --namespace")?;
+        .with_context(|| {
+            format!(
+                "{} has no UTF-8 stem, specify --namespace",
+                args.input.display()
+            )
+        })?;
     let source = emit::module(&bytes, &layout, namespace)?;
-    fs::write(&args.output, source).context("writing Lean module")?;
+    fs::write(&args.output, source)
+        .with_context(|| format!("writing {}", args.output.display()))?;
     Ok(())
 }
