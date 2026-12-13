@@ -14,6 +14,33 @@ open Rivet
 - `module` stops Lean from unfolding model internals (preventing slowness and recursion-limit hits).
 - Never use `bv_decide` (introduces `Lean.ofReduceBool`). Avoid raw `omega`/`bv_omega` inside `Block` proofs (unbudgeted and reads the full context; use `rivet_arith`, or extract a small standalone lemma).
 
+## Effects
+
+`Block entry e` asserts that execution from any state satisfying `entry` realizes the
+effect `e` whenever its precondition holds.
+Use `abbrev` so read-back can see the fields. The starting state and the proof of
+`requires` are available when naming memory regions in `changes`.
+
+```lean
+abbrev saveRbx (stack : Region) : Effect where
+  requires s := s.kernel.Writes stack ∧ stack.Has (s.registers .rsp - 8#64) 8
+  changes s h := { registers := [.rsp], memory := [stack.at (s.registers .rsp - 8#64) 8 h.2] }
+  ensures s t := t.registers .rsp = s.registers .rsp - 8#64 ∧
+    readBytes t.memory (t.registers .rsp) 8 = s.registers .rbx
+```
+
+- `entry : MachineState → Prop` can be `code.at pc`, a user-defined invariant, or
+  `Starts file layout args env stack`. The predicate `code.at pc s` means
+  `s.Holds code ∧ s.status = .running pc`.
+- Start a proof with `intro s start pre`. Here `start : entry s` and `pre : e.requires s`.
+  The original state determines `e.changes s pre` and `e.ensures s` throughout the proof.
+  For fixed changes write `changes _ _ := ...`. The default precondition is `True`.
+- `Block (code.at pc) (e.endingAt exit)` adds `t.status = .running exit` to the
+  postcondition. For a return or multiple exits, state the final status directly in
+  `ensures`. Flags and status are outside the frame. A block can take zero steps.
+- `rivet_call` checks both the entry and the precondition at the current state.
+  Use `(_entry := proof)` or `(pre := proof)` to supply either explicitly.
+
 ## Tactics
 
 Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluations. Add a rewrite with `@[rivet]` or use `attribute [local rivet] BitVec.toNat_signExtend` within a section. Rewrite toward one consistent form and leave arithmetic reasoning to `rivet_arith`.
@@ -44,8 +71,9 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 - Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.at_base`.
 
 ### Closing & composing blocks
-- `exact Block.done` (proves `Q` and `t.Except s c` via `rivet_known`), `exact Block.done proofOfQ` (`t.Except` still automatic).
-- `Block.then (c₁ := c) (P := P) inner fun u kept post => ...` and `Block.loop inv measure holds body`.
+- `exact Block.done` proves the postcondition and the frame via `rivet_known`. With `exact Block.done proof`, supply the postcondition yourself.
+- Given `inner : Block P e`, `start : P t` and `pre : e.requires t`, use `Block.then (inner t start pre) fun u kept post => ...` to compose by hand.
+- Use `Block.loop inv measure holds body` for a loop.
 - Multi-line `Changes` fields must start in the same column, or Lean reports `expected '}'`.
 
 ## Read-Back & Regions

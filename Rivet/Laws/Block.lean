@@ -40,7 +40,7 @@ private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState
 -- From `current`, for every choice of what a step does not determine, execution reaches in finitely many steps a
 -- state that is `start` except for `changes` and satisfies `post`. A contract is stated from its start
 -- (`current` is `start`); while stepping through it, `current` is the state reached so far.
-structure Block (start : MachineState) (changes : Changes) (post : MachineState → Prop)
+structure Internal.Reaches (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
   private mk ::
   private allChoices : ∀ choices : ArbitraryChoices, ∃ final,
@@ -54,7 +54,7 @@ private abbrev MachineState.ExceptCode (t s : MachineState) (c : Changes) : Prop
 private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
     (kept : ∀ final, post final → final.ExceptCode initial c)
     (transition : ∀ choice, post (step initial choice)) :
-    Block initial c post :=
+    Internal.Reaches initial c post :=
   ⟨fun choices => ⟨step initial (choices 0), ⟨1, by rw [execute_succ, execute_zero]⟩,
     kept _ (transition (choices 0)) (Internal.MachineState.code_step initial _), transition (choices 0)⟩⟩
 
@@ -62,15 +62,15 @@ private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
 -- `done` proves `Q` and the change by reading `t` back to `s`, unless given proofs.
 
 theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
-    (holds : Q t := by rivet_known) (kept : t.Except s c := by rivet_known) : Block s c Q t :=
+    (holds : Q t := by rivet_known) (kept : t.Except s c := by rivet_known) : Internal.Reaches s c Q t :=
   ⟨fun choices => ⟨t, ⟨0, execute_zero t choices⟩, kept, holds⟩⟩
 
 -- A nested block from `t` (whose own start is `t₀`, usually `t`), then the rest of this block from
 -- every state it can end in, knowing what the nested block left alone. The nested block may change
 -- anything on the way: only this block's end is compared with its start.
 theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
-    (inner : Block t₀ c₁ P t) (rest : ∀ next, next.Except t₀ c₁ → P next → Block s c Q next) :
-    Block s c Q t := by
+    (inner : Internal.Reaches t₀ c₁ P t) (rest : ∀ next, next.Except t₀ c₁ → P next → Internal.Reaches s c Q next) :
+    Internal.Reaches s c Q t := by
   constructor
   intro choices
   obtain ⟨middle, ⟨earlier, rfl⟩, kept, holds⟩ := inner.allChoices choices
@@ -80,8 +80,8 @@ theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineSt
 -- An instruction's postcondition describes its successor completely. Of its frame, the walk
 -- only needs the equality linking the code of the two states.
 theorem Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
-    (step : Block t c₁ P) (rest : ∀ next, next.code = t.code → P next → Block s c Q next) :
-    Block s c Q t :=
+    (step : Internal.Reaches t c₁ P) (rest : ∀ next, next.code = t.code → P next → Internal.Reaches s c Q next) :
+    Internal.Reaches s c Q t :=
   Block.then step fun next kept => rest next kept.sameCode
 
 -- A loop whose head is `t`, as a block of its own. Each pass is the rest of that block from the
@@ -89,10 +89,10 @@ theorem Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : MachineSta
 theorem Block.loop {t : MachineState} {c : Changes} {exit : MachineState → Prop}
     (invariant : MachineState → Prop) (measure : MachineState → Nat) (holds : invariant t)
     (body : ∀ current, current.Except t c → invariant current →
-      Block t c (fun next => invariant next ∧ measure next < measure current ∨ exit next) current) :
-    Block t c exit := by
+      Internal.Reaches t c (fun next => invariant next ∧ measure next < measure current ∨ exit next) current) :
+    Internal.Reaches t c exit := by
   suffices loop : ∀ bound current, measure current = bound → current.Except t c → invariant current →
-      Block t c exit current from
+      Internal.Reaches t c exit current from
     loop (measure t) t rfl Internal.MachineState.Except.refl holds
   intro bound
   induction bound using Nat.strongRecOn with
@@ -102,5 +102,25 @@ theorem Block.loop {t : MachineState} {c : Changes} {exit : MachineState → Pro
       match outcome with
       | .inl ⟨again, smaller⟩ => ih (measure next) (eq ▸ smaller) next rfl kept again
       | .inr out => Block.done out kept
+
+/-- A contract independent of a particular implementation. The initial state and its
+precondition determine which registers and regions may differ on exit. -/
+structure Effect where
+  requires : MachineState → Prop := fun _ => True
+  changes : ∀ s, «requires» s → Changes
+  ensures : MachineState → MachineState → Prop
+
+/-- A starting point for a block. Larger predicates such as Starts also work. -/
+abbrev Code.at (code : Code) (pc : BitVec 64) (s : MachineState) : Prop :=
+  s.Holds code ∧ s.status = .running pc
+
+/-- Require this effect to end at a particular address. -/
+abbrev Effect.endingAt (e : Effect) (pc : BitVec 64) : Effect :=
+  { e with ensures := fun s t => t.status = .running pc ∧ e.ensures s t }
+
+/-- Prove the effect in every state satisfying the entry predicate. -/
+def Block (entry : MachineState → Prop) (e : Effect) : Prop :=
+  ∀ (s : MachineState) (_entry : entry s) (pre : e.requires s),
+    Internal.Reaches s (e.changes s pre) (e.ensures s)
 
 end Rivet
