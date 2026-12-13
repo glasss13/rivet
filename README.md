@@ -27,7 +27,8 @@ What a proof does not cover:
 
 ## An example
 
-A function that adds its two arguments, using `rbx` as scratch and restoring it.
+This function adds `rdi` and `rsi`, using `rbx` as scratch. It saves `rbx` on the stack
+and restores it before returning.
 
 ```lean
 module
@@ -38,58 +39,38 @@ open Rivet
 def sum : Code := Code.ofBytes 0x1000
   [0x53, 0x48, 0x89, 0xfb, 0x48, 0x01, 0xf3, 0x48, 0x89, 0xd8, 0x5b, 0xc3]
 
-abbrev addArgs : Effect where
+theorem add_body : Block (sum.at 0x1001) {
   changes _ _ := { registers := [.rax, .rbx] }
-  ensures s t := t.registers .rax = s.registers .rdi + s.registers .rsi
-
-theorem add_body : Block (sum.at 0x1001) (addArgs.endingAt 0x100a) := by
+  ensures s t :=
+    t.status = .running 0x100a ∧
+    t.registers .rax = s.registers .rdi + s.registers .rsi } := by
   intro s entry _
-  rivet_step                                           -- mov rbx, rdi
-  rivet_step                                           -- add rbx, rsi
-  rivet_step                                           -- mov rax, rbx
+  rivet_step to 0x100a   -- mov, add, mov
   exact Block.done
 
-abbrev addWithStack (stack : Region) : Effect where
+theorem sum_correct (stack : Region) : Block (sum.at 0x1000) {
   requires s := s.kernel.Writable stack ∧ stack.Has (s.registers .rsp - 8#64) 16
-  changes _ _ := { registers := [.rax, .rsp], memory := [stack] }
+  changes s _ := { registers := [.rax, .rsp], memory := [stack.at (s.registers .rsp - 8#64) 8] }
   ensures s t :=
     t.status = .running s.returnAddress ∧
     t.registers .rax = s.registers .rdi + s.registers .rsi ∧
-    t.registers .rsp = s.registers .rsp + 8#64
-
-theorem sum_correct (stack : Region) : Block (sum.at 0x1000) (addWithStack stack) := by
+    t.registers .rsp = s.registers .rsp + 8#64 } := by
   intro s entry pre
   rivet_step             -- push rbx
-  rivet_call add_body    -- the body
+  rivet_call add_body    -- mov, add, mov
   rivet_step             -- pop rbx
   rivet_step             -- ret
   exact Block.done
 ```
 
-Each `rivet_step` executes one instruction. Memory is named regions, as the state is named
-registers. The state also holds what the kernel keeps for the process, `s.kernel`: which addresses
-it may read and write. An instruction that touches memory must be placed in a region the kernel
-lets it read or write, here by `pre.2`, which places the 8 bytes `push` writes and the 8 bytes
-`ret` reads. Ordinary instructions leave the kernel unchanged, so what it allows at the start it allows at every step.
-No instruction changes the code either, so every step decodes the bytes `entry.1` says `s` holds.
+The first proof uses `rivet_step to` to run three instructions, stopping just before
+`pop rbx`. The second proof uses `rivet_call add_body` to reuse that result. We could
+also step through all six instructions in one proof.
 
-Rivet reads every value back to the block's start: a register through the steps that did not
-write it, memory through the stores into regions apart from it, and both through a nested block
-that left them alone. A goal closes when, read that way, it is one of your hypotheses or its two
-sides are the same. Rivet never searches and starts no arithmetic; what it cannot read back is
-an error that says what to prove.
-
-`Block.done` ends the block that way. It proves `ensures` and checks the allowed changes.
-Every register outside `changes` has its original value, and every store is within the listed
-regions. For example, the body changes `rbx`, but `pop` restores it by reading what `push`
-stored. The return address is the same kind of read: 8 bytes past the saved `rbx`, so the push
-did not touch it. Two pointers a literal distance apart, like `rsp` and `rsp - 8`, are compared by
-that distance; any others are apart only when their regions are.
-
-`rivet_call` runs a block you proved as a nested block. It starts it at the current state,
-proves its preconditions the same way (`add_body` asks for its code and its entry address), and goes on
-from the state it ends in, with its postcondition and what it left alone. A precondition it
-cannot prove is an error at the call naming it; give it by name, `rivet_call f a (room := …)`.
+Notice that `rbx` appears in the body's `changes` but disappears from the function's.
+At `Block.done`, Rivet checks that `pop` restored the value saved by `push`.
+The function needs 16 bytes of stack, eight for the saved register and eight for
+the return address. Only the first eight may change.
 
 ## Reusing a block
 
@@ -158,4 +139,4 @@ After `intro s starts pre`, begin stepping with `rivet_step`.
 
 ## API
 
-[API.md](API.md) lists everything a proof can use, by concept.
+[API.md](API.md) explains how to compose blocks and which facts Rivet can use.
