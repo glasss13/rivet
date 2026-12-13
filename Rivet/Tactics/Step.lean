@@ -184,7 +184,7 @@ private meta def sequenceRule (name : Name) : MetaM Expr := do
       let block ← whnfR block
       unless block.isAppOfArity ``Internal.Reaches 4 do throwError "rivet_step: unexpected contract type {block}"
       forallBoundedTelescope (← inferType (mkConst ``Internal.Reaches)) (some 3) fun outer _ => do
-        let step := mkAppN (mkConst ``Block.thenStep) #[outer[0]!, block.getArg! 0, block.getArg! 1,
+        let step := mkAppN (mkConst ``Rivet.Internal.Block.thenStep) #[outer[0]!, block.getArg! 0, block.getArg! 1,
           outer[1]!, block.getArg! 2, outer[2]!, mkAppN (mkConst name levels) args]
         let rest ← mkFreshExprSyntheticOpaqueMVar (← inferType step).bindingDomain!
         let (locals, goal) ← rest.mvarId!.introN 3 [`rivet_next, `rivet_fact_code, `post]

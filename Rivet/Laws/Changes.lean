@@ -47,6 +47,15 @@ structure MachineState.Except (t s : MachineState) (c : Changes) : Prop where
   sameFiles : c.unrestricted = false → c.files = false → t.files = s.files
   sameCode : t.code = s.code
 
+theorem MachineState.Except.trans {s u t : MachineState} {c : Changes}
+    (last : t.Except u c) (first : u.Except s c) : t.Except s c :=
+  ⟨fun l r h => (last.sameRegisters l r h).trans (first.sameRegisters l r h),
+   fun l x h => (last.sameXmm l x h).trans (first.sameXmm l x h),
+   fun l p h => (last.sameMemory l p h).trans (first.sameMemory l p h),
+   fun l k => (last.sameKernel l k).trans (first.sameKernel l k),
+   fun l f => (last.sameFiles l f).trans (first.sameFiles l f),
+   last.sameCode.trans first.sameCode⟩
+
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 

@@ -69,7 +69,10 @@ theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop
 -- every state it can end in, knowing what the nested block left alone. The nested block may change
 -- anything on the way: only this block's end is compared with its start.
 theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
-    (inner : Internal.Reaches t₀ c₁ P t) (rest : ∀ next, next.Except t₀ c₁ → P next → Internal.Reaches s c Q next) :
+    (inner : Internal.Reaches t₀ c₁ P t)
+    (rest : ∀ next, next.Except t₀ c₁ → P next → Internal.Reaches s c Q next := by
+      intro next kept post
+      exact Block.done post) :
     Internal.Reaches s c Q t := by
   constructor
   intro choices
@@ -79,7 +82,7 @@ theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineSt
 
 -- An instruction's postcondition describes its successor completely. Of its frame, the walk
 -- only needs the equality linking the code of the two states.
-theorem Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
+theorem Internal.Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
     (step : Internal.Reaches t c₁ P) (rest : ∀ next, next.code = t.code → P next → Internal.Reaches s c Q next) :
     Internal.Reaches s c Q t :=
   Block.then step fun next kept => rest next kept.sameCode
