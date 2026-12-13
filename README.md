@@ -158,4 +158,4 @@ After `intro s starts pre`, begin stepping with `rivet_step`.
 
 ## API
 
-[API.md](API.md) lists everything a proof can use, by concept.
+[API.md](API.md) explains how to compose blocks and which facts Rivet can use.
