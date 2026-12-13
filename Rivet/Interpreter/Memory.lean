@@ -13,7 +13,7 @@ def Memory.storeBytes (memory : Memory) (base : BitVec 64) (length : Nat) (bytes
 @[no_expose, irreducible] def littleEndianAt (value : BitVec n) (address : BitVec 64) : Memory :=
   fun other => ⟨(value.toNat / 256^(other - address).toNat) % 256, Nat.mod_lt _ (by decide)⟩
 
-@[no_expose, irreducible] def readBytes (memory : Memory) (address : BitVec 64) (size : Nat) : BitVec (8 * size) :=
+@[no_expose, irreducible] def readLittleEndian (memory : Memory) (address : BitVec 64) (size : Nat) : BitVec (8 * size) :=
   BitVec.ofNat (8 * size) ((List.range size).foldr
     (fun offset value => (memory (address + BitVec.ofNat 64 offset)).val + 256 * value) 0)
 

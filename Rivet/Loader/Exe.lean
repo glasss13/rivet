@@ -45,12 +45,12 @@ theorem Segment.mapStart_toNat (segment : Segment) : segment.mapStart.toNat = se
 
 end Internal
 
-abbrev Segment.region (segment : Segment) : Region :=
+abbrev Segment.mappedRegion (segment : Segment) : Region :=
   Internal.Region.root segment.mapStart segment.mapSize (by
     rw [Internal.Segment.mapStart_toNat]; exact segment.fits)
 
-abbrev Segment.bytes (segment : Segment) : Region :=
-  segment.region.at segment.vaddr segment.memsz
+abbrev Segment.imageRegion (segment : Segment) : Region :=
+  segment.mappedRegion.at segment.vaddr segment.memsz
     ⟨by simp only [Internal.Region.root_base, Internal.Segment.mapStart_toNat]; omega,
      by simp only [Internal.Region.root_base, Internal.Region.root_length, Internal.Segment.mapStart_toNat,
        Segment.mapSize]; omega⟩
@@ -132,7 +132,7 @@ def Exe.layout (file : Exe) : Option Layout :=
 
 -- `AT_PHDR`: Linux <5.18 offsets `e_phoff` by the first `PT_LOAD`, Linux ≥5.18 by the `PT_LOAD` whose
 -- file bytes hold it (else 0). Both agree when only the first does.
-def Exe.phdr (file : Exe) (layout : Layout) : Option (BitVec 64) :=
+def Exe.programHeaderAddress (file : Exe) (layout : Layout) : Option (BitVec 64) :=
   let phoff := file.u64 32
   match layout.segments with
   | first :: rest =>

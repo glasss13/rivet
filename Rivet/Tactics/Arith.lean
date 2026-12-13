@@ -123,7 +123,7 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
             if !e.hasLooseBVars && e.isAppOfArity ``Region.base 1 then
               if (← Places.at? e.appArg!).isSome then found.set true
         found.get
-      let atHint := if atBase then m!"\n- The base of `r.at p n` is a name here; `Region.at_base` gives `p.toNat`." else m!""
+      let atHint := if atBase then m!"\n- The base of `r.at p n` is a name here; `Region.base_at` gives `p.toNat`." else m!""
       throwError "rivet_arith: `lia` did not prove the goal from the listed facts. Below is where it \
         stopped. Its assignment may or may not be a counterexample: `lia` drops what it does not read, \
         and may stop before it has tried everything.{unused}\n\

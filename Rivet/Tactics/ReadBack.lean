@@ -78,7 +78,7 @@ meta partial def sameXmm (history : History) (c state s : Expr) : MetaM (Option 
     return some (← mkAppM ``Changes.SameXmm.nested #[kept, ← mkEqRefl (mkConst ``Bool.false), ← mkDecideProof within, rest])
   return none
 
--- `∀ register, register ∉ c.… → …`, the statement of `Except` for a register file: a case for each
+-- `∀ register, register ∉ c.… → …`, the statement of `SameExcept` for a register file: a case for each
 -- register, closed if the change lists it and a part to prove if not.
 meta def unlisted (c : Expr) (listed : Name) (statement : Expr) : MetaM (Expr × Array (MVarId × Option MessageData)) := do
   let changed ← changedRegisters c listed
@@ -104,19 +104,19 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
     goal.withContext do
   let type ← whnfR (← instantiateMVars (← goal.getType))
   if type.isForall then return ← leaves scope (← goal.intro1P).2
-  -- `t.Except s c`: each register and vector register outside `c` is as it was, each store is into a
+  -- `t.SameExcept s c`: each register and vector register outside `c` is as it was, each store is into a
   -- region `c` lists, and the kernel and the files are as they were unless `c` lists them. Whatever `c`
   -- is, the code of `t` is the code of `s`.
-  if let some (t, s, c) := type.app3? ``MachineState.Except then
+  if let some (t, s, c) := type.app3? ``MachineState.SameExcept then
     if t == s then
-      goal.assign (← mkAppOptM ``MachineState.Except.refl #[s, c])
+      goal.assign (← mkAppOptM ``MachineState.SameExcept.refl #[s, c])
       return #[]
     let code ← mkFreshExprSyntheticOpaqueMVar
       (← mkEq (mkApp (mkConst ``MachineState.code) t) (mkApp (mkConst ``MachineState.code) s))
     if (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.true then
-      goal.assign (← mkAppOptM ``MachineState.Except.all #[t, s, c, code, ← mkEqRefl (mkConst ``Bool.true)])
+      goal.assign (← mkAppOptM ``MachineState.SameExcept.all #[t, s, c, code, ← mkEqRefl (mkConst ``Bool.true)])
       return #[(code.mvarId!, none)]
-    let statement ← inferType (← mkAppOptM ``MachineState.Except.mk #[t, s, c])
+    let statement ← inferType (← mkAppOptM ``MachineState.SameExcept.mk #[t, s, c])
     let .forallE _ registersType (.forallE _ xmmType _ _) _ := statement
       | throwError "rivet_known: unexpected statement{indentExpr statement}"
     let (registers, found) ← unlisted c ``Changes.registers registersType.bindingBody!
@@ -144,7 +144,7 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
     let (kernel, kernelLeaf) ← untouched ``Changes.kernel ``MachineState.kernel "kernel"
     let (files, filesLeaf) ← untouched ``Changes.files ``MachineState.files "files"
     let guard := mkLambda `limited .default registersType.bindingDomain!
-    goal.assign (← mkAppOptM ``MachineState.Except.mk
+    goal.assign (← mkAppOptM ``MachineState.SameExcept.mk
       #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, guard files, code])
     return found ++ kernelLeaf.toArray ++ filesLeaf.toArray |>.push (code.mvarId!, none)
   -- A place is one part: a lookup first, and its two bounds only when that finds nothing.
@@ -182,7 +182,7 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
         why := why ++ m!"\nThe files were read back to the nested block that ended in {← describe state}: its change \
           lists the files, and its postcondition does not say what the files are."
       continue
-    if let some (memory, address, size) := read.app3? ``readBytes <|> read.app3? ``readSlice then
+    if let some (memory, address, size) := read.app3? ``readLittleEndian <|> read.app3? ``readSlice then
       if moves history memory then
         match (← scope.placements address size)[0]? with
         | none =>
@@ -195,8 +195,8 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
             let (reason, own) ← whyStopped
             why := why ++ m!"\nThe read{indentExpr read}\nplaced in `{r}`, {reason}"
             if let (true, some (_, _, _, stored, _)) := (own, ← store? history final) then
-              if read.isAppOf ``readBytes then
-                why := why ++ m!"\nFor equality of two packed reads, use `rw [← readSlice_eq_iff_readBytes]` first."
+              if read.isAppOf ``readLittleEndian then
+                why := why ++ m!"\nFor equality of two packed reads, use `rw [← readSlice_eq_iff_readLittleEndian]` first."
               why := why ++ m!"\nSplit a slice crossing a write boundary with `readSlice_add`. Rewrite each part with \
                 `readSlice_storeBytes_inside` or `readSlice_storeBytes_apart`. For agreement over a region, use \
                 `Region.Same.storeBytes_inside` or `Region.Same.storeBytes_apart`."
@@ -215,7 +215,7 @@ meta def atomsOf (e : Expr) : MetaM (Array Expr) := do
   let isAtom (sub : Expr) : MetaM Bool := do
     if sub.isFVar then
       return !((← inferType sub).getAppFn.constName?.any (isStructure env)) && !(← isProof sub)
-    if (registerFile? sub).isSome || sub.isAppOfArity ``readBytes 3 then return true
+    if (registerFile? sub).isSome || sub.isAppOfArity ``readLittleEndian 3 then return true
     let some name := sub.getAppFn.constName? | return false
     unless sub.getAppNumArgs == 1 && sub.appArg!.isFVar do return false
     unless (← getProjectionFnInfo? name).isSome do return false
@@ -376,10 +376,10 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
     let notes ← scope.notes type shown
     if shown.isAppOf ``Region.Has then
       return some (← addMessageContext m!"{indentExpr shown}\nis not placed: no hypothesis `r.Has q n` has its pointer. \
-        Prove the place, from one you have (`placed.part`) or from its two bounds, and give it.{notes}")
+        Prove the place, from one you have (`placed.subrange`) or from its two bounds, and give it.{notes}")
     if shown.isAppOf ``Region.Apart then
       return some (← addMessageContext m!"{indentExpr shown}\nis not known apart: no hypothesis says two regions that \
-        hold these are apart. State it: for memory `mmap` or `brk` returned, `mapped.free.apart writes`; from a \
+        hold these are apart. State it: for memory `mmap` or `brk` returned, `mapping.unmapped.apart writable`; from a \
         bound, `unfold Region.Apart` then `rivet_arith [h]`.{notes}")
     if (← whnfR shown).isAppOf ``Kernel.All then
       return some (← addMessageContext m!"{indentExpr shown}\nis not known: no hypothesis gives this permission for a \

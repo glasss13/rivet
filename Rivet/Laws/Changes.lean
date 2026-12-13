@@ -38,7 +38,7 @@ syntax (name := Internal.rivetKnown) "rivet_known" : tactic
 
 -- `t` is `s` except for `c`. Whatever `c` is, the code of `t` is the code of `s`: no instruction
 -- changes it. Flags and the status are not compared.
-structure MachineState.Except (t s : MachineState) (c : Changes) : Prop where
+structure MachineState.SameExcept (t s : MachineState) (c : Changes) : Prop where
   sameRegisters : c.unrestricted = false → ∀ register, register ∉ c.registers → t.registers register = s.registers register
   sameXmm : c.unrestricted = false → ∀ register, register ∉ c.xmm → t.xmmRegisters register = s.xmmRegisters register
   sameMemory : c.unrestricted = false → ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) →
@@ -47,8 +47,8 @@ structure MachineState.Except (t s : MachineState) (c : Changes) : Prop where
   sameFiles : c.unrestricted = false → c.files = false → t.files = s.files
   sameCode : t.code = s.code
 
-theorem MachineState.Except.trans {s u t : MachineState} {c : Changes}
-    (last : t.Except u c) (first : u.Except s c) : t.Except s c :=
+theorem MachineState.SameExcept.trans {s u t : MachineState} {c : Changes}
+    (last : t.SameExcept u c) (first : u.SameExcept s c) : t.SameExcept s c :=
   ⟨fun l r h => (last.sameRegisters l r h).trans (first.sameRegisters l r h),
    fun l x h => (last.sameXmm l x h).trans (first.sameXmm l x h),
    fun l p h => (last.sameMemory l p h).trans (first.sameMemory l p h),
@@ -59,11 +59,11 @@ theorem MachineState.Except.trans {s u t : MachineState} {c : Changes}
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 
-theorem MachineState.Except.refl {s : MachineState} {c : Changes} : s.Except s c :=
+theorem MachineState.SameExcept.refl {s : MachineState} {c : Changes} : s.SameExcept s c :=
   ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, rfl⟩
 
-theorem MachineState.Except.all {t s : MachineState} {c : Changes} (sameCode : t.code = s.code)
-    (all : c.unrestricted = true := by rfl) : t.Except s c := by
+theorem MachineState.SameExcept.all {t s : MachineState} {c : Changes} (sameCode : t.code = s.code)
+    (all : c.unrestricted = true := by rfl) : t.SameExcept s c := by
   refine ⟨?_, ?_, ?_, ?_, ?_, sameCode⟩ <;> intro limited <;> simp [all] at limited
 
 -- The vector registers outside `c`, kept from `s` to `t`: by a step that wrote none, and by a nested
@@ -79,7 +79,7 @@ theorem of_eq {c : Changes} {t u s : MachineState} (same : t.xmmRegisters = u.xm
     (rest : Changes.SameXmm c u s) : Changes.SameXmm c t s :=
   fun register out => same ▸ rest register out
 
-theorem nested {c inner : Changes} {t u s : MachineState} (kept : t.Except u inner)
+theorem nested {c inner : Changes} {t u s : MachineState} (kept : t.SameExcept u inner)
     (limited : inner.unrestricted = false) (within : ∀ register ∈ inner.xmm, register ∈ c.xmm) (rest : Changes.SameXmm c u s) : Changes.SameXmm c t s :=
   fun register out => (kept.sameXmm limited register fun listed => out (within register listed)).trans (rest register out)
 

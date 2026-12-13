@@ -18,13 +18,13 @@ structure Auxv (file : Exe) (layout : Layout) (base : BitVec 64) (stack : Region
     (entries : List (BitVec 64 × BitVec 64)) : Prop where
   fits : stack.Has base (16 * (entries.length + 1))
   pairs : ∀ i (h : i < entries.length), entries[i].1 ≠ 0#64 ∧
-    readBytes memory (base + BitVec.ofNat 64 (16 * i)) 8 = entries[i].1 ∧
-    readBytes memory (base + BitVec.ofNat 64 (16 * i + 8)) 8 = entries[i].2
+    readLittleEndian memory (base + BitVec.ofNat 64 (16 * i)) 8 = entries[i].1 ∧
+    readLittleEndian memory (base + BitVec.ofNat 64 (16 * i + 8)) 8 = entries[i].2
   distinct : (entries.map Prod.fst).Nodup
   noVdso : 33#64 ∉ entries.map Prod.fst
-  nullKey : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length)) 8 = 0#64
-  nullValue : readBytes memory (base + BitVec.ofNat 64 (16 * entries.length + 8)) 8 = 0#64
-  phdr : ∀ addr, file.phdr layout = some addr → auxvValue entries 3#64 = addr
+  nullKey : readLittleEndian memory (base + BitVec.ofNat 64 (16 * entries.length)) 8 = 0#64
+  nullValue : readLittleEndian memory (base + BitVec.ofNat 64 (16 * entries.length + 8)) 8 = 0#64
+  phdr : ∀ addr, file.programHeaderAddress layout = some addr → auxvValue entries 3#64 = addr
   phent : auxvValue entries 4#64 = 56#64
   phnum : auxvValue entries 5#64 = BitVec.ofNat 64 (file.u16 56)
   pagesz : auxvValue entries 6#64 = 4096#64
@@ -37,26 +37,26 @@ structure Auxv (file : Exe) (layout : Layout) (base : BitVec 64) (stack : Region
 structure Starts (file : Exe) (layout : Layout) (args env : List (List (Fin 256)))
     (stack : Region) (s : MachineState) : Prop where
   status : s.status = .running layout.entry
-  access : ∀ segment ∈ layout.segments, ∀ address, segment.region.Contains address →
+  access : ∀ segment ∈ layout.segments, ∀ address, segment.mappedRegion.Contains address →
     s.kernel.access address =
       if segment.writable then .readWrite
       else if segment.executable then .readExec
       else .readOnly
-  same : ∀ segment ∈ layout.segments, segment.bytes.Same (segment.memory file) s.memory
-  apart : ∀ segment ∈ layout.segments, stack.Apart segment.region
-  stackWrites : s.kernel.Writes stack
+  same : ∀ segment ∈ layout.segments, segment.imageRegion.Same (segment.memory file) s.memory
+  apart : ∀ segment ∈ layout.segments, stack.Apart segment.mappedRegion
+  stackWritable : s.kernel.Writable stack
   stackPages : stack.base % 4096 = 0 ∧ stack.length % 4096 = 0
   tableFits : stack.Has (s.registers .rsp) (8 * (args.length + env.length + 3) + 16)
   argcBound : args.length < 2^31
-  argc : readBytes s.memory (s.registers .rsp) 8 = BitVec.ofNat 64 args.length
-  argvNull : readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 1))) 8 = 0#64
+  argc : readLittleEndian s.memory (s.registers .rsp) 8 = BitVec.ofNat 64 args.length
+  argvNull : readLittleEndian s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 1))) 8 = 0#64
   argv : ∀ i (h : i < args.length),
     StackString stack s.memory ((s.registers .rsp).toNat + 8 * (args.length + env.length + 3))
-      (readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (i + 1))) 8) args[i]
-  envpNull : readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + env.length + 2))) 8 = 0#64
+      (readLittleEndian s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (i + 1))) 8) args[i]
+  envpNull : readLittleEndian s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + env.length + 2))) 8 = 0#64
   envp : ∀ i (h : i < env.length),
     StackString stack s.memory ((s.registers .rsp).toNat + 8 * (args.length + env.length + 3))
-      (readBytes s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 2 + i))) 8) env[i]
+      (readLittleEndian s.memory (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + 2 + i))) 8) env[i]
   auxv : ∃ entries, Auxv file layout (s.registers .rsp + BitVec.ofNat 64 (8 * (args.length + env.length + 3)))
     stack s.memory entries
   aligned : (s.registers .rsp).toNat % 16 = 0
@@ -65,19 +65,19 @@ structure Starts (file : Exe) (layout : Layout) (args env : List (List (Fin 256)
   programBreak : s.kernel.programBreak = s.kernel.breakStart
   tid : 1#64 ≤ s.kernel.tid ∧ s.kernel.tid ≤ 0x7fffffff#64
 
-theorem Starts.reads {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
+theorem Starts.readable {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
     {stack : Region} {s : MachineState}
     (starts : Starts file layout args env stack s) (segment : Segment) (member : segment ∈ layout.segments) :
-    s.kernel.Reads segment.region := by
+    s.kernel.Readable segment.mappedRegion := by
   intro address inside
   have h := starts.access segment member address inside
   simp only [h]
   cases segment.writable <;> cases segment.executable <;> rfl
 
-theorem Starts.writes {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
+theorem Starts.writable {file : Exe} {layout : Layout} {args env : List (List (Fin 256))}
     {stack : Region} {s : MachineState}
     (starts : Starts file layout args env stack s) (segment : Segment) (member : segment ∈ layout.segments)
-    (writable : segment.writable = true) : s.kernel.Writes segment.region := by
+    (writable : segment.writable = true) : s.kernel.Writable segment.mappedRegion := by
   intro address inside
   have h := starts.access segment member address inside
   simp [h, writable, Access.writable]
@@ -94,11 +94,11 @@ theorem Starts.holds {file : Exe} {layout : Layout} {args env : List (List (Fin 
     simp only [Bool.and_eq_true, Bool.not_eq_true', Nat.ble_eq, Nat.blt_eq] at checks
     obtain ⟨⟨⟨exec, ro⟩, lo⟩, hi⟩ := checks
     have member := List.mem_of_find?_eq_some found
-    have inside : segment.bytes.Contains address := by
-      simp only [Segment.bytes, Region.Contains, Region.at_base, Region.at_length]
+    have inside : segment.imageRegion.Contains address := by
+      simp only [Segment.imageRegion, Region.Contains, Region.base_at, Region.length_at]
       omega
-    have mapped : segment.region.Contains address := by
-      simp only [Segment.region, Segment.mapSize, Region.Contains, Internal.Region.root_base,
+    have mapped : segment.mappedRegion.Contains address := by
+      simp only [Segment.mappedRegion, Segment.mapSize, Region.Contains, Internal.Region.root_base,
         Internal.Region.root_length, Internal.Segment.mapStart_toNat]
       omega
     have access := starts.access segment member address mapped
@@ -122,6 +122,6 @@ theorem Internal.Starts.readSlice {file : Exe} {layout : Layout} {args env : Lis
     obtain ⟨_, ⟨seg, hfind, rfl⟩, _, hrest, hcons⟩ := h; cases hcons
     have hchk := List.find?_some hfind; simp only [Bool.and_eq_true, Nat.ble_eq, Nat.blt_eq] at hchk
     rw [List.map_cons, ← starts.same seg (List.mem_of_find?_eq_some hfind) _ (by
-      simp only [Segment.bytes, Region.Contains, Region.at_base, Region.at_length]; omega), ih hrest]
+      simp only [Segment.imageRegion, Region.Contains, Region.base_at, Region.length_at]; omega), ih hrest]
 
 end Rivet

@@ -3,7 +3,7 @@ public import Rivet.Laws.Changes
 public import Rivet.Laws.SimpSet
 public import Rivet.Loader.Starts
 public meta import Lean
--- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `Except`, and
+-- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `SameExcept`, and
 -- the states and hypotheses they make; and the read-back of registers, the kernel, the files and the code.
 public section
 namespace Rivet.Internal
@@ -29,8 +29,8 @@ meta partial def listItems (list : Expr) : MetaM (Array Expr) := do
 -- block keeps the ones its change does not list.
 meta def registerFile? (read : Expr) : Option (Name × Name) :=
   if read.isAppOfArity ``MachineState.registers 2 then
-    some (``Changes.registers, ``MachineState.Except.sameRegisters)
-  else if read.isAppOfArity ``MachineState.xmmRegisters 2 then some (``Changes.xmm, ``MachineState.Except.sameXmm)
+    some (``Changes.registers, ``MachineState.SameExcept.sameRegisters)
+  else if read.isAppOfArity ``MachineState.xmmRegisters 2 then some (``Changes.xmm, ``MachineState.SameExcept.sameXmm)
   else none
 
 meta def changedRegisters (c : Expr) (listed : Name := ``Changes.registers) : MetaM (Array Name) := do
@@ -41,8 +41,8 @@ meta def changedRegisters (c : Expr) (listed : Name := ``Changes.registers) : Me
 
 -- What the block did, read from the context once: what each step says of the state it ends in, and what
 -- a call's postcondition says of the state it ends in (one register, `t.registers .rsp = …`, only a call
--- says); each store's memory and what it is; each nested block's `t.Except earlier c` for a restricted
--- `c`, newest first; and for each `t.Except earlier c`, whatever `c` is, `t.code = earlier.code`.
+-- says); each store's memory and what it is; each nested block's `t.SameExcept earlier c` for a restricted
+-- `c`, newest first; and for each `t.SameExcept earlier c`, whatever `c` is, `t.code = earlier.code`.
 meta structure History where
   instructions : Std.HashMap Expr (Expr × Expr) := {}
   equations : Std.HashMap Expr (Expr × Expr) := {}
@@ -68,10 +68,10 @@ meta def History.read : MetaM History := do
         h := { h with instructions := h.instructions.insert memory (pc, op) }
       continue
     let type ← instantiateMVars decl.type
-    if let some (t, earlier, c) := type.app3? ``MachineState.Except then
+    if let some (t, earlier, c) := type.app3? ``MachineState.SameExcept then
       if t == earlier then continue
       if t.isFVar then h := { h with later := h.later.insert t.fvarId! }
-      let sameCode := mkApp4 (mkConst ``MachineState.Except.sameCode) t earlier c decl.toExpr
+      let sameCode := mkApp4 (mkConst ``MachineState.SameExcept.sameCode) t earlier c decl.toExpr
       h := { h with sameCode := h.sameCode.insert t (earlier, sameCode) }
       unless (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.false do continue
       h := { h with nested := h.nested.insert t (#[(earlier, c, decl.toExpr)] ++ h.nested[t]?.getD #[]) }
@@ -131,7 +131,7 @@ meta def openAbbrev (later : Std.HashSet FVarId) : Simp.DSimproc := fun e => do
   return .visit unfolded.headBeta
 
 -- The nested block that ended in the state of a register read and leaves the register alone: its
--- start, change and `Except`.
+-- start, change and `SameExcept`.
 meta def History.leaves (history : History) (read : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
   let some (listed, _) := registerFile? read | return none
   let some name := read.appArg!.constName? | return none
@@ -160,10 +160,10 @@ meta def unchangedField (field flag law : Name) (history : History) : Simp.Simpr
   return .continue
 
 meta def unchangedKernel : History → Simp.Simproc :=
-  unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.Except.sameKernel
+  unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.SameExcept.sameKernel
 
 meta def unchangedFiles : History → Simp.Simproc :=
-  unchangedField ``MachineState.files ``Changes.files ``MachineState.Except.sameFiles
+  unchangedField ``MachineState.files ``Changes.files ``MachineState.SameExcept.sameFiles
 
 -- The code read back across a nested block: whatever its change, it keeps the code.
 meta def unchangedCode (history : History) : Simp.Simproc := fun e => do
