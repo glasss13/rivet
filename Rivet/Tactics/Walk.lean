@@ -100,7 +100,7 @@ private meta def congrDescriptor (e equal : Expr) : MetaM Expr := do
   else mkCongrArg e.appFn! (← mkCongrArg e.appArg!.appFn! equal)
 
 private meta def bucket (lhs : Expr) :=
-  if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
+  if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
   else if let some (files, _) := descriptor? lhs then files
   else lhs
 
@@ -131,7 +131,7 @@ meta def location? (e : Expr) : Option Expr :=
   let register (e : Expr) := (registerFile? e).isSome && (e.getArg! 1).isConst
   if register e then some (e.getArg! 0)
   else if e.isAppOfArity ``BitVec.setWidth 3 && register (e.getArg! 2) then some ((e.getArg! 2).getArg! 0)
-  else if e.isAppOfArity ``readBytes 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
+  else if e.isAppOfArity ``readLittleEndian 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
   else if let some (files, _) := descriptor? e then some files.appArg!
   else if [``MachineState.status, ``MachineState.zeroFlag, ``MachineState.carryFlag, ``MachineState.signFlag,
       ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
@@ -206,7 +206,7 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
       match ← allRegions c motive (w.apart r) with
       | .inl proof =>
         let prev := mkApp (mkConst ``MachineState.memory) earlier
-        let step := mkApp7 (mkConst ``Rivet.MachineState.Except.sameOn) state earlier c kept r proof (← mkEqRefl (mkConst ``Bool.false))
+        let step := mkApp7 (mkConst ``Rivet.MachineState.SameExcept.sameOn) state earlier c kept r proof (← mkEqRefl (mkConst ``Bool.false))
         return ← next prev fun first rest =>
           pure (if first == prev then step else mkApp6 (mkConst ``Region.Same.trans) r first prev memory rest step)
       | .inr range => stop := stop <|> some do
@@ -227,7 +227,7 @@ private meta partial def Walk.concreteRead? (w : Walk) (word : Bool) (memory add
   let finish (bytes : Array Nat) (listExpr sliceProof : Expr) : MetaM (Expr × Expr) := do
     if !word then return (listExpr, sliceProof)
     let bvExpr := toExpr (BitVec.ofNat (8 * n) (bytes.foldr (fun b acc => b + 256 * acc) 0))
-    return (bvExpr, mkAppN (mkConst ``Internal.readBytes_of_readSlice)
+    return (bvExpr, mkAppN (mkConst ``Internal.readLittleEndian_of_readSlice)
       #[memory, address, size, listExpr, sliceProof, bvExpr, ← mkEqRefl bvExpr])
   if !memory.hasFVar && !memory.hasMVar then
     let some (bytes, listExpr) ← evalBytes? memory addrVal n false | return none
@@ -272,7 +272,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
   let procs := procs.addCore #[.star] `rivetValue true (.inl fun sub => do
     let some _ := location? sub | return .continue
     if sub.hasLooseBVars then return .continue
-    let word := sub.isAppOfArity ``readBytes 3
+    let word := sub.isAppOfArity ``readLittleEndian 3
     if word || sub.isAppOfArity ``readSlice 3 then
       let #[memory, address, size] := sub.getAppArgs | unreachable!
       if moves w.history memory then
@@ -280,7 +280,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
           if let (earlier, some same) ← w.region r memory then
             let eq := mkApp7 (mkConst ``Region.Same.readSlice) r earlier memory same address size placed
             let eq ← if word then
-              mkAppM ``Iff.mp #[mkApp5 (mkConst ``Rivet.readSlice_eq_iff_readBytes) earlier memory address address size, eq]
+              mkAppM ``Iff.mp #[mkApp5 (mkConst ``Rivet.readSlice_eq_iff_readLittleEndian) earlier memory address address size, eq]
             else pure eq
             return .visit { expr := mkApp3 sub.getAppFn earlier address size, proof? := some (← mkEqSymm eq) }
       if word then
@@ -288,13 +288,13 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
           if let some (distance, place) ← Places.between? address base then
             if let some n ← getNatValue? size then
               if distance + n ≤ 2^64 then
-                let proof := mkAppN (mkConst ``readBytes_littleEndianAt) #[width, value, base, address, mkNatLit distance,
+                let proof := mkAppN (mkConst ``readLittleEndian_littleEndianAt) #[width, value, base, address, mkNatLit distance,
                   size, place, Places.leProof (mkNatLit (distance + n)) (mkNatLit (2^64))]
                 return .visit { expr := (← inferType proof).eq?.get!.2.2, proof? := some proof }
     for (rank, source, lhs, rhs) in w.candidates[bucket sub]?.getD #[] do
       if rank ≥ limit then break
       let mut proof := source
-      if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 then
+      if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 then
         unless sub.isAppOfArity lhs.getAppFn.constName! 3 do continue
         let memory := lhs.getArg! 0
         let addr := lhs.getArg! 1
@@ -367,7 +367,7 @@ meta partial def Walk.places (w : Walk) : MetaM (Array (Expr × Expr)) := do
           | none => mkExpectedTypeHint proof result.expr
         known := known.set! (2*i+1) (fact, result.expr)
         progress := true
-      if (result.expr.find? fun e => (e.app3? ``readBytes).any fun (m, _, _) => moves w.history m).isSome then
+      if (result.expr.find? fun e => (e.app3? ``readLittleEndian).any fun (m, _, _) => moves w.history m).isSome then
         retry := retry.push i
     if !progress || retry.isEmpty then break
     pending := retry
@@ -453,7 +453,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
           else m!"the walk stops only at a state: the block's start, or a nested block's end")
         continue
       let candidate := (source, lhs, rhs)
-      if lhs.isAppOfArity ``readBytes 3 || lhs.isAppOfArity ``readSlice 3 ||
+      if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 ||
           (descriptor? lhs).isSome then reads := reads.push candidate
       else if lhs.isAppOfArity ``BitVec.setWidth 3 then low := low.push candidate
       else plain := plain.push candidate

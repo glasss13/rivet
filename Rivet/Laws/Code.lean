@@ -85,7 +85,7 @@ private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
 
 private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec 64)
     (allowed : s.canWrite dest = true) : Kept (s.writeOperand64 dest value) s address := by
-  cases dest <;> simp [Kept, MachineState.writeOperand64, MachineState.write, MachineState.writeMemory]
+  cases dest <;> simp [Kept, MachineState.writeOperand64, MachineState.writeRegister, MachineState.writeMemory]
   exact keptByte (by simpa [MachineState.canWrite] using allowed)
 
 private theorem canWrite_lea {s : MachineState} {d : Operand} (h : validLea d = true) : s.canWrite d = true := by
@@ -201,7 +201,7 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
         have moves := (Bool.and_eq_true _ _ |>.mp moves).2
         exact ⟨accessKept plainKept moves (by simp [shrinks, Access.executable]),
           storeKept (bytes := fun _ => 0) plainKept moves⟩
-  all_goals simp only [stepOp, MachineState.binary, next, MachineState.write, MachineState.writeMemory]
+  all_goals simp only [stepOp, MachineState.binary, next, MachineState.writeRegister, MachineState.writeMemory]
   all_goals repeat' first
     | exact ⟨rfl, fun _ => rfl⟩
     | exact ⟨rfl, keptByte (by assumption)⟩

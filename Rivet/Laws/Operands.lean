@@ -51,16 +51,16 @@ open MachineState Address
     state.readOperand .qword (.reg64 register) = state.registers register := by
   simp [readOperand, readOperand64]
 @[rivet] theorem MachineState.readOperand_byte (state : MachineState) (address : Address) :
-    state.readOperand .byte (.memory .byte address) = readBytes state.memory (address.evaluate state.registers) 1 := by
+    state.readOperand .byte (.memory .byte address) = readLittleEndian state.memory (address.evaluate state.registers) 1 := by
   simp [readOperand, readOperand64]
 @[rivet] theorem MachineState.readOperand_word (state : MachineState) (address : Address) :
-    state.readOperand .word (.memory .word address) = readBytes state.memory (address.evaluate state.registers) 2 := by
+    state.readOperand .word (.memory .word address) = readLittleEndian state.memory (address.evaluate state.registers) 2 := by
   simp [readOperand, readOperand64]
 @[rivet] theorem MachineState.readOperand_dword (state : MachineState) (address : Address) :
-    state.readOperand .dword (.memory .dword address) = readBytes state.memory (address.evaluate state.registers) 4 := by
+    state.readOperand .dword (.memory .dword address) = readLittleEndian state.memory (address.evaluate state.registers) 4 := by
   simp [readOperand, readOperand64]
 @[rivet] theorem MachineState.readOperand_qword (state : MachineState) (address : Address) :
-    state.readOperand .qword (.memory .qword address) = readBytes state.memory (address.evaluate state.registers) 8 := by
+    state.readOperand .qword (.memory .qword address) = readLittleEndian state.memory (address.evaluate state.registers) 8 := by
   simp [readOperand, readOperand64]
 @[rivet] theorem MachineState.readOperand_immediate (state : MachineState) (width : Width) (value : Int) :
     state.readOperand width (.immediate value) = BitVec.ofInt width.bits value := by
@@ -68,19 +68,19 @@ open MachineState Address
   cases width <;> simp [readOperand, readOperand64, BitVec.toNat_ofInt] <;> omega
 
 @[rivet] theorem MachineState.writeOperand_reg8 (state : MachineState) (register : Reg8) (value : BitVec 8) :
-    state.writeOperand .byte (.reg8 register) value = state.write register.parent
+    state.writeOperand .byte (.reg8 register) value = state.writeRegister register.parent
       ((state.registers register.parent &&& ~~~(255#64 <<< register.offset)) |||
         value.setWidth 64 <<< register.offset) := by
   simp [writeOperand, writeOperand64]
 @[rivet] theorem MachineState.writeOperand_reg16 (state : MachineState) (register : Reg16) (value : BitVec 16) :
-    state.writeOperand .word (.reg16 register) value = state.write register.parent
+    state.writeOperand .word (.reg16 register) value = state.writeRegister register.parent
       ((state.registers register.parent &&& ~~~(65535#64)) ||| value.setWidth 64) := by
   simp [writeOperand, writeOperand64]
 @[rivet] theorem MachineState.writeOperand_reg32 (state : MachineState) (register : Reg32) (value : BitVec 32) :
-    state.writeOperand .dword (.reg32 register) value = state.write register.parent (value.setWidth 64) := by
+    state.writeOperand .dword (.reg32 register) value = state.writeRegister register.parent (value.setWidth 64) := by
   simp [writeOperand, writeOperand64]
 @[rivet] theorem MachineState.writeOperand_reg64 (state : MachineState) (register : Reg) (value : BitVec 64) :
-    state.writeOperand .qword (.reg64 register) value = state.write register value := by
+    state.writeOperand .qword (.reg64 register) value = state.writeRegister register value := by
   simp [writeOperand, writeOperand64]
 @[rivet] theorem MachineState.writeOperand_memory (state : MachineState) (width : Width) (address : Address)
     (value : BitVec width.bits) :

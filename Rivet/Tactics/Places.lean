@@ -80,12 +80,12 @@ meta def root? := view? ``Region.root 3
 
 -- A region's length as its constructor was given it, and the certificate for that length.
 meta def length? (r : Expr) : MetaM (Option (Expr × Expr)) := do
-  if let some args ← at? r then return some (args[2]!, mkAppN (mkConst ``Region.at_length) args)
+  if let some args ← at? r then return some (args[2]!, mkAppN (mkConst ``Region.length_at) args)
   return (← root? r).map fun args => (args[1]!, mkAppN (mkConst ``Region.root_length) args)
 
 -- The pointer a region starts at, by its constructor, and the certificate `r.base = pointer.toNat`.
 meta def start? (r : Expr) : MetaM (Option (Expr × Expr)) := do
-  if let some args ← at? r then return some (args[1]!, mkAppN (mkConst ``Region.at_base) args)
+  if let some args ← at? r then return some (args[1]!, mkAppN (mkConst ``Region.base_at) args)
   return (← root? r).map fun args => (args[0]!, mkAppN (mkConst ``Region.root_base) args)
 
 -- Compare two regions that start one expression plus literals apart, applying the law to their offsets
@@ -122,7 +122,7 @@ meta def ownPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
     let mut region := r
     repeat
       let (proof, pointer, length, parent) ← if let some args ← at? region then
-          pure (mkAppN (mkConst ``Region.at_has) args, args[1]!, args[2]!, some args[0]!)
+          pure (mkAppN (mkConst ``Region.has_at) args, args[1]!, args[2]!, some args[0]!)
         else if let some args ← root? region then
           pure (mkAppN (mkConst ``Region.root_has) args, args[0]!, args[1]!, none)
         else break
@@ -164,7 +164,7 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
       pure <| mkAppN (mkConst ``Region.Has.cover) #[candidate, at_, pointer, length, size, mkRawNatLit distance,
         proof, place, leProof (mkRawNatLit (distance + bytes)) length, leProof (mkRawNatLit 1) size]
     let args := #[candidate, pointer, size, cover]
-    found := found.push (mkAppN (mkConst ``Region.at) args, mkAppN (mkConst ``Region.at_has) args)
+    found := found.push (mkAppN (mkConst ``Region.at) args, mkAppN (mkConst ``Region.has_at) args)
   return found
 
 -- Containment in an updated range. A full-length slice can also be known by its parent.

@@ -68,19 +68,19 @@ abbrev countdown : Effect where
 example : Block (down.at 0x3000) (countdown.endingAt 0x3005) := by
   intro s entry positive
   refine Block.loop (fun t => t.status = .running 0x3000 ∧ t.registers .rcx ≠ 0#64)
-    (fun t => (t.registers .rcx).toNat) ⟨entry.2, positive⟩ ?_
+    (fun t => (t.registers .rcx).toNat) (initial := ⟨entry.2, positive⟩) (body := ?_)
   intro t kept inv
-  rivet_call pass
+  rivet_call pass as u
   · exact Block.done (.inl ⟨⟨by rivet_known, by rivet_known⟩, by rivet_arith [inv.2]⟩)
-  · exact Block.done (.inr ⟨by rivet_known, by rivet_known⟩)
+  · exact Block.done (post := .inr ⟨by rivet_known, by rivet_known⟩) (kept := u_kept.trans kept)
 
 def push := Code.ofBytes 0x4000 [0x53]
 
 abbrev save (stack : Region) : Effect where
-  requires s := s.kernel.Writes stack ∧ stack.Has (s.registers .rsp - 8#64) 8
+  requires s := s.kernel.Writable stack ∧ stack.Has (s.registers .rsp - 8#64) 8
   changes s h := { registers := [.rsp], memory := [stack.at (s.registers .rsp - 8#64) 8 h.2] }
   ensures s t := t.registers .rsp = s.registers .rsp - 8#64 ∧
-    readBytes t.memory (t.registers .rsp) 8 = s.registers .rbx
+    readLittleEndian t.memory (t.registers .rsp) 8 = s.registers .rbx
 
 theorem saved (stack : Region) : Block (push.at 0x4000) ((save stack).endingAt 0x4001) := by
   intro s entry pre
@@ -89,14 +89,14 @@ theorem saved (stack : Region) : Block (push.at 0x4000) ((save stack).endingAt 0
 
 example (stack : Region) : Block (push.at 0x4000) (save stack) := by
   intro s entry pre
-  rivet_call saved stack (pre := pre)
+  rivet_call saved stack (entry := entry) (pre := pre)
   exact Block.done
 
 abbrev unchanged : Effect where
   changes _ _ := {}
   ensures s t := t = s
 
-example (stack : Region) : Block (fun s => push.at 0x4000 s ∧ s.kernel.Writes stack) unchanged := by
+example (stack : Region) : Block (fun s => push.at 0x4000 s ∧ s.kernel.Writable stack) unchanged := by
   intro s entry pre
   fail_if_success rivet_call saved stack
   exact Block.done rfl

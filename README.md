@@ -50,7 +50,7 @@ theorem add_body : Block (sum.at 0x1001) (addArgs.endingAt 0x100a) := by
   exact Block.done
 
 abbrev addWithStack (stack : Region) : Effect where
-  requires s := s.kernel.Writes stack ∧ stack.Has (s.registers .rsp - 8#64) 16
+  requires s := s.kernel.Writable stack ∧ stack.Has (s.registers .rsp - 8#64) 16
   changes _ _ := { registers := [.rax, .rsp], memory := [stack] }
   ensures s t :=
     t.status = .running s.returnAddress ∧

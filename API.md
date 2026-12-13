@@ -23,10 +23,10 @@ Use `abbrev` so read-back can see the fields. The starting state and the proof o
 
 ```lean
 abbrev saveRbx (stack : Region) : Effect where
-  requires s := s.kernel.Writes stack ∧ stack.Has (s.registers .rsp - 8#64) 8
+  requires s := s.kernel.Writable stack ∧ stack.Has (s.registers .rsp - 8#64) 8
   changes s h := { registers := [.rsp], memory := [stack.at (s.registers .rsp - 8#64) 8 h.2] }
   ensures s t := t.registers .rsp = s.registers .rsp - 8#64 ∧
-    readBytes t.memory (t.registers .rsp) 8 = s.registers .rbx
+    readLittleEndian t.memory (t.registers .rsp) 8 = s.registers .rbx
 ```
 
 - `entry : MachineState → Prop` can be `code.at pc`, a user-defined invariant, or
@@ -39,7 +39,7 @@ abbrev saveRbx (stack : Region) : Effect where
   postcondition. For a return or multiple exits, state the final status directly in
   `ensures`. Flags and status are outside the frame. A block can take zero steps.
 - `rivet_call` checks both the entry and the precondition at the current state.
-  Use `(_entry := proof)` or `(pre := proof)` to supply either explicitly.
+  Use `(entry := proof)` or `(pre := proof)` to supply either explicitly.
 
 ## Tactics
 
@@ -57,9 +57,9 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 - Aligned XMM moves (`movaps`/`movdqa`) leave `p.toNat % 16 = 0` as a subgoal unless decided.
 
 ### `rivet_call`
-- `rivet_call lemma arg1 arg2 (precond := proof) as q` — pass positional arguments up to (not including) the start state `s`.
-- `Prop` preconditions default to `rivet_known`; named `(precond := proof)` proofs are checked at the **current** state (use `by rivet_arith [...]`).
-- `as q` introduces `q`, `q_kept : q.Except prev c₁`, and `q_post : P q`. A top-level `∨` in `P` splits into one goal per branch.
+- `rivet_call lemma arg1 arg2 (pre := proof) as q` — pass positional arguments up to (not including) the start state `s`.
+- Missing proofs default to `rivet_known`. Named arguments are checked at the current state.
+- `as q` introduces `q`, `q_kept : q.SameExcept prev c₁`, and `q_post : P q`. A top-level `∨` in `P` splits into one goal per branch.
 
 ### `rivet_known`
 - Closes goals with no arithmetic and no search. Splits `∧`, `∀`, and public `Prop` `structure`s; tries both sides of `∨`.
@@ -68,28 +68,29 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 - Traces the goal and listed facts back to start, then runs `lia +ac` using **only** the listed facts under a fixed 20,000-heartbeat cap (`maxHeartbeats` does not change it).
 - Splits `Prop` `structure` goals and listed hypotheses automatically. Never pass an uninstantiated `∀` fact.
 - For nonlinear products `x * y`, `generalize x * y = p at *` first.
-- Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.at_base`.
+- Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.base_at`.
 
 ### Closing & composing blocks
-- `exact Block.done` proves the postcondition and the frame via `rivet_known`. With `exact Block.done proof`, supply the postcondition yourself.
-- Given `inner : Block P e`, `start : P t` and `pre : e.requires t`, use `Block.then (inner t start pre) fun u kept post => ...` to compose by hand.
-- Use `Block.loop inv measure holds body` for a loop.
+- `exact Block.done` proves the postcondition and frame via `rivet_known`. Supply either with `(post := ...)` or `(kept := ...)`.
+- `Block.then (inner t entry pre) fun u kept post => ...` continues from `u`. Omit the continuation to forward the same postcondition and check the outer frame automatically.
+- Given `first : u.SameExcept s c` and `last : t.SameExcept u c`, use `last.trans first` for `t.SameExcept s c`. This works even when the allowed registers are symbolic.
+- Use `Block.loop inv measure initial body` for a loop.
 - Multi-line `Changes` fields must start in the same column, or Lean reports `expected '}'`.
 
 ## Read-Back & Regions
 
 - **Auto-substitution:** Hypotheses (and public fields of `Prop` `structure`s) of the form `loc = expr` at the start state — or at the end of a nested block that modified `loc` — substitute automatically. Direction matters (`expr = loc` is ignored); first match wins; intermediate stepped-state equalities are ignored; unfolds `abbrev`, `let`, and public `Prop` `structure` fields, never `def`.
-- **Regions:** Name regions with `abbrev` (not `def`). `Region.at`, `readBytes`, and `littleEndianAt` are opaque — rewrite with their lemmas in `Rivet/Laws/{Regions,Memory}.lean`.
+- **Regions:** Name regions with `abbrev` (not `def`). `Region.at`, `readLittleEndian`, and `littleEndianAt` are opaque — rewrite with their lemmas in `Rivet/Laws/{Regions,Memory}.lean`.
 - **Automatic geometry (literal offsets/sizes):**
   - `r.at p n` names the `n` bytes of `r` at pointer `p`. Rivet finds the placement proof with `rivet_known`, or you can pass it as a fourth argument. Two regions at pointers that are one expression plus or minus literals (`sp - 360#64`, `sp - 32#64`) resolve `Apart` and `Inside` automatically, as do segment regions.
-  - `a.Apart b` means the regions share no byte. An empty region is apart from every region. For incompatible permissions in the same kernel, use `Kernel.All.apart` explicitly. For example, `mapped.free.apart writes` separates a new mapping from a writable region.
-  - For variable offsets or lengths, use `h.part` to prove a smaller placement. Given `h : r.Has p n`, `h.fits` gives `p.toNat + n ≤ 2^64`. To equate slices of different parents at the same pointer and length, use `ext <;> simp [Region.at_base, Region.at_length]`.
+  - `a.Apart b` means the regions share no byte. An empty region is apart from every region. For incompatible permissions in the same kernel, use `Kernel.All.apart` explicitly. For example, `mapping.unmapped.apart writable` separates a new mapping from a writable region.
+  - For variable offsets or lengths, use `h.subrange` to prove a smaller placement. Given `h : r.Has p n`, `h.fits` gives `p.toNat + n ≤ 2^64`. To equate slices of different parents at the same pointer and length, use `ext <;> simp [Region.base_at, Region.length_at]`.
   - `Changes.memory` permits changes in the union of the listed regions. Automatic coverage looks for one enclosing region per store or nested allowance. If a write spans adjacent regions, list the combined span too, or supply `Block.done (kept := ...)` by hand.
   - For a symbolic change list, `kept.sameOn r sep` gives `r.Same s.memory t.memory` from `sep : ∀ q ∈ c.memory, r.Apart q`. Pass a final proof of `c.unrestricted = false` if needed.
 - **Manual reads:**
-  - For equality of two packed reads, `rw [← readSlice_eq_iff_readBytes]` gives slice equality. Use `readSlice_eq_iff_readBytes.mp h` to turn a slice equality into a word equality.
+  - For equality of two packed reads, `rw [← readSlice_eq_iff_readLittleEndian]` gives slice equality. Use `readSlice_eq_iff_readLittleEndian.mp h` to turn a slice equality into a word equality.
   - Split a slice crossing a write boundary with `readSlice_add`. Rewrite each part with `readSlice_storeBytes_inside` (written bytes) or `readSlice_storeBytes_apart` (original memory).
-  - At byte offset `i`, `readSlice_bytesAt i` uses the original memory past the end of the list. `readBytes_littleEndianAt i` extracts a word from an encoded number.
+  - At byte offset `i`, `readSlice_bytesAt i` uses the original memory past the end of the list. `readLittleEndian_littleEndianAt i` extracts a word from an encoded number.
   - For any region inside a write, use `Region.Same.storeBytes_inside`. For a disjoint region, use `Region.Same.storeBytes_apart`. Then `same.readSlice placed` gives equality with the updated memory on the right.
 - **Concrete memory:** Literal reads at literal addresses through `Starts` or `r.Same concrete m` evaluate automatically.
 - **Quantified invariants (`∀` / `def`):** Prove a carry lemma from `r.Same m m'` and apply `h.carry (by rivet_known)`.

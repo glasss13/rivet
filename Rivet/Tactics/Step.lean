@@ -184,7 +184,7 @@ private meta def sequenceRule (name : Name) : MetaM Expr := do
       let block ← whnfR block
       unless block.isAppOfArity ``Internal.Reaches 4 do throwError "rivet_step: unexpected contract type {block}"
       forallBoundedTelescope (← inferType (mkConst ``Internal.Reaches)) (some 3) fun outer _ => do
-        let step := mkAppN (mkConst ``Block.thenStep) #[outer[0]!, block.getArg! 0, block.getArg! 1,
+        let step := mkAppN (mkConst ``Rivet.Internal.Block.thenStep) #[outer[0]!, block.getArg! 0, block.getArg! 1,
           outer[1]!, block.getArg! 2, outer[2]!, mkAppN (mkConst name levels) args]
         let rest ← mkFreshExprSyntheticOpaqueMVar (← inferType step).bindingDomain!
         let (locals, goal) ← rest.mvarId!.introN 3 [`rivet_next, `rivet_fact_code, `post]
@@ -353,7 +353,7 @@ private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : 
   let places ← scope.placements pointer size
   let some (first, _) := places[0]?
     | throwError "rivet_step: the access `{tag}` of {at_} is not placed. State its place before this step, \
-        from one you have (`placed.part`) or from its two bounds:\
+        from one you have (`placed.subrange`) or from its two bounds:\
         {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) pointer size)}\nfor the region `r` it lies in; \
         `r.Has p r.length` places every part of `r`. {← Places.named known}{← scope.notes asked pointer}"
   for (region, placed) in places do
@@ -416,7 +416,7 @@ end Step
 syntax (name := rivetStep) "rivet_step" (" as " ident)? (" if " ident)? : tactic
 
 private meta def Step.writeTheorems : MetaM SimpTheorems :=
-  #[``MachineState.write, ``MachineState.writeMemory, ``Width.bits].foldlM SimpTheorems.addDeclToUnfold {}
+  #[``MachineState.writeRegister, ``MachineState.writeMemory, ``Width.bits].foldlM SimpTheorems.addDeclToUnfold {}
 
 open Step in
 private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named? condition? : Option Name)
