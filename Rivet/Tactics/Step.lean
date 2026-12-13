@@ -15,8 +15,7 @@ open Lean Meta Elab Tactic
 meta def reporting {α} (doing : MessageData) (tactic : TacticM α) : TacticM α :=
   tryCatchRuntimeEx tactic fun error => do
     if error.isMaxHeartbeat then
-      throwError "{doing}: it ran out of heartbeats. This part costs too much: split the block, or give \
-        `rivet_arith` only the facts it needs. Raising `maxHeartbeats` hides the cost; it does not remove it."
+      throwError "{doing}: Lean's heartbeat limit was reached. Isolate a smaller goal or split the block."
     if error.isMaxRecDepth then throwError "{doing}: it reached Lean's recursion limit."
     throw error
 
@@ -363,7 +362,7 @@ private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : 
     | throwError "rivet_step: the access `{tag}` of {at_} could not be placed. Prove its placement before this step, \
         from one you have (`placed.subrange`) or from its two bounds:\
         {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) pointer size)}\nfor the region `r` it lies in; \
-        `r.Has p r.length` places every part of `r`. {← Places.nearby known pointer}{← scope.notes asked pointer}"
+        `r.Has p r.length` places every part of `r`. {← Places.nearby known pointer}{MessageData.joinSep (← scope.notes asked pointer).toList ""}"
   for (region, placed) in places do
     let some holds ← Places.all? known kernel region test | continue
     return ← granted (mkApp7 (mkConst ``Kernel.All.permits) kernel region test pointer size holds placed)
@@ -590,7 +589,7 @@ syntax (name := rivetStepTo) "rivet_step" &" to " term (" as " ident)? : tactic
 -- jumps whose condition simplifies to `True` or `False` are followed automatically; an undecided
 -- branch or fallible system call stops it, as a bare step does.
 open Step in
-@[tactic rivetStepTo] meta def Step.evalRivetStepTo : Tactic := fun stx => withMainContext do
+@[tactic rivetStepTo] meta def Step.evalRivetStepTo : Tactic := fun stx => withMainContext <| reporting m!"rivet_step to {stx[2]}" do
   let some target ← Fetch.addressValue? (← withoutRecover <| Term.elabTermAndSynthesize stx[2] (mkApp (mkConst ``BitVec) (mkNatLit 64)))
     | throwError "rivet_step to: expected a concrete address, could not evaluate `{stx[2]}`"
   let named? := if stx[3].getNumArgs > 0 then some stx[3][1].getId else none

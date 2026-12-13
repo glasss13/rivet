@@ -9,6 +9,17 @@ open Lean Meta Elab Tactic
 
 namespace ReadBack
 
+meta initialize registerTraceClass `Rivet.diagnostics
+
+-- Bound individual expressions in reports only. Keep both sides of an equality visible.
+meta def diagnostic (message : MessageData) : MetaM MessageData := do
+  if (← isTracingEnabledFor `Rivet.diagnostics) || (← getOptions).contains `pp.maxSteps then
+    return ← addMessageContext message
+  withOptions (pp.maxSteps.set · 160) <| addMessageContext message
+
+meta def residual (type : Expr) : MessageData :=
+  if let some (_, lhs, rhs) := type.eq? then indentD m!"{lhs} = {rhs}" else indentExpr type
+
 -- `Changes.Covers c r`: a region the change lists that `r` lies in.
 meta def covers (c r : Expr) : MetaM (Option Expr) := do
   let listed ← listItems (mkApp (mkConst ``Changes.memory) c)
@@ -153,14 +164,14 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
   return #[(← goal.replaceTargetDefEq type, none)]
 
 -- Where each read of a part stopped short of the block's start.
-meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
+meta def stops (scope : Walk) (type : Expr) : MetaM (Option MessageData) := do
   let history := scope.history
   let reads ← IO.mkRef (#[] : Array Expr)
   forEachExpr type fun e => do
     if e.hasLooseBVars then return
     if (location? e).isSome then
       unless (← reads.get).contains e do reads.modify (·.push e)
-  let mut why := m!""
+  let mut why := #[]
   for read in ← reads.get do
     if let some (listed, _) := registerFile? read then
       let state := read.appFn!.appArg!
@@ -168,43 +179,43 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
       let name := (← whnfR register).constName?.getD .anonymous
       let inside ← (history.keptBy state).filterM fun (_, c, _) => return (← changedRegisters c listed).contains name
       if let some (_, c, _) := inside[0]? then
-        why := why ++ m!"\nThe read of `{register}` stopped at the nested block that ended in {← describe state}: \
+        why := why.push m!"\nThe read of `{register}` stopped at the nested block that ended in {← describe state}: \
           `{register}` is in its change{indentExpr c}\nExpose the value you need in the postcondition."
       continue
     if let some state := read.app1? ``MachineState.kernel then
       unless (history.keptBy state).isEmpty do
-        why := why ++ m!"\nThe kernel was read back to the nested block that ended in {← describe state}: its change \
+        why := why.push m!"\nThe kernel was read back to the nested block that ended in {← describe state}: its change \
           lists the kernel. Expose the kernel facts you need in the postcondition."
       continue
     if read.isAppOfArity ``MachineState.files 2 then continue
     if let some state := read.app1? ``MachineState.files then
       unless (history.keptBy state).isEmpty do
-        why := why ++ m!"\nThe files were read back to the nested block that ended in {← describe state}: its change \
+        why := why.push m!"\nThe files were read back to the nested block that ended in {← describe state}: its change \
           lists the files. Expose the file facts you need in the postcondition."
       continue
     if let some (memory, address, size) := read.app3? ``readLittleEndian <|> read.app3? ``readSlice then
       if moves history memory then
         match (← scope.placements address size)[0]? with
         | none =>
-          why := why ++ m!"\nThe read{indentExpr read}\ncould not be placed. Prove a placement covering the read:{indentExpr (mkApp3 (mkConst ``Region.Has)
+          why := why.push m!"\nThe read{indentExpr read}\ncould not be placed. Prove a placement covering the read:{indentExpr (mkApp3 (mkConst ``Region.Has)
               (mkConst `r) address size)}\nfor the region `r` it lies in; `r.Has p r.length` places every part of `r`. \
               {← Places.nearby (← scope.places) address}"
         | some (r, _) =>
           if let (final, _, some whyStopped) ← scope.regionStep r memory then
             let (reason, own) ← whyStopped
-            why := why ++ m!"\nThe read{indentExpr read}\nplaced in `{r}`, {reason}"
+            why := why.push m!"\nThe read{indentExpr read}\nplaced in `{r}`, {reason}"
             if let (true, some (_, _, _, stored, _)) := (own, ← store? history final) then
               if read.isAppOf ``readLittleEndian then
-                why := why ++ m!"\nFor equality of two packed reads, use `rw [← readSlice_eq_iff_readLittleEndian]` first."
-              why := why ++ m!"\nIf the slice crosses a write boundary, split with `readSlice_add`. Rewrite each part with \
+                why := why.push m!"\nFor equality of two packed reads, use `rw [← readSlice_eq_iff_readLittleEndian]` first."
+              why := why.push m!"\nIf the slice crosses a write boundary, split with `readSlice_add`. Rewrite each part with \
                 `readSlice_storeBytes_inside` or `readSlice_storeBytes_apart`. Check the value of the written bytes."
               if stored.isAppOf ``bytesAt then
-                why := why ++ m!"\nAfter rewriting with `mₙ_def` and `readSlice_storeBytes_inside`, \
+                why := why.push m!"\nAfter rewriting with `mₙ_def` and `readSlice_storeBytes_inside`, \
                   `readSlice_bytesAt` gives the returned bytes and preserves the original tail on a short read."
     else if !(history.keptBy read.appArg!).isEmpty then
-      why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
+      why := why.push m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
         nested block. A change says nothing of them: only the block's postcondition does."
-  return why
+  return if why.isEmpty then none else some (MessageData.joinSep why.toList "")
 
 -- For an error only: what a statement is about: its variables, and the registers, reads and fields it
 -- reads.
@@ -232,7 +243,7 @@ meta partial def differ (a b : Expr) : MetaM (Expr × Expr) := do
   return (a, b)
 
 -- For an error only: a hypothesis that says `type` once definitions are unfolded. Never used to close.
-meta def unfolded (type : Expr) (facts : Array (Expr × Expr)) : MetaM MessageData := do
+meta def unfolded (type : Expr) (facts : Array (Expr × Expr)) : MetaM (Option MessageData) := do
   for (proof, part) in facts do
     unless part.getAppFn == type.getAppFn do continue
     let start ← IO.getNumHeartbeats
@@ -242,10 +253,10 @@ meta def unfolded (type : Expr) (facts : Array (Expr × Expr)) : MetaM MessageDa
       (fun _ => pure false)
     if same then
       let (theirs, ours) ← differ part type
-      return m!"\nThe hypothesis{indentD m!"{proof} : {part}"}\nsays this with{indentExpr theirs}\nfor{indentExpr ours}\n\
+      return some m!"\nThe hypothesis{indentD m!"{proof} : {part}"}\nsays this with{indentExpr theirs}\nfor{indentExpr ours}\n\
         which are the same only by unfolding a definition. Rivet compares statements as written, through \
         `abbrev`s only: state both one way."
-  return m!""
+  return none
 
 -- A part closes when it is a hypothesis or part of one, an instance of a general one, or has two
 -- equal sides.
@@ -286,7 +297,7 @@ meta def elsewhere (type : Expr) : MetaM (Option MessageData) := do
   let some asked ← Fetch.addressValue? asked | return none
   let some (_, at_, _) ← Step.findPc? state | return none
   if at_ == asked then return none
-  return some m!"The block is at 0x{Fetch.hex at_}. The goal requires 0x{Fetch.hex asked}. \
+  return some m!"\nThe block is at 0x{Fetch.hex at_}. The goal requires 0x{Fetch.hex asked}. \
     Check the endpoint. If the path reaches it, use `rivet_step to 0x{Fetch.hex asked}` first."
 
 meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Expr))
@@ -309,7 +320,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
     if let some (_, proof) := found then
       leaf.assign proof
       return none
-    return some (← addMessageContext m!"{indentExpr type}\nI could not establish that {← describe state} holds this code.")
+    return some (← diagnostic m!"{indentExpr type}\nI could not establish that {← describe state} holds this code.")
   -- `r.Same earlier later`: the region followed back from `later`.
   if let some (r, earlier, memory) := (← instantiateMVars (← leaf.getType)).app3? ``Region.Same then
     let mut final := memory
@@ -340,7 +351,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
         | some proof => pure proof
         | none => mkAppOptM ``Region.Same.refl #[r, earlier])
       return none
-    return some (← addMessageContext m!"{indentExpr (← leaf.getType)}\nFollowing `{r}` back from{indentExpr memory}\n\
+    return some (← diagnostic m!"{indentExpr (← leaf.getType)}\nFollowing `{r}` back from{indentExpr memory}\n\
       {match stop? with
         | some (reason, true) => m!"{reason} Use `Region.Same.storeBytes_inside` for the written part \
             and `Region.Same.storeBytes_apart` for the rest. Check that the new bytes agree with the requested memory."
@@ -358,7 +369,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       | none => leaf.assign (← mkAppOptM ``Or.inr #[left, right, rightGoal]); return none
       | some whyRight =>
         saved.restore
-        return some m!"I could not prove either side.\nLeft:{whyLeft}\nRight:{whyRight}"
+        return some m!"\nI could not prove either side.\nLeft:{whyLeft}\nRight:{whyRight}"
   let some rest ← scope.readBack leaf | return none
   if ← finish scope rest facts then return none
   if let some why ← elsewhere type then return some why
@@ -372,41 +383,44 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
         | some equal => mkEqMP equal source
         | none => mkExpectedTypeHint source shown)
       return none
-    let notes ← scope.notes type shown
+    let target := if type == shown || frame then residual shown else
+      m!"{residual type}\nRead back as{residual shown}"
+    let messages ← scope.notes type shown
+    let notes := MessageData.joinSep messages.toList ""
     if let some (_, pointer, _) := shown.app3? ``Region.Has then
-      return some (← addMessageContext m!"{indentExpr shown}\nI could not place this entire range in the requested \
+      return some (← diagnostic m!"{target}\nI could not place this entire range in the requested \
         region. {← Places.nearby (← scope.places) pointer} Use `placed.subrange` on a larger range or prove both bounds.{notes}")
     if shown.isAppOf ``Region.Apart then
-      return some (← addMessageContext m!"{indentExpr shown}\nI could not establish disjointness. \
+      return some (← diagnostic m!"{target}\nI could not establish disjointness. \
         Supply an `Apart` fact or unfold `Region.Apart` and prove the bounds.{notes}")
     if (← whnfR shown).isAppOf ``Kernel.All then
-      return some (← addMessageContext m!"{indentExpr shown}\nI could not establish this permission. \
+      return some (← diagnostic m!"{target}\nI could not establish this permission. \
         Supply it for this region or an enclosing one in the relevant kernel.{notes}")
-    let reason ← stops scope shown
-    unless (← reason.format).isEmpty do
-      return some (← addMessageContext m!"{indentExpr shown}\nA read in it stopped short of the block's start.{reason}{notes}")
+    if let some reason ← stops scope shown then
+      let goal := if ← Places.same type shown then residual shown else target
+      return some (← diagnostic m!"{goal}{reason}{notes}")
     if (shown.find? fun e => e.isFVar && scope.history.later.contains e.fvarId!).isSome then
       let env ← getEnv
       if let some name := shown.getAppFn.constName?.filter fun name => (env.find? name).any (·.isDefinition) then
         let memory := (shown.find? (moves scope.history ·)).isSome
         let carry := if memory then m!" If the predicate depends on unchanged bytes, you can also \
           transport an earlier fact using a lemma about `r.Same m m'`." else m!""
-        return some (← addMessageContext m!"{indentExpr shown}\nRivet does not unfold `{mkConst name}`. \
+        return some (← diagnostic m!"{target}\nRivet does not unfold `{mkConst name}`. \
           Try `unfold {mkConst name}` or prove its fields separately.{carry}")
     if shown.eq?.any fun (_, lhs, rhs) => lhs.isAppOf ``MachineState.code && rhs.isAppOf ``MachineState.code then
-      return some (← addMessageContext m!"{indentExpr shown}\nI could not trace these states to the same code.")
-    if frame then return some (← addMessageContext m!"{indentExpr shown}{notes}")
+      return some (← diagnostic m!"{target}\nI could not trace these states to the same code.")
+    if frame then return some (← diagnostic m!"{target}{notes}")
     let spelling ← unfolded shown facts
-    unless (← spelling.format).isEmpty && (← notes.format).isEmpty do
-      return some (← addMessageContext m!"{indentExpr shown}{spelling}{notes}")
+    if spelling.isSome || !messages.isEmpty then
+      return some (← diagnostic m!"{target}{spelling.getD m!""}{notes}")
     let atoms ← atomsOf shown
     let related := facts.filter fun (_, part) => atoms.any fun atom => (part.find? (· == atom)).isSome
     let hint := if related.isEmpty then m!"" else
       m!"\nRelated facts include {MessageData.joinSep (related.toList.take 3 |>.map fun (proof, _) => m!"`{proof}`") ", "}."
     let numeric := (shown.isAppOf ``Eq || shown.isAppOf ``LE.le || shown.isAppOf ``LT.lt) &&
       (shown.getAppArgs[0]?.any fun t => t.isConstOf ``Nat || t.isConstOf ``Int || t.isAppOf ``BitVec)
-    let arith := if numeric then m!"\nFor arithmetic, try `rivet_arith [facts]`." else m!""
-    return some (← addMessageContext m!"{indentExpr shown}{hint}{arith}")
+    let message ← diagnostic m!"{target}{hint}"
+    return some (if numeric then .tagged `Rivet.arithmetic message else message)
 where
   closeAll (goal : MVarId) : TacticM (Option MessageData) := do
     for (leaf, _) in ← leaves scope goal do
@@ -423,11 +437,20 @@ meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := st
     for (leaf, note) in ← leaves scope work.mvarId! do
       let asked ← leaf.withContext do addMessageContext m!"{← instantiateMVars (← leaf.getType)}"
       let failure ← reporting m!"rivet_known: the part{indentD (note.getD asked)}\nwas not closed" do
-        return (← close scope leaf facts note.isSome).map fun why => m!"{note.getD asked}\nRead back: {why}"
-      if let some failure := failure then failures := failures.push failure
+        return ← close scope leaf facts note.isSome
+      if let some why := failure then
+        failures := failures.push (match note with
+          | some reason => m!"\n{reason}{why}"
+          | none => why)
   unless failures.isEmpty do
-    throwError "rivet_known: {failures.size} part(s) of{indentExpr wanted}\nremain unproved.\n\
-      {MessageData.joinSep (failures.toList.map fun why => m!"• {why}") "\n"}"
+    let full ← isTracingEnabledFor `Rivet.diagnostics
+    let shown := if full then failures else failures.extract 0 3
+    let more := if shown.size == failures.size then m!"" else
+      m!"\n{failures.size - shown.size} more unproved parts. Use `set_option trace.Rivet.diagnostics true` for all."
+    let hint := if shown.any (·.hasTag (· == `Rivet.arithmetic)) then
+      m!"\nFor arithmetic, try `rivet_arith [facts]`." else m!""
+    let goals := MessageData.joinSep shown.toList "\n"
+    throwError (← diagnostic m!"rivet_known: unproved obligations{goals}{more}{hint}")
   start.assign (← instantiateMVars work)
 
 
