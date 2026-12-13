@@ -85,9 +85,12 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
   - `a.Apart b` means the regions share no byte. An empty region is apart from every region. A region `mmap` or `brk` returned is apart from a mapped one by `mapped.free.apart writes`, from its `Kernel.Free` fact and the other region's `Kernel.Writes` or `Kernel.Reads` in the same kernel. Rivet does not derive it: state it where a read or a call needs it. `rivet_known` names this lemma when the fact is missing. Given a bound `h : a.base + a.length ≤ b.base`, use `unfold Region.Apart` then `rivet_arith [h]`.
   - A region made with `at` places itself, and a literal-sized `r.Has base len` covers literal-offset accesses inside it. Variable lengths/offsets need an explicit `have : r.Has p n := h.part ...`.
   - Given `h : r.Has p n`, Rivet uses the exact slice `r.at p n h` for reads, writes, permissions and change lists. If `full : r.length = n`, use `rw [h.at_eq_self full]` to replace that slice with `r`. This rewrite is explicit.
-  - After `m.storeBytes p n src`, a read inside the write comes from `src`. A read apart from it comes from `m`. Split reads that cross a boundary. To prove agreement directly, use `Region.Same.storeBytes_inside h (Nat.le_of_eq full) m src` on all of `r`, or `Region.Same.storeBytes_apart h sep m src` on a region `q` with `sep : q.Apart r`. Both give `Region.Same` proofs usable with `.readSlice` and `readBytes_congr`.
-  - `readBytes_littleEndianAt` extracts a word from an encoded number at a known byte offset. It also works independently of a write.
   - `Changes.memory` is a `List Region`. List the regions a block may modify directly, e.g. `{ memory := [buffer, stack.at sp 32] }`. Every store and each region a nested block may change must fit inside a single listed region.
+- **Manual reads:**
+  - For equality of two packed reads, `rw [← readSlice_eq_iff_readBytes]` gives slice equality. Use `readSlice_eq_iff_readBytes.mp h` to turn a slice equality into a word equality.
+  - Split a slice crossing a write boundary with `readSlice_add`. Rewrite each part with `readSlice_storeBytes_inside` (written bytes) or `readSlice_storeBytes_apart` (original memory).
+  - At byte offset `i`, `readSlice_bytesAt i` uses the original memory past the end of the list. `readBytes_littleEndianAt i` extracts a word from an encoded number.
+  - For a write filling a region, use `Region.Same.storeBytes_inside`. For a disjoint region, use `Region.Same.storeBytes_apart`. Then `same.readSlice placed` gives equality with the updated memory on the right.
 - **Concrete memory:** Literal reads at literal addresses through `Starts` or `r.Same concrete m` evaluate automatically.
 - **Quantified invariants (`∀` / `def`):** Prove a carry lemma from `r.Same m m'` and apply `h.carry (by rivet_known)`.
 

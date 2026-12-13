@@ -333,10 +333,7 @@ theorem MachineState.Except.same {t s : MachineState} {c : Changes} (kept : t.Ex
   have bound := address.isLt
   have same := kept.sameMemory limited address 1
     (fun other member => by have := misses other member; unfold Region.Apart at this; unfold Region.Contains at inside; omega) (by omega)
-  rw [readBytes_one, readBytes_one] at same
-  have := congrArg BitVec.toNat same
-  simp only [BitVec.toNat_ofNat] at this
-  exact Fin.ext (by omega)
+  simpa [readSlice] using readSlice_eq_iff_readBytes.mpr same.symm
 
 -- Two memories that read the same outside a change. `Except.sameMemory` is this of the two states'.
 def Changes.Same (c : Changes) (later earlier : Memory) : Prop :=
@@ -368,7 +365,7 @@ theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointe
   have := misses _ member
   have := placed.start
   have := placed.finish
-  rw [Rivet.readBytes_congr (Memory.readSlice_storeBytes_outside _ _ (by omega) fits)]
+  rw [Rivet.readSlice_eq_iff_readBytes.mp (readSlice_storeBytes_apart (by omega) fits)]
   exact rest address length misses fits
 
 -- A nested block whose change this one covers.
