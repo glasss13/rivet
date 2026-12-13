@@ -397,7 +397,8 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       return some (← diagnostic m!"{target}\nI could not establish this permission. \
         Supply it for this region or an enclosing one in the relevant kernel.{notes}")
     if let some reason ← stops scope shown then
-      return some (← diagnostic m!"{target}\nA read in it stopped short of the block's start.{reason}{notes}")
+      let goal := if ← Places.same type shown then residual shown else target
+      return some (← diagnostic m!"{goal}{reason}{notes}")
     if (shown.find? fun e => e.isFVar && scope.history.later.contains e.fvarId!).isSome then
       let env ← getEnv
       if let some name := shown.getAppFn.constName?.filter fun name => (env.find? name).any (·.isDefinition) then

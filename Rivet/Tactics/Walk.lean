@@ -62,13 +62,21 @@ meta def store? (history : History) (memory : Expr) : MetaM (Option (Expr × Exp
   let_expr Memory.storeBytes earlier base length bytes := stored | return none
   return some (earlier, base, length, bytes, ← fact?.elim (mkEqRefl memory) pure)
 
--- Only report overlap when a nonempty range starts inside the other.
+-- Distinguish known overlap from a failed disjointness lookup, including a nonempty
+-- slice of a parent whose own pointer or size is unknown.
 private meta def overlap (a b : Expr) : MetaM Bool := do
+  let size (r : Expr) : MetaM (Option Nat) := do
+    let some (n, _) ← Places.length? r | return none
+    getNatValue? n
+  let n ← size a
+  let m ← size b
+  if n == some 0 || m == some 0 then return false
+  if n.isSome && (← Places.inside? a b).isSome then return true
+  if m.isSome && (← Places.inside? b a).isSome then return true
+  let (some n, some m) := (n, m) | return false
   let (some (p, _), some (q, _)) := (← Places.start? a, ← Places.start? b) | return false
-  let (some (n, _), some (m, _)) := (← Places.length? a, ← Places.length? b) | return false
-  let (some n, some m) := (← getNatValue? n, ← getNatValue? m) | return false
   let some (distance, _) ← Places.between? p q | return false
-  return n > 0 && m > 0 && (distance < m || 2^64 - distance < n)
+  return distance < m || 2^64 - distance < n
 
 meta structure Walk where
   history : History
