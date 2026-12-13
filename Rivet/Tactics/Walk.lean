@@ -182,14 +182,14 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
     let ofStoreEq (source same : Expr) := mkApp6 (mkConst ``Region.Same.of_eq) r source stored memory fact same
     for (other, placed) in places do
       if let some apart ← w.apart r other then
-        let same := mkAppN (mkConst ``Rivet.Region.Same.storeBytes_apart)
+        let same := mkAppN (mkConst ``Region.Same.storeBytes_away)
           #[r, other, base, length, placed, apart, earlier, bytes]
         return ← next earlier fun first rest =>
           pure (mkApp6 (mkConst ``Region.Same.trans) r first earlier memory rest (ofStoreEq earlier same))
     for (other, placed) in places do
       let some inside ← Places.insideSlice? (← w.places) r other | continue
       let some fills ← Places.fills? (← w.places) other length | continue
-      let written := mkApp7 (mkConst ``Rivet.Region.Same.storeBytes_inside) other base length placed fills earlier bytes
+      let written := mkApp7 (mkConst ``Region.Same.storeBytes_fills) other base length placed fills earlier bytes
       let same := mkApp6 (mkConst ``Region.Same.inside) r other bytes stored written inside
       return (bytes, some (ofStoreEq bytes same), none)
     let other := places[0]!.1
@@ -206,7 +206,7 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
       match ← allRegions c motive (w.apart r) with
       | .inl proof =>
         let prev := mkApp (mkConst ``MachineState.memory) earlier
-        let step := mkApp7 (mkConst ``MachineState.Except.same) state earlier c kept r (← mkEqRefl (mkConst ``Bool.false)) proof
+        let step := mkApp7 (mkConst ``Rivet.MachineState.Except.sameOn) state earlier c kept r proof (← mkEqRefl (mkConst ``Bool.false))
         return ← next prev fun first rest =>
           pure (if first == prev then step else mkApp6 (mkConst ``Region.Same.trans) r first prev memory rest step)
       | .inr range => stop := stop <|> some do

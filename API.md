@@ -82,15 +82,15 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 - **Regions:** Name regions with `abbrev` (not `def`). `Region.at`, `readBytes`, and `littleEndianAt` are opaque — rewrite with their lemmas in `Rivet/Laws/{Regions,Memory}.lean`.
 - **Automatic geometry (literal offsets/sizes):**
   - `r.at p n` names the `n` bytes of `r` at pointer `p`. Rivet finds the placement proof with `rivet_known`, or you can pass it as a fourth argument. Two regions at pointers that are one expression plus or minus literals (`sp - 360#64`, `sp - 32#64`) resolve `Apart` and `Inside` automatically, as do segment regions.
-  - `a.Apart b` means the regions share no byte. An empty region is apart from every region. A region `mmap` or `brk` returned is apart from a mapped one by `mapped.free.apart writes`, from its `Kernel.Free` fact and the other region's `Kernel.Writes` or `Kernel.Reads` in the same kernel. Rivet does not derive it: state it where a read or a call needs it. `rivet_known` names this lemma when the fact is missing. Given a bound `h : a.base + a.length ≤ b.base`, use `unfold Region.Apart` then `rivet_arith [h]`.
-  - A region made with `at` places itself, and a literal-sized `r.Has base len` covers literal-offset accesses inside it. Variable lengths/offsets need an explicit `have : r.Has p n := h.part ...`.
-  - Given `h : r.Has p n`, Rivet uses the exact slice `r.at p n h` for reads, writes, permissions and change lists. If `full : r.length = n`, use `rw [h.at_eq_self full]` to replace that slice with `r`. This rewrite is explicit.
-  - `Changes.memory` is a `List Region`. List the regions a block may modify directly, e.g. `{ memory := [buffer, stack.at sp 32] }`. Every store and each region a nested block may change must fit inside a single listed region.
+  - `a.Apart b` means the regions share no byte. An empty region is apart from every region. For incompatible permissions in the same kernel, use `Kernel.All.apart` explicitly. For example, `mapped.free.apart writes` separates a new mapping from a writable region.
+  - For variable offsets or lengths, use `h.part` to prove a smaller placement. Given `h : r.Has p n`, `h.fits` gives `p.toNat + n ≤ 2^64`. To equate slices of different parents at the same pointer and length, use `ext <;> simp [Region.at_base, Region.at_length]`.
+  - `Changes.memory` permits changes in the union of the listed regions. Automatic coverage looks for one enclosing region per store or nested allowance. If a write spans adjacent regions, list the combined span too, or supply `Block.done (kept := ...)` by hand.
+  - For a symbolic change list, `kept.sameOn r sep` gives `r.Same s.memory t.memory` from `sep : ∀ q ∈ c.memory, r.Apart q`. Pass a final proof of `c.unrestricted = false` if needed.
 - **Manual reads:**
   - For equality of two packed reads, `rw [← readSlice_eq_iff_readBytes]` gives slice equality. Use `readSlice_eq_iff_readBytes.mp h` to turn a slice equality into a word equality.
   - Split a slice crossing a write boundary with `readSlice_add`. Rewrite each part with `readSlice_storeBytes_inside` (written bytes) or `readSlice_storeBytes_apart` (original memory).
   - At byte offset `i`, `readSlice_bytesAt i` uses the original memory past the end of the list. `readBytes_littleEndianAt i` extracts a word from an encoded number.
-  - For a write filling a region, use `Region.Same.storeBytes_inside`. For a disjoint region, use `Region.Same.storeBytes_apart`. Then `same.readSlice placed` gives equality with the updated memory on the right.
+  - For any region inside a write, use `Region.Same.storeBytes_inside`. For a disjoint region, use `Region.Same.storeBytes_apart`. Then `same.readSlice placed` gives equality with the updated memory on the right.
 - **Concrete memory:** Literal reads at literal addresses through `Starts` or `r.Same concrete m` evaluate automatically.
 - **Quantified invariants (`∀` / `def`):** Prove a carry lemma from `r.Same m m'` and apply `h.carry (by rivet_known)`.
 
