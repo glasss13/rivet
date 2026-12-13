@@ -45,9 +45,11 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
   let mut listed := #[]
   let mut given := #[]
   for term in terms do
-    let proof ← instantiateMVars (← Tactic.elabTerm term none)
+    let proof ← instantiateMVars (← withoutRecover <| Tactic.elabTerm term none)
     listed := listed.push proof
     let type ← inferType proof
+    unless ← isProp type do
+      throwErrorAt term "rivet_arith: expected a proof, but `{term}` has type `{type}`."
     -- `lia` does not instantiate a general statement, so one would be silently unused.
     if let .forallE _ domain _ _ ← whnfR type then
       unless ← isProp domain do

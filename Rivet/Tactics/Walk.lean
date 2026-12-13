@@ -62,11 +62,13 @@ meta def store? (history : History) (memory : Expr) : MetaM (Option (Expr × Exp
   let_expr Memory.storeBytes earlier base length bytes := stored | return none
   return some (earlier, base, length, bytes, ← fact?.elim (mkEqRefl memory) pure)
 
--- What to state for a store or a nested block into `other` that `r` is not known to be apart from.
-meta def notApart (r other : Expr) : MetaM MessageData := do
-  if (← Places.inside? other r).isSome then
-    return m!"`{other}` lies in `{r}`, so the two are never apart. Place the read in a part of `{r}` apart from it."
-  return m!"Nothing says the two regions are apart: state `{mkApp2 (mkConst ``Region.Apart) r other}`."
+-- Only report overlap when a nonempty range starts inside the other.
+private meta def overlap (a b : Expr) : MetaM Bool := do
+  let (some (p, _), some (q, _)) := (← Places.start? a, ← Places.start? b) | return false
+  let (some (n, _), some (m, _)) := (← Places.length? a, ← Places.length? b) | return false
+  let (some n, some m) := (← getNatValue? n, ← getNatValue? m) | return false
+  let some (distance, _) ← Places.between? p q | return false
+  return n > 0 && m > 0 && (distance < m || 2^64 - distance < n)
 
 meta structure Walk where
   history : History
@@ -177,7 +179,7 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
     let which := describeStore w.history memory length base
     let places ← w.placements base length
     if places.isEmpty then
-      return (memory, none, some (do return (m!"stopped at {← which}which no hypothesis places in a region.", false)))
+      return (memory, none, some (do return (m!"stopped at {← which}which I could not place in a region.", false)))
     let stored := mkApp4 (mkConst ``Memory.storeBytes) earlier base length bytes
     let ofStoreEq (source same : Expr) := mkApp6 (mkConst ``Region.Same.of_eq) r source stored memory fact same
     for (other, placed) in places do
@@ -194,9 +196,9 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
       return (bytes, some (ofStoreEq bytes same), none)
     let other := places[0]!.1
     return (memory, none, some (do
-      if (← Places.inside? other r).isSome || (← Places.inside? r other).isSome then
-        return (m!"stopped at {← which}into `{other}`, which `{r}` meets.", true)
-      return (m!"stopped at {← which}into `{other}`. {← notApart r other}", false)))
+      let hint := if ← overlap r other then m!"The ranges overlap." else
+        m!"If the ranges are disjoint, supply `{mkApp2 (mkConst ``Region.Apart) r other}`."
+      return (m!"stopped at {← which}into `{other}`. {hint}", true)))
   if let some state := memory.app1? ``MachineState.memory then
     if let some (earlier, fact) := w.history.equations[memory]? then
       return ← next earlier fun first rest => pure (mkApp6 (mkConst ``Region.Same.of_eq) r first earlier memory fact rest)
@@ -212,10 +214,11 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
       | .inr range => stop := stop <|> some do
         let where_ := m!"stopped at the nested block that ended in {← describe state}: "
         let other ← instantiateMVars range
-        if (← Places.inside? r other).isSome then
-          return (m!"{where_}`{r}` lies in `{other}`, which its change lists, so only its \
-            postcondition says what `{r}` holds after it. State what you need there.", false)
-        return (m!"{where_}its change lists `{other}`. {← notApart r other}", false)
+        let apart := if (← Places.inside? r other).isSome || (← overlap r other) then m!"" else
+          m!" If the ranges are disjoint, supply `{mkApp2 (mkConst ``Region.Apart) r other}`."
+        return (m!"{where_}the block may change `{other}`.{apart} \
+          If it never writes the bytes you need, narrow its change list to exclude them. \
+          Otherwise, state what you need in its postcondition.", false)
     if stop.isSome then return (memory, none, stop)
   return (memory, none, none)
 
@@ -489,6 +492,15 @@ meta def Walk.notes (w : Walk) (asked shown : Expr) : MetaM MessageData := do
     if value.hasFVar && (shown.find? (· == value)).isSome && !seen.contains source then
       seen := seen.insert source
       notes := notes ++ m!"\n`{key}` is read as `{value}`, by `{source}`."
+  for (_, candidates) in w.candidates do
+    if candidates.size < 2 || seen.contains candidates[0]!.2.1 then continue
+    let (_, first, lhs, value) := candidates[0]!
+    if (shown.find? (· == value)).isNone then continue
+    for (_, second, other, alias) in candidates do
+      if lhs == other && value != alias && (shown.find? (· == alias)).isSome then
+        notes := notes ++ m!"\n`{first}` and `{second}` give different expressions for `{lhs}`. \
+          The first matching equation wins. Prove `{value} = {alias}` explicitly."
+        break
   for (source, location, why) in ← w.skipped.get do
     if [asked, shown].any (·.find? (· == location) |>.isSome) && !seen.contains source then
       seen := seen.insert source

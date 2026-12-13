@@ -18,19 +18,37 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
   let named := stx[2].getArgs.filter (·.getKind == ``Lean.Parser.Term.namedArgument)
   let head : TSyntax `term := ⟨stx[1]⟩
   let applied ← if positional.isEmpty then pure head else `($head $(positional.map (⟨·⟩))*)
-  let given ← Tactic.elabTerm applied none (mayPostpone := true)
+  let given ← withoutRecover <| Tactic.elabTerm applied none (mayPostpone := true)
   let type ← whnfR (← inferType given)
   let (holes, _, result) ← forallMetaTelescopeReducing type
   let names ← holes.mapM fun hole => return (← hole.mvarId!.getDecl).userName
   let result ← whnfR result
   unless result.isAppOfArity ``Internal.Reaches 4 do throwError "rivet_call: not a block:{indentExpr result}"
   unless ← isDefEq (result.getArg! 3) goalArgs[3]! do
-    throwError "rivet_call: the block{indentExpr result}\ndoes not start at the current state `{goalArgs[3]!}`"
+    throwError "rivet_call: the block starts at `{result.getArg! 3}`, but the current state is \
+      {← ReadBack.describe goalArgs[3]!}. Omit the state and give premises by name."
+  let mut supplied := #[]
   for argument in named do
     let name := argument[1].getId
-    let some index := names.idxOf? name | throwError "rivet_call: the block has no argument `{name}`"
-    let hole := holes[index]!.mvarId!
-    hole.assign (← Tactic.elabTermEnsuringType argument[3] (← hole.getType))
+    if supplied.contains name then
+      logWarningAt argument m!"rivet_call: duplicate argument `{name}`. Supply it once."
+    let some index := names.idxOf? name | do
+      let remaining ← (holes.zip names).filterM fun (hole, _) => return !(← hole.mvarId!.isAssigned)
+      let hint := if remaining.isEmpty then m!"No arguments remain." else
+        m!"Remaining arguments: {MessageData.joinSep (remaining.toList.map fun (_, n) => m!"`{n}`") ", "}."
+      throwErrorAt argument "rivet_call: unknown argument `{name}`. {hint}"
+    supplied := supplied.push name
+    let hole := holes[index]!
+    let value ← withoutRecover <| Tactic.elabTermEnsuringType argument[3] (← hole.mvarId!.getType)
+    if ← hole.mvarId!.isAssigned then
+      unless ← isDefEq hole value do
+        if hole == result.getArg! 3 then
+          throwErrorAt argument "rivet_call: the block must start at {← ReadBack.describe goalArgs[3]!}, \
+            but you supplied `{value}`. Omit the state argument."
+        throwErrorAt argument "rivet_call: argument `{name}` is already fixed to `{← instantiateMVars hole}`, \
+          but you supplied `{value}`."
+    else
+      hole.mvarId!.assign value
   let cached ← IO.mkRef (none : Option ReadBack.Walk)
   let index : TacticM ReadBack.Walk := do
     if let some w ← cached.get then return w
