@@ -38,8 +38,17 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
         m!"Remaining arguments: {MessageData.joinSep (remaining.toList.map fun (_, n) => m!"`{n}`") ", "}."
       throwErrorAt argument "rivet_call: unknown argument `{name}`. {hint}"
     supplied := supplied.push name
-    let hole := holes[index]!.mvarId!
-    hole.assign (← withoutRecover <| Tactic.elabTermEnsuringType argument[3] (← hole.getType))
+    let hole := holes[index]!
+    let value ← withoutRecover <| Tactic.elabTermEnsuringType argument[3] (← hole.mvarId!.getType)
+    if ← hole.mvarId!.isAssigned then
+      unless ← isDefEq hole value do
+        if hole == result.getArg! 3 then
+          throwErrorAt argument "rivet_call: the block must start at {← ReadBack.describe goalArgs[3]!}, \
+            but you supplied `{value}`. Omit the state argument."
+        throwErrorAt argument "rivet_call: argument `{name}` is already fixed to `{← instantiateMVars hole}`, \
+          but you supplied `{value}`."
+    else
+      hole.mvarId!.assign value
   let cached ← IO.mkRef (none : Option ReadBack.Walk)
   let index : TacticM ReadBack.Walk := do
     if let some w ← cached.get then return w
