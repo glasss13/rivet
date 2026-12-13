@@ -194,12 +194,14 @@ meta def stops (scope : Walk) (type : Expr) : MetaM MessageData := do
             let (reason, own) ← whyStopped
             why := why ++ m!"\nThe read{indentExpr read}\nplaced in `{r}`, {reason}"
             if let (true, some (_, _, _, stored, _)) := (own, ← store? history final) then
-              why := why ++ m!"\nA read must be wholly inside the write or apart from it. \
-                If the read crosses a boundary, split it there. For a symbolic range, prove agreement with \
+              if read.isAppOf ``readBytes then
+                why := why ++ m!"\nFor equality of two packed reads, use `rw [← readSlice_eq_iff_readBytes]` first."
+              why := why ++ m!"\nSplit a slice crossing a write boundary with `readSlice_add`. Rewrite each part with \
+                `readSlice_storeBytes_inside` or `readSlice_storeBytes_apart`. For agreement over a region, use \
                 `Region.Same.storeBytes_inside` or `Region.Same.storeBytes_apart`."
               if stored.isAppOf ``bytesAt then
-                why := why ++ m!"\nFor the list of bytes written by `read`, rewrite with `mₙ_def`, then use \
-                  `readSlice_storeBytes_inside` followed by `readSlice_bytesAt`."
+                why := why ++ m!"\nAfter rewriting with `mₙ_def` and `readSlice_storeBytes_inside`, \
+                  `readSlice_bytesAt` gives the returned bytes and preserves the original tail on a short read."
     else if !(history.keptBy read.appArg!).isEmpty then
       why := why ++ m!"\n`{read.getAppFn}` of {← describe read.appArg!} is the status or a flag after a \
         nested block. A change says nothing of them: only the block's postcondition does."
