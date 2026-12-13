@@ -39,7 +39,7 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
     for (r, placed) in places do
       if let some inside ← covers c r then found := some (r, placed, inside); break
     let some (r, placed, inside) := found
-      | throwError "{← which}is into `{first}`, which the change{indentExpr c}\ndoes not list. If the block does write it, list it."
+      | throwError "{← which}is into `{first}`. Could not find one listed region covering this write."
     let rest ← sameMemory scope c earlier start
     return mkAppN (mkConst ``Changes.Same.store)
       #[c, earlier, start, bytes, r, base, length, placed, inside, rest, memory, fact]
@@ -55,8 +55,8 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
           ← sameMemory scope c (mkApp (mkConst ``MachineState.memory) earlier) start]
       | .inr range => missing := missing <|> some range
     if let some range := missing then
-      throwError "the nested block that ended in {← describe state} may change{indentExpr range}\nwhich no region \
-        the change{indentExpr c}\nlists holds."
+      throwError "the nested block that ended in {← describe state} may change{indentExpr range}\n\
+        Could not find one listed region covering this allowance."
   throwError "the memory{indentExpr memory}\nis not traced back to the block's start."
 
 -- `c.SameXmm state s`, with no vector register looked at: no step from `s` to `state` wrote one, and each
@@ -128,7 +128,8 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
     let memory ← try
         sameMemory scope c (mkApp (mkConst ``MachineState.memory) t) (mkApp (mkConst ``MachineState.memory) s)
       catch error =>
-        throwError "the change{indentExpr c}\ndoes not cover what the block wrote: {error.toMessageData}"
+        throwError "could not prove memory preservation automatically for{indentExpr c}\n{error.toMessageData}\n\
+          If several regions cover the span, list the span too or supply `Block.done (kept := ...)` by hand."
     -- The kernel or the files: as they were, unless the change lists them.
     let untouched (flag field : Name) (what : String) : MetaM (Expr × Option (MVarId × Option MessageData)) := do
       let listed := mkApp (mkConst flag) c

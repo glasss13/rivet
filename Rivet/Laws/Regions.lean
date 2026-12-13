@@ -8,10 +8,18 @@ import all Rivet.Interpreter.Memory
 @[expose] public section
 namespace Rivet
 
+@[ext] theorem Region.ext {first second : Region} (base : first.base = second.base)
+    (length : first.length = second.length) : first = second := by
+  cases first; cases second; simp_all
+
 -- `size` bytes at `pointer` lie in the region.
 structure Region.Has (r : Region) (pointer : BitVec 64) (size : Nat) : Prop where
   start : r.base ≤ pointer.toNat
   finish : pointer.toNat + size ≤ r.base + r.length
+
+theorem Region.Has.fits {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size) :
+    pointer.toNat + size ≤ 2^64 :=
+  Nat.le_trans placed.finish r.fits
 
 def Region.Apart (first second : Region) : Prop :=
   RangesApart first.base (first.base + first.length) second.base (second.base + second.length)
@@ -32,7 +40,7 @@ theorem Internal.Region.root_has (start : BitVec 64) (length : Nat)
 -- The `length` bytes of `r` at `pointer`.
 @[no_expose] def Region.«at» (r : Region) (pointer : BitVec 64) (length : Nat)
     (placed : r.Has pointer length := by rivet_known) : Region :=
-  { base := pointer.toNat, length, fits := by have := r.fits; have := placed.finish; omega }
+  { base := pointer.toNat, length, fits := placed.fits }
 
 theorem Region.at_base (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
     (r.at pointer length placed).base = pointer.toNat := by
@@ -47,43 +55,22 @@ theorem Region.at_has (r : Region) (pointer : BitVec 64) (length : Nat) (placed 
   ⟨Nat.le_of_eq (Region.at_base r pointer length placed).symm,
     Nat.le_of_eq (by rw [Region.at_base, Region.at_length])⟩
 
-/-- A slice that fills its parent names exactly the same region. -/
-theorem Region.Has.at_eq_self {r : Region} {p : BitVec 64} {n : Nat}
-    (placed : r.Has p n) (full : r.length = n) : r.at p n placed = r := by
-  have start : p.toNat = r.base := by
-    have := placed.start
-    have := placed.finish
-    omega
-  unfold Region.at
-  simp only [start, ← full]
-
 -- The two memories agree on every byte of the region.
 def Region.Same (r : Region) (earlier later : Memory) : Prop :=
   ∀ address, r.Contains address → earlier address = later address
 
-/-- Inside a write, memory agrees with the source bytes. Apply this to the exact slice
-`r.at pointer size` or to a named region the write fills. See also `Region.Same.storeBytes_apart`. -/
-theorem Region.Same.storeBytes_inside {r : Region} {pointer : BitVec 64} {size : Nat}
-    (placed : r.Has pointer size) (fills : r.length ≤ size) (memory bytes : Memory) :
+theorem Region.Same.storeBytes_inside {r : Region} {memory bytes : Memory} {pointer : BitVec 64} {size : Nat}
+    (start : pointer.toNat ≤ r.base) (finish : r.base + r.length ≤ pointer.toNat + size) :
     r.Same bytes (memory.storeBytes pointer size bytes) := by
   intro address inside
-  have := placed.start
-  have := placed.finish
-  unfold Region.Contains at inside
-  exact (ite_eq_left (show pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size by omega)).symm
+  exact (ite_eq_left ⟨Nat.le_trans start inside.1, Nat.lt_of_lt_of_le inside.2 finish⟩).symm
 
-/-- Apart from a write, memory agrees with the previous memory.
-See also `Region.Same.storeBytes_inside`. -/
-theorem Region.Same.storeBytes_apart {r other : Region} {pointer : BitVec 64} {size : Nat}
-    (placed : other.Has pointer size) (apart : r.Apart other) (memory bytes : Memory) :
+theorem Region.Same.storeBytes_apart {r : Region} {memory bytes : Memory} {pointer : BitVec 64} {size : Nat}
+    (apart : RangesApart r.base (r.base + r.length) pointer.toNat (pointer.toNat + size)) :
     r.Same memory (memory.storeBytes pointer size bytes) := by
   intro address inside
-  have := placed.start
-  have := placed.finish
-  unfold Region.Apart at apart
   unfold Region.Contains at inside
-  have away : ¬ (pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size) := by omega
-  exact (ite_eq_right away).symm
+  exact (ite_eq_right (by omega)).symm
 
 -- Every byte of the region has an access the test allows.
 def Kernel.All (kernel : Kernel) (region : Region) (test : Access → Bool) : Prop :=
@@ -108,20 +95,19 @@ structure Kernel.Mapped (kernel : Kernel) (region : Region) (base : BitVec 64) (
   length : region.length = size
   free : kernel.Free region
 
-theorem Kernel.Free.apart {kernel : Kernel} {free other : Region} {test : Access → Bool}
-    (isFree : kernel.Free free) (holds : kernel.All other test)
-    (unmapped : test .unmapped = false := by decide) : free.Apart other := by
-  have := free.fits
-  have := other.fits
-  refine Classical.byContradiction fun meet => ?_
-  simp only [Region.Apart] at meet
-  have inFree : free.Contains (BitVec.ofNat 64 (max free.base other.base)) := by
-    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
-  have inOther : other.Contains (BitVec.ofNat 64 (max free.base other.base)) := by
-    simp only [Region.Contains, BitVec.toNat_ofNat]; omega
-  have := isFree _ inFree
-  have := holds _ inOther
-  simp_all
+theorem Kernel.All.apart {kernel : Kernel} {first second : Region} {p q : Access → Bool}
+    (left : kernel.All first p) (right : kernel.All second q)
+    (disjoint : ∀ access, p access = true → q access = true → False := by intro access; cases access <;> decide) :
+    first.Apart second := by
+  have := first.fits
+  have := second.fits
+  apply Classical.byContradiction
+  intro overlap
+  unfold Region.Apart at overlap
+  let address := BitVec.ofNat 64 (max first.base second.base)
+  exact disjoint (kernel.access address)
+    (left address (by simp only [address, Region.Contains, BitVec.toNat_ofNat]; omega))
+    (right address (by simp only [address, Region.Contains, BitVec.toNat_ofNat]; omega))
 
 theorem Region.Has.part {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size)
     {inner : BitVec 64} {less : Nat} (start : pointer.toNat ≤ inner.toNat)
@@ -135,6 +121,19 @@ theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Sa
   have := placed.finish
   refine List.map_congr_left fun offset member => same _ ⟨?_, ?_⟩ <;> rw [List.mem_range] at member <;> bv_omega
 
+-- A block leaves alone every byte of a region its change misses.
+theorem MachineState.Except.sameOn {t s : MachineState} {c : Changes} (kept : t.Except s c) (r : Region)
+    (misses : ∀ other ∈ c.memory, r.Apart other) (limited : c.unrestricted = false := by rfl) :
+    r.Same s.memory t.memory := by
+  intro address inside
+  symm
+  apply kept.sameMemory limited
+  intro other member
+  have := misses other member
+  unfold Region.Apart at this
+  unfold Region.Contains at *
+  omega
+
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 
@@ -144,12 +143,6 @@ theorem Region.Apart.symm {first second : Region} (apart : first.Apart second) :
 
 theorem Region.Apart.of_empty {a b : Region} (empty : a.length ≤ 0) : a.Apart b := by
   unfold Region.Apart
-  omega
-
-theorem Region.Has.fits {r : Region} {pointer : BitVec 64} {size : Nat} (placed : r.Has pointer size) :
-    pointer.toNat + size ≤ 2^64 := by
-  have := r.fits
-  have := placed.finish
   omega
 
 -- `inner`'s bytes lie in `outer`.
@@ -174,7 +167,8 @@ theorem Region.Inside.at_of_full_length {inner parent : Region} {pointer : BitVe
     Region.Inside inner (parent.at pointer size placed) := by
   have := placed.start
   have := placed.finish
-  rwa [placed.at_eq_self (by omega)]
+  simp only [Region.Inside, Region.at_base, Region.at_length] at within ⊢
+  omega
 
 -- Two regions that start one expression plus literals apart, as words, compared by their numbers: `b`
 -- starts `distance` bytes past `a`. Neither runs past the top of memory, so no wrap is left to ask about.
@@ -309,6 +303,21 @@ theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Boo
 
 namespace Region.Same
 
+theorem storeBytes_fills {r : Region} {pointer : BitVec 64} {size : Nat}
+    (placed : r.Has pointer size) (fills : r.length ≤ size) (memory bytes : Memory) :
+    r.Same bytes (memory.storeBytes pointer size bytes) := by
+  have := placed.start
+  have := placed.finish
+  exact Rivet.Region.Same.storeBytes_inside (by omega) (by omega)
+
+theorem storeBytes_away {r other : Region} {pointer : BitVec 64} {size : Nat}
+    (placed : other.Has pointer size) (apart : r.Apart other) (memory bytes : Memory) :
+    r.Same memory (memory.storeBytes pointer size bytes) := by
+  have := placed.start
+  have := placed.finish
+  unfold Region.Apart at apart
+  exact Rivet.Region.Same.storeBytes_apart (by omega)
+
 theorem refl {r : Region} {memory : Memory} : r.Same memory memory := fun _ _ => rfl
 
 theorem symm {r : Region} {earlier later : Memory} (same : r.Same earlier later) :
@@ -326,19 +335,9 @@ theorem of_eq {r : Region} {earlier middle later : Memory} (same : later = middl
 
 end Region.Same
 
--- A block leaves alone every byte of a region its change misses.
-theorem MachineState.Except.same {t s : MachineState} {c : Changes} (kept : t.Except s c) {r : Region}
-    (limited : c.unrestricted = false) (misses : ∀ other ∈ c.memory, r.Apart other) : r.Same s.memory t.memory := by
-  intro address inside
-  have bound := address.isLt
-  have same := kept.sameMemory limited address 1
-    (fun other member => by have := misses other member; unfold Region.Apart at this; unfold Region.Contains at inside; omega) (by omega)
-  simpa [readSlice] using readSlice_eq_iff_readBytes.mpr same.symm
-
 -- Two memories that read the same outside a change. `Except.sameMemory` is this of the two states'.
 def Changes.Same (c : Changes) (later earlier : Memory) : Prop :=
-  ∀ (address : BitVec 64) (size : Nat), c.Misses address.toNat (address.toNat + size) →
-    address.toNat + size ≤ 2^64 → readBytes later address size = readBytes earlier address size
+  ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) → later address = earlier address
 
 -- A region lies inside one the change lists.
 def Changes.Covers (c : Changes) (r : Region) : Prop :=
@@ -349,7 +348,7 @@ theorem Changes.Covers.inside {c : Changes} {a b : Region} (member : b ∈ c.mem
 
 namespace Changes.Same
 
-theorem refl {c : Changes} {memory : Memory} : Changes.Same c memory memory := fun _ _ _ _ => rfl
+theorem refl {c : Changes} {memory : Memory} : Changes.Same c memory memory := fun _ _ => rfl
 
 theorem of_eq {c : Changes} {later middle earlier : Memory} (same : later = middle) (rest : Changes.Same c middle earlier) :
     Changes.Same c later earlier := same ▸ rest
@@ -360,23 +359,23 @@ theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointe
     (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
     Changes.Same c later earlier := by
   subst later
-  intro address length misses fits
+  intro address outside
   obtain ⟨listed, member, low, high⟩ := covers
-  have := misses _ member
+  have := outside listed member
   have := placed.start
   have := placed.finish
-  rw [Rivet.readSlice_eq_iff_readBytes.mp (readSlice_storeBytes_apart (by omega) fits)]
-  exact rest address length misses fits
+  unfold Region.Contains at *
+  exact (ite_eq_right (by omega)).trans (rest address outside)
 
 -- A nested block whose change this one covers.
 theorem nested {c inner : Changes} {t u : MachineState} {earlier : Memory} (kept : t.Except u inner)
     (limited : inner.unrestricted = false) (within : ∀ range ∈ inner.memory, Changes.Covers c range) (rest : Changes.Same c u.memory earlier) :
     Changes.Same c t.memory earlier := by
-  intro address size misses fits
-  rw [kept.sameMemory limited address size (fun range member => by
-    obtain ⟨listed, listedIn, low, high⟩ := within range member
-    have := misses listed listedIn; omega) fits]
-  exact rest address size misses fits
+  intro address outside
+  refine (kept.sameMemory limited address ?_).trans (rest address outside)
+  intro range member
+  obtain ⟨listed, listedIn, low, high⟩ := within range member
+  exact fun h => outside listed listedIn ⟨Nat.le_trans low h.1, Nat.lt_of_lt_of_le h.2 high⟩
 
 end Changes.Same
 
