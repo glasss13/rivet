@@ -62,11 +62,11 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 - `as q` introduces `q`, `q_kept : q.SameExcept prev c₁`, and `q_post : P q`. A top-level `∨` in `P` splits into one goal per branch.
 
 ### `rivet_known`
-- Closes goals with no arithmetic and no search. Splits `∧`, `∀`, and public `Prop` `structure`s; tries both sides of `∨`.
+- Checks known facts, including conjunctions and public Prop records. Introduce binders, choose disjuncts, apply general facts and use `decide` explicitly.
 
 ### `rivet_arith [h₁, h₂, ...]`
-- Traces the goal and listed facts back to start, then runs `lia +ac` using **only** the listed facts under a fixed 20,000-heartbeat cap (`maxHeartbeats` does not change it).
-- Splits `Prop` `structure` goals and listed hypotheses automatically. Never pass an uninstantiated `∀` fact.
+- Traces the goal and listed facts back to the start, then splits conjunction goals and runs `lia +ac` under a shared 20,000-heartbeat solver cap. Solver work counts toward the declaration limit.
+- Construct record goals explicitly and list the fields you need, e.g. `rivet_arith [h.upper]`. Instantiate general facts before listing them.
 - For nonlinear products `x * y`, `generalize x * y = p at *` first.
 - Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.base_at`.
 

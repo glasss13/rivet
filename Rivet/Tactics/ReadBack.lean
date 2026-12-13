@@ -103,7 +103,6 @@ meta def unlisted (c : Expr) (listed : Name) (statement : Expr) : MetaM (Expr ×
 meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId × Option MessageData)) :=
     goal.withContext do
   let type ← whnfR (← instantiateMVars (← goal.getType))
-  if type.isForall then return ← leaves scope (← goal.intro1P).2
   -- `t.SameExcept s c`: each register and vector register outside `c` is as it was, each store is into a
   -- region `c` lists, and the kernel and the files are as they were unless `c` lists them. Whatever `c`
   -- is, the code of `t` is the code of `s`.
@@ -249,12 +248,13 @@ meta def unfolded (type : Expr) (facts : Array (Expr × Expr)) : MetaM MessageDa
         `abbrev`s only: state both one way."
   return m!""
 
--- A part closes when it is a hypothesis or part of one, an instance of a general one, or has two
+-- A part closes when it is a hypothesis or part of one, is true, or has two
 -- equal sides.
 meta def finish (w : Walk) (goal : MVarId) (facts : Array (Expr × Expr)) : TacticM Bool :=
     goal.withContext do
   if ← withReducible goal.assumptionCore then return true
   let type ← instantiateMVars (← goal.getType)
+  if type.isConstOf ``True then goal.assign (mkConst ``True.intro); return true
   -- A place, what the kernel allows, and two regions apart: lookups.
   let found ← match_expr ← whnfR type with
     | Region.Has r pointer size => Places.has? (← w.places) r pointer size
@@ -271,13 +271,6 @@ meta def finish (w : Walk) (goal : MVarId) (facts : Array (Expr × Expr)) : Tact
   -- Not full `rfl`: it unfolds word arithmetic. `x ≤ x` has two equal sides too.
   if ← Step.closes (← `(tactic| with_reducible first | rfl | exact Nat.le_refl _ | exact BitVec.le_refl _)) goal then
     return true
-  -- Literals alone, however spelled (`4106#64 = 4106`): evaluated.
-  if !type.hasFVar && !type.hasMVar then
-    if ← Step.closes (← `(tactic| decide)) goal then return true
-  for (proof, part) in facts do
-    if part.isForall then
-      let proof ← Term.exprToSyntax (← mkExpectedTypeHint proof part)
-      if ← Step.closes (← `(tactic| with_reducible apply $proof <;> with_reducible assumption)) goal then return true
   return false
 
 -- A status asked for at one address, where the steps say the block is at another.
@@ -291,7 +284,7 @@ meta def elsewhere (type : Expr) : MetaM (Option MessageData) := do
   return some m!" the block is at 0x{Fetch.hex at_}, and this asks for 0x{Fetch.hex asked}. Step to it, \
     `rivet_step to 0x{Fetch.hex asked}`, or ask for where the block is."
 
-meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Expr)) : TacticM (Option MessageData) :=
+meta def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Expr)) : TacticM (Option MessageData) :=
     leaf.withContext do
   let type ← instantiateMVars (← leaf.getType)
   if type.isAppOfArity ``Eq 3 then
@@ -347,19 +340,6 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
             with `Region.Same.storeBytes_inside` and `Region.Same.storeBytes_apart`."
         | some (reason, false) => reason
         | none => m!"ended at{indentExpr final}\nwhich is not the memory asked for."}")
-  if let some (left, right) := type.app2? ``Or then
-    let saved ← saveState
-    let leftGoal ← mkFreshExprSyntheticOpaqueMVar left
-    match ← closeAll leftGoal.mvarId! with
-    | none => leaf.assign (← mkAppOptM ``Or.inl #[left, right, leftGoal]); return none
-    | some whyLeft =>
-      saved.restore
-      let rightGoal ← mkFreshExprSyntheticOpaqueMVar right
-      match ← closeAll rightGoal.mvarId! with
-      | none => leaf.assign (← mkAppOptM ``Or.inr #[left, right, rightGoal]); return none
-      | some whyRight =>
-        saved.restore
-        return some m!" neither side holds.\nLeft:{whyLeft}\nRight:{whyRight}"
   let some rest ← scope.readBack leaf | return none
   if ← finish scope rest facts then return none
   if let some why ← elsewhere type then return some why
@@ -410,11 +390,6 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
     return some (← addMessageContext m!"{indentExpr shown}\nis not a hypothesis and its sides are not the same.\
       {← unfolded shown facts}\nRivet starts no arithmetic: prove it, `by rivet_arith [facts]`, \
       and give it.{hint}{notes}")
-where
-  closeAll (goal : MVarId) : TacticM (Option MessageData) := do
-    for (leaf, _) in ← leaves scope goal do
-      if let some why ← close scope leaf facts then return some why
-    return none
 
 meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := start.withContext do
   let wanted := (← instantiateMVars (← start.getType)).headBeta

@@ -29,16 +29,8 @@ meta partial def withoutRestatements : MessageData → MessageData
   | .tagged tag message => .tagged tag (withoutRestatements message)
   | message => message
 
-meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
-  -- A record is proved field by field, as a listed record is given field by field. `lia` reads `∧` itself.
-  let type ← whnfR (← instantiateMVars (← getMainTarget))
+meta def arith (stx : Syntax) : TacticM Unit := withMainContext do
   let others := (← getGoals).tail
-  if !type.isAppOf ``And && (← splits type) then
-    for field in ← (← getMainGoal).constructor do
-      setGoals [field]
-      arith stx
-    setGoals others
-    return
   let terms := if stx[1].isNone then #[] else stx[1][1].getSepArgs
   let mut goal ← getMainGoal
   let original ← getLCtx
@@ -53,10 +45,9 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
       unless ← isProp domain do
         throwError "rivet_arith: the fact `{term}` is general: `{type}`. `lia` uses only facts about \
           the goal's terms; give it its arguments."
-    for (part, partType) in ← parts proof type do
-      let (fact, next) ← (← goal.assert (← mkFreshUserName `fact) partType part).intro1P
-      given := given.push fact
-      goal := next
+    let (fact, next) ← (← goal.assert (← mkFreshUserName `fact) type proof).intro1P
+    given := given.push fact
+    goal := next
   -- Check the arithmetic proof as a separate lemma under the same budget.
   let outer := goal
   let outerType ← goal.withContext do instantiateMVars (← goal.getType)
@@ -85,56 +76,56 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
     (fun context => { context.setOptions (maxHeartbeats.set context.options arithBudget) with
       initHeartbeats := start
       maxHeartbeats := arithBudget * 1000 })
-    (do evalTactic (← `(tactic| lia +ac)); proved.set true; close)
-  try
-    tryCatchRuntimeEx attempt fun error => do
-      -- Its budget is its own; Lean's recursion limit is not, and stops the tactic.
-      if error.isMaxRecDepth then throw error
-      -- `grind` reports its own timeout as an ordinary failure, so compare the work done.
-      if error.isMaxHeartbeat || (← IO.getNumHeartbeats) - start ≥ arithBudget * 1000 then
-        -- A product of two terms with variables, in the goal or a listed fact.
-        let product ← goal.withContext do
-          let types := (← getLCtx).foldl (init := #[readType]) fun types decl =>
-            if decl.isImplementationDetail then types else types.push decl.type
-          types.anyM fun type => return ((← instantiateMVars type).find? fun e =>
-            e.isAppOfArity ``HMul.hMul 6 && (e.getArg! 4).hasFVar && (e.getArg! 5).hasFVar).isSome
-        let hint := if product then m!"\n- A product of two variables can make `lia`'s proof too costly to check: \
-          name it first, `generalize x * y = p at *`." else m!""
-        throwError "rivet_arith: no proof within its budget of {arithBudget} heartbeats; \
-          `maxHeartbeats` does not change it.\n\
-          - List only the facts the goal needs.{hint}"
-      -- `lia` found a proof and the kernel rejected it: Rivet's fault, not a missing fact.
-      if ← proved.get then throw error
-      -- What you may have meant to list: hypotheses about the goal's variables, registers and reads.
-      let unused : MessageData ← outer.withContext do
-        let atoms := (← atomsOf outerType) ++ (← atomsOf readType)
-        let related := scope.fields.filter fun (proof, part) =>
-          !proof.hasAnyFVar (fun fact => given.contains fact || listed.any (·.containsFVar fact)) &&
-            atoms.any fun atom => (part.find? (· == atom)).isSome
-        if related.isEmpty then return m!""
-        addMessageContext m!"\n- Facts in scope about its terms, not listed: \
-          {MessageData.joinSep (related.toList.map fun (proof, _) => m!"`{proof}`") ", "}."
-      let atBase ← goal.withContext do
-        let found ← IO.mkRef false
+    (do
+      withoutRecover <| evalTactic (← `(tactic| (with_reducible and_intros) <;> lia +ac))
+      proved.set true
+      close)
+  tryCatchRuntimeEx attempt fun error => do
+    -- Its budget is its own; Lean's recursion limit is not, and stops the tactic.
+    if error.isMaxRecDepth then throw error
+    -- `grind` reports its own timeout as an ordinary failure, so compare the work done.
+    if error.isMaxHeartbeat || (← IO.getNumHeartbeats) - start ≥ arithBudget * 1000 then
+      -- A product of two terms with variables, in the goal or a listed fact.
+      let product ← goal.withContext do
         let types := (← getLCtx).foldl (init := #[readType]) fun types decl =>
           if decl.isImplementationDetail then types else types.push decl.type
-        for type in types do
-          forEachExpr (← instantiateMVars type) fun e => do
-            if !e.hasLooseBVars && e.isAppOfArity ``Region.base 1 then
-              if (← Places.at? e.appArg!).isSome then found.set true
-        found.get
-      let atHint := if atBase then m!"\n- The base of `r.at p n` is a name here; `Region.base_at` gives `p.toNat`." else m!""
-      throwError "rivet_arith: `lia` did not prove the goal from the listed facts. Below is where it \
-        stopped. Its assignment may or may not be a counterexample: `lia` drops what it does not read, \
-        and may stop before it has tried everything.{unused}\n\
-        - Facts the goal does not need, such as `%` or `/` facts and large `∨`s, can keep `lia` from a \
-        proof: list only those it needs.\n\
-        - A term `lia` does not read, such as `toInt`, needs a law: its meaning, proved once and tagged \
-        `@[rivet]`.\n\
-        - `lia` does not unfold definitions: unfold them, or list facts about them.{atHint}\
-        {indentD (withoutRestatements error.toMessageData)}"
-  finally
-    IO.setNumHeartbeats start
+        types.anyM fun type => return ((← instantiateMVars type).find? fun e =>
+          e.isAppOfArity ``HMul.hMul 6 && (e.getArg! 4).hasFVar && (e.getArg! 5).hasFVar).isSome
+      let hint := if product then m!"\n- A product of two variables can make `lia`'s proof too costly to check: \
+        name it first, `generalize x * y = p at *`." else m!""
+      throwError "rivet_arith: no proof within its budget of {arithBudget} heartbeats; \
+        `maxHeartbeats` does not change it.\n\
+        - List only the facts the goal needs.{hint}"
+    -- `lia` found a proof and the kernel rejected it: Rivet's fault, not a missing fact.
+    if ← proved.get then throw error
+    -- What you may have meant to list: hypotheses about the goal's variables, registers and reads.
+    let unused : MessageData ← outer.withContext do
+      let atoms := (← atomsOf outerType) ++ (← atomsOf readType)
+      let related := scope.fields.filter fun (proof, part) =>
+        !proof.hasAnyFVar (fun fact => given.contains fact || listed.any (·.containsFVar fact)) &&
+          atoms.any fun atom => (part.find? (· == atom)).isSome
+      if related.isEmpty then return m!""
+      addMessageContext m!"\n- Facts in scope about its terms, not listed: \
+        {MessageData.joinSep (related.toList.map fun (proof, _) => m!"`{proof}`") ", "}."
+    let atBase ← goal.withContext do
+      let found ← IO.mkRef false
+      let types := (← getLCtx).foldl (init := #[readType]) fun types decl =>
+        if decl.isImplementationDetail then types else types.push decl.type
+      for type in types do
+        forEachExpr (← instantiateMVars type) fun e => do
+          if !e.hasLooseBVars && e.isAppOfArity ``Region.base 1 then
+            if (← Places.at? e.appArg!).isSome then found.set true
+      found.get
+    let atHint := if atBase then m!"\n- The base of `r.at p n` is a name here; `Region.base_at` gives `p.toNat`." else m!""
+    throwError "rivet_arith: `lia` did not prove the goal from the listed facts. Below is where it \
+      stopped. Its assignment may or may not be a counterexample: `lia` drops what it does not read, \
+      and may stop before it has tried everything.{unused}\n\
+      - Facts the goal does not need, such as `%` or `/` facts and large `∨`s, can keep `lia` from a \
+      proof: list only those it needs.\n\
+      - A term `lia` does not read, such as `toInt`, needs a law: its meaning, proved once and tagged \
+      `@[rivet]`.\n\
+      - `lia` does not unfold definitions: unfold them, or list facts about them.{atHint}\
+      {indentD (withoutRestatements error.toMessageData)}"
   setGoals others
 
 @[tactic rivetArith] meta def evalRivetArith : Tactic := arith
