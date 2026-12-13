@@ -126,10 +126,13 @@ theorem MachineState.Except.sameOn {t s : MachineState} {c : Changes} (kept : t.
     (misses : ∀ other ∈ c.memory, r.Apart other) (limited : c.unrestricted = false := by rfl) :
     r.Same s.memory t.memory := by
   intro address inside
-  have bound := address.isLt
-  have same := kept.sameMemory limited address 1
-    (fun other member => by have := misses other member; unfold Region.Apart at this; unfold Region.Contains at inside; omega) (by omega)
-  simpa [readSlice] using readSlice_eq_iff_readBytes.mpr same.symm
+  symm
+  apply kept.sameMemory limited
+  intro other member
+  have := misses other member
+  unfold Region.Apart at this
+  unfold Region.Contains at *
+  omega
 
 -- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
@@ -334,8 +337,7 @@ end Region.Same
 
 -- Two memories that read the same outside a change. `Except.sameMemory` is this of the two states'.
 def Changes.Same (c : Changes) (later earlier : Memory) : Prop :=
-  ∀ (address : BitVec 64) (size : Nat), c.Misses address.toNat (address.toNat + size) →
-    address.toNat + size ≤ 2^64 → readBytes later address size = readBytes earlier address size
+  ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) → later address = earlier address
 
 -- A region lies inside one the change lists.
 def Changes.Covers (c : Changes) (r : Region) : Prop :=
@@ -346,7 +348,7 @@ theorem Changes.Covers.inside {c : Changes} {a b : Region} (member : b ∈ c.mem
 
 namespace Changes.Same
 
-theorem refl {c : Changes} {memory : Memory} : Changes.Same c memory memory := fun _ _ _ _ => rfl
+theorem refl {c : Changes} {memory : Memory} : Changes.Same c memory memory := fun _ _ => rfl
 
 theorem of_eq {c : Changes} {later middle earlier : Memory} (same : later = middle) (rest : Changes.Same c middle earlier) :
     Changes.Same c later earlier := same ▸ rest
@@ -357,23 +359,23 @@ theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointe
     (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
     Changes.Same c later earlier := by
   subst later
-  intro address length misses fits
+  intro address outside
   obtain ⟨listed, member, low, high⟩ := covers
-  have := misses _ member
+  have := outside listed member
   have := placed.start
   have := placed.finish
-  rw [Rivet.readSlice_eq_iff_readBytes.mp (readSlice_storeBytes_apart (by omega) fits)]
-  exact rest address length misses fits
+  unfold Region.Contains at *
+  exact (ite_eq_right (by omega)).trans (rest address outside)
 
 -- A nested block whose change this one covers.
 theorem nested {c inner : Changes} {t u : MachineState} {earlier : Memory} (kept : t.Except u inner)
     (limited : inner.unrestricted = false) (within : ∀ range ∈ inner.memory, Changes.Covers c range) (rest : Changes.Same c u.memory earlier) :
     Changes.Same c t.memory earlier := by
-  intro address size misses fits
-  rw [kept.sameMemory limited address size (fun range member => by
-    obtain ⟨listed, listedIn, low, high⟩ := within range member
-    have := misses listed listedIn; omega) fits]
-  exact rest address size misses fits
+  intro address outside
+  refine (kept.sameMemory limited address ?_).trans (rest address outside)
+  intro range member
+  obtain ⟨listed, listedIn, low, high⟩ := within range member
+  exact fun h => outside listed listedIn ⟨Nat.le_trans low h.1, Nat.lt_of_lt_of_le h.2 high⟩
 
 end Changes.Same
 

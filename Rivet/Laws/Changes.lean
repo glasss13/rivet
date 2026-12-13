@@ -32,9 +32,6 @@ def Operand.changes (operand : Operand) (state : MachineState) : Changes :=
     { memory := [Internal.Region.written (address.evaluate state.registers) width.bytes] }
   | .immediate _ => {}
 
-def Changes.Misses (c : Changes) (low high : Nat) : Prop :=
-  ∀ r ∈ c.memory, RangesApart low high r.base (r.base + r.length)
-
 -- Closes a goal that, with every value read back to the block's start, is a hypothesis or has two
 -- equal sides. Rivet's own: `Block.done` and `rivet_call` use it, and it starts no arithmetic.
 syntax (name := Internal.rivetKnown) "rivet_known" : tactic
@@ -44,8 +41,8 @@ syntax (name := Internal.rivetKnown) "rivet_known" : tactic
 structure MachineState.Except (t s : MachineState) (c : Changes) : Prop where
   sameRegisters : c.unrestricted = false → ∀ register, register ∉ c.registers → t.registers register = s.registers register
   sameXmm : c.unrestricted = false → ∀ register, register ∉ c.xmm → t.xmmRegisters register = s.xmmRegisters register
-  sameMemory : c.unrestricted = false → ∀ (address : BitVec 64) (size : Nat), c.Misses address.toNat (address.toNat + size) →
-    address.toNat + size ≤ 2^64 → readBytes t.memory address size = readBytes s.memory address size
+  sameMemory : c.unrestricted = false → ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) →
+    t.memory address = s.memory address
   sameKernel : c.unrestricted = false → c.kernel = false → t.kernel = s.kernel
   sameFiles : c.unrestricted = false → c.files = false → t.files = s.files
   sameCode : t.code = s.code
@@ -54,7 +51,7 @@ structure MachineState.Except (t s : MachineState) (c : Changes) : Prop where
 namespace Internal
 
 theorem MachineState.Except.refl {s : MachineState} {c : Changes} : s.Except s c :=
-  ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, rfl⟩
+  ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, rfl⟩
 
 theorem MachineState.Except.all {t s : MachineState} {c : Changes} (sameCode : t.code = s.code)
     (all : c.unrestricted = true := by rfl) : t.Except s c := by

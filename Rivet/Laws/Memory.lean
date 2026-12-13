@@ -221,15 +221,6 @@ theorem permits_iff {kernel : Kernel} {test : Access → Bool} {base : BitVec 64
   · intro ⟨fits, each⟩
     exact ⟨fits, fun offset bound => each _ (by bv_omega) (by bv_omega)⟩
 
-theorem readBytes_congr {first second : Memory} {address : BitVec 64} {size : Nat}
-    (agree : ∀ other, address.toNat ≤ other.toNat → other.toNat < address.toNat + size → first other = second other)
-    (fits : address.toNat + size ≤ 2^64) :
-    readBytes first address size = readBytes second address size := by
-  apply readSlice_eq_iff_readBytes.mp
-  refine List.map_congr_left fun offset member => ?_
-  rw [List.mem_range] at member
-  exact agree _ (by bv_omega) (by bv_omega)
-
 theorem readBytes_of_readSlice {memory : Memory} {address : BitVec 64} {size : Nat}
     {bytes : List (Fin 256)} (same : readSlice memory address size = bytes)
     {value : BitVec (8 * size)}
