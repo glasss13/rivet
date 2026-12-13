@@ -14,29 +14,46 @@ namespace ReadBack
 
 meta def arithBudget : Nat := 20000
 
--- `lia`'s report without `grind`'s restatements of the goal's facts (asserted facts, equivalence
--- classes): on a large context they are nearly all of it.
-meta partial def withoutRestatements : MessageData → MessageData
+-- Keep Lean's threshold messages, independent of the size of its solver context.
+private meta partial def limits : MessageData → Array MessageData
   | .trace data header children =>
-    .trace data header <| (children.filter fun
-      | .trace part _ _ => part.cls != `facts && part.cls != `eqc
-      | _ => true).map withoutRestatements
-  | .withContext context message => .withContext context (withoutRestatements message)
-  | .withNamingContext naming message => .withNamingContext naming (withoutRestatements message)
-  | .nest indent message => .nest indent (withoutRestatements message)
-  | .group message => .group (withoutRestatements message)
-  | .compose first second => .compose (withoutRestatements first) (withoutRestatements second)
-  | .tagged tag message => .tagged tag (withoutRestatements message)
-  | message => message
+    if data.cls == `limit then #[header] else children.flatMap limits
+  | .withContext context msg => (limits msg).map (.withContext context)
+  | .withNamingContext naming msg => (limits msg).map (.withNamingContext naming)
+  | .nest _ msg | .group msg | .tagged _ msg | .ofOriginatingSyntax _ msg => limits msg
+  | .compose first second => limits first ++ limits second
+  | _ => #[]
 
-meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
+private meta def failureHints (goal : MVarId) (readType : Expr) : MetaM MessageData := goal.withContext do
+  let types := (← getLCtx).foldl (init := #[readType]) fun types decl =>
+    if decl.isImplementationDetail || !decl.type.hasFVar then types else types.push decl.type
+  let mut product := none
+  let mut atBase := false
+  for type in types do
+    let type ← instantiateMVars type
+    if product.isNone then
+      product := type.find? fun e => !e.hasLooseBVars && e.isAppOfArity ``HMul.hMul 6 &&
+        (e.getArg! 4).hasFVar && (e.getArg! 5).hasFVar
+    if !atBase then
+      let found ← IO.mkRef false
+      forEachExpr type fun e => do
+        if !e.hasLooseBVars && e.isAppOfArity ``Region.base 1 then
+          if (← Places.at? e.appArg!).isSome then found.set true
+      atBase ← found.get
+  let base := if atBase then m!"\nUse `Region.base_at` for the base of `r.at p n`." else m!""
+  let mul := match product with
+    | some p => m!"\n`{p}` has two variable factors. Prove a bound on the product separately if needed."
+    | none => m!""
+  diagnostic m!"{base}{mul}"
+
+meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM Unit := withMainContext do
   -- A record is proved field by field, as a listed record is given field by field. `lia` reads `∧` itself.
   let type ← whnfR (← instantiateMVars (← getMainTarget))
   let others := (← getGoals).tail
   if !type.isAppOf ``And && (← splits type) then
     for field in ← (← getMainGoal).constructor do
       setGoals [field]
-      arith stx
+      arith stx (← field.getTag)
     setGoals others
     return
   let terms := if stx[1].isNone then #[] else stx[1][1].getSepArgs
@@ -90,56 +107,48 @@ meta partial def arith (stx : Syntax) : TacticM Unit := withMainContext do
     (do evalTactic (← `(tactic| lia +ac)); proved.set true; close)
   try
     tryCatchRuntimeEx attempt fun error => do
-      -- Its budget is its own; Lean's recursion limit is not, and stops the tactic.
       if error.isMaxRecDepth then throw error
-      -- `grind` reports its own timeout as an ordinary failure, so compare the work done.
-      if error.isMaxHeartbeat || (← IO.getNumHeartbeats) - start ≥ arithBudget * 1000 then
-        -- A product of two terms with variables, in the goal or a listed fact.
-        let product ← goal.withContext do
-          let types := (← getLCtx).foldl (init := #[readType]) fun types decl =>
-            if decl.isImplementationDetail then types else types.push decl.type
-          types.anyM fun type => return ((← instantiateMVars type).find? fun e =>
-            e.isAppOfArity ``HMul.hMul 6 && (e.getArg! 4).hasFVar && (e.getArg! 5).hasFVar).isSome
-        let hint := if product then m!"\n- A product of two variables can make `lia`'s proof too costly to check: \
-          name it first, `generalize x * y = p at *`." else m!""
-        throwError "rivet_arith: no proof within its budget of {arithBudget} heartbeats; \
-          `maxHeartbeats` does not change it.\n\
-          - List only the facts the goal needs.{hint}"
-      -- `lia` found a proof and the kernel rejected it: Rivet's fault, not a missing fact.
-      if ← proved.get then throw error
-      -- What you may have meant to list: hypotheses about the goal's variables, registers and reads.
-      let unused : MessageData ← outer.withContext do
+      let label := if fieldName.isAnonymous then m!"rivet_arith" else m!"rivet_arith, field `{fieldName}`"
+      let spent := (← IO.getNumHeartbeats) - start
+      let target ← goal.withContext do diagnostic (residual readType)
+      -- Lean can report a timeout as an ordinary solver failure.
+      if spent ≥ arithBudget * 1000 then
+        let stage := if ← proved.get then "checking the arithmetic proof" else "solving the arithmetic goal"
+        throwError "{label}: reached the {arithBudget}-heartbeat budget while {stage}.{target}\n\
+          List fewer facts or prove a smaller lemma. `maxHeartbeats` does not change this budget."
+      if error.isMaxHeartbeat || (← proved.get) then throw error
+      let report := error.toMessageData
+      unless report.hasTag (· == `grind) do throw error
+      let thresholds := limits report
+      let mut reason := m!"`lia` could not prove"
+      if !thresholds.isEmpty then
+        reason := MessageData.joinSep thresholds.toList "\n"
+        if readType.isAppOf ``And && (← reason.toString).contains "splits :=" then
+          reason := reason ++ m!"\nTry `and_intros <;> rivet_arith [facts]` to split the conjunction first."
+      let full ← isTracingEnabledFor `Rivet.diagnostics
+      let unused ← outer.withContext do
         let atoms := (← atomsOf outerType) ++ (← atomsOf readType)
-        let related := scope.fields.filter fun (proof, part) =>
-          !proof.hasAnyFVar (fun fact => given.contains fact || listed.any (·.containsFVar fact)) &&
-            atoms.any fun atom => (part.find? (· == atom)).isSome
-        if related.isEmpty then return m!""
-        addMessageContext m!"\n- Facts in scope about its terms, not listed: \
-          {MessageData.joinSep (related.toList.map fun (proof, _) => m!"`{proof}`") ", "}."
-      let atBase ← goal.withContext do
-        let found ← IO.mkRef false
-        let types := (← getLCtx).foldl (init := #[readType]) fun types decl =>
-          if decl.isImplementationDetail then types else types.push decl.type
-        for type in types do
-          forEachExpr (← instantiateMVars type) fun e => do
-            if !e.hasLooseBVars && e.isAppOfArity ``Region.base 1 then
-              if (← Places.at? e.appArg!).isSome then found.set true
-        found.get
-      let atHint := if atBase then m!"\n- The base of `r.at p n` is a name here; `Region.base_at` gives `p.toNat`." else m!""
-      throwError "rivet_arith: `lia` did not prove the goal from the listed facts. Below is where it \
-        stopped. Its assignment may or may not be a counterexample: `lia` drops what it does not read, \
-        and may stop before it has tried everything.{unused}\n\
-        - Facts the goal does not need, such as `%` or `/` facts and large `∨`s, can keep `lia` from a \
-        proof: list only those it needs.\n\
-        - A term `lia` does not read, such as `toInt`, needs a law: its meaning, proved once and tagged \
-        `@[rivet]`.\n\
-        - `lia` does not unfold definitions: unfold them, or list facts about them.{atHint}\
-        {indentD (withoutRestatements error.toMessageData)}"
+        let mut found := #[]
+        for (proof, part) in scope.fields do
+          unless atoms.any fun atom => (part.find? (· == atom)).isSome do continue
+          if (proof.find? fun e => e.isFVar && (given.contains e.fvarId! ||
+              listed.any fun fact => (fact.find? (· == e)).isSome)).isSome then continue
+          found := found.push m!"`{proof}`"
+          if !full && found.size == 3 then break
+        if found.isEmpty then return m!""
+        diagnostic m!"\nRelated facts outside the list include {MessageData.joinSep found.toList ", "}."
+      let names := (if full then terms.toList else terms.toList.take 5).map fun term => m!"`{term}`"
+      let facts := if terms.isEmpty then m!"" else
+        m!"\nListed facts: {MessageData.joinSep names ", "}{if terms.size > names.length then m!" and {terms.size - names.length} more" else m!""}."
+      let detail := if full then
+          m!"\nSolver context and generated assumptions follow. An assignment may be spurious.{indentD report}"
+        else m!"\nUse `set_option trace.Rivet.diagnostics true` for the solver report."
+      throwError "{label}: {reason}{target}{← failureHints goal readType}{facts}{unused}{detail}"
   finally
     IO.setNumHeartbeats start
   setGoals others
 
-@[tactic rivetArith] meta def evalRivetArith : Tactic := arith
+@[tactic rivetArith] meta def evalRivetArith : Tactic := fun stx => reporting m!"rivet_arith" (arith stx)
 
 end ReadBack
 

@@ -62,13 +62,41 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 - `as q` introduces `q`, `q_kept : q.SameExcept prev c₁`, and `q_post : P q`. A top-level `∨` in `P` splits into one goal per branch.
 
 ### `rivet_known`
-- Closes goals with no arithmetic and no search. Splits `∧`, `∀`, and public `Prop` `structure`s; tries both sides of `∨`.
+- Splits `∧`, `∀` and public `Prop` structures and tries both sides of `∨`. Supply arithmetic facts explicitly.
 
 ### `rivet_arith [h₁, h₂, ...]`
 - Traces the goal and listed facts back to start, then runs `lia +ac` using **only** the listed facts under a fixed 20,000-heartbeat cap (`maxHeartbeats` does not change it).
 - Splits `Prop` `structure` goals and listed hypotheses automatically. Never pass an uninstantiated `∀` fact.
-- For nonlinear products `x * y`, `generalize x * y = p at *` first.
+- If `lia` reaches its case-split limit on a conjunction, try `and_intros <;> rivet_arith [facts]`.
 - Auto-applies segment starts and region lengths (`simp only [rivet]` gives them too), not `Region.base_at`.
+
+Use `set_option trace.Rivet.diagnostics true in` before a theorem to see all
+unproved parts and the solver report. A solver assignment can omit constraints.
+
+### Extract repeated arithmetic
+
+Prove a fact about a word once, then apply it to the register. Here `d` is the
+offset of the last requested byte. Round up to eight-byte words, then down to
+groups of four words. This can copy up to seven extra bytes or leave up to
+24 bytes for a tail loop.
+
+```lean
+theorem vectorBounds (d : BitVec 64) (small : d.toNat < 2^48) :
+    let words := (d >>> 3) + 1#64
+    let full := words &&& 0x3ffffffffffffffc#64
+    full.toNat % 4 = 0 ∧
+    8 * full.toNat ≤ d.toNat + 8 ∧
+    d.toNat < 8 * full.toNat + 24 := by
+  dsimp only
+  rivet_arith [small]
+
+example (s : MachineState) (spare : Nat)
+    (small : (s.registers .rcx).toNat < 2^48)
+    (room : (s.registers .rcx).toNat + 8 ≤ spare) :
+    8 * (((s.registers .rcx >>> 3) + 1#64) &&& 0x3ffffffffffffffc#64).toNat ≤ spare := by
+  have bounds := vectorBounds (s.registers .rcx) small
+  rivet_arith [bounds, room]
+```
 
 ### Closing & composing blocks
 - `exact Block.done` proves the postcondition and frame via `rivet_known`. Supply either with `(post := ...)` or `(kept := ...)`.
