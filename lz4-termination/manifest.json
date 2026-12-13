@@ -1,0 +1,17 @@
+{
+  "rivet_revision": "dd3566f8a8d3dcf84279f227ad22584de1898a62",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "elf_sha256": "0a535cf5ca1a56f0741722681fe14bb95f00aebefe6ff7699936f624dab42a6d",
+  "imported_image_sha256": "9581b2780146917de4d98d56e6ced61d20427df225a53f7c6f407a143a641fdf",
+  "goal": "Rivet.Lz4Proof.image_termination : Rivet.Lz4Proof.Termination",
+  "meaning": "Every call satisfying Preconditions reaches Returned in finitely many steps for every sequence of arbitrary choices, with differences limited to callChanges.",
+  "permitted_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "excluded_goals": [
+    "decompression correctness",
+    "return-code classification"
+  ]
+}
