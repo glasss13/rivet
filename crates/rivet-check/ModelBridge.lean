@@ -17,16 +17,16 @@ instance : ToJson (BitVec width) where
 instance : FromJson ByteArray where
   fromJson? json := do
     let digits := (← fromJson? json : String).toUTF8
-    unless digits.size % 2 == 0 do throw "odd-length hex string"
-    let nibble (character : UInt8) : Except String UInt8 :=
+    unless digits.size % 2 == 0 do throw s!"odd-length hex string ({digits.size} bytes)"
+    let nibble (index : Nat) (character : UInt8) : Except String UInt8 :=
       if 48 ≤ character && character ≤ 57 then pure (character - 48)
       else if 97 ≤ character && character ≤ 102 then pure (character - 87)
       else if 65 ≤ character && character ≤ 70 then pure (character - 55)
-      else throw "invalid hex digit"
+      else throw s!"invalid hex digit at byte offset {index}"
     let mut bytes := ByteArray.emptyWithCapacity (digits.size / 2)
     for index in [:digits.size / 2] do
-      let high ← nibble digits[2 * index]!
-      let low ← nibble digits[2 * index + 1]!
+      let high ← nibble (2 * index) digits[2 * index]!
+      let low ← nibble (2 * index + 1) digits[2 * index + 1]!
       bytes := bytes.push (16 * high + low)
     return bytes
 
@@ -244,4 +244,4 @@ def main : List String → IO Unit
   | _ => do
     match (Json.parse (← (← IO.getStdin).getLine)).mapError toString >>= fromJson? with
     | .ok request => IO.println (toJson (evaluate request)).compress
-    | .error message => throw (IO.userError message)
+    | .error message => throw (IO.userError s!"invalid model request: {message}")

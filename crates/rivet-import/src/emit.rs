@@ -1,14 +1,15 @@
-use crate::elf::Layout;
 use anyhow::{Result, ensure};
+use rivet_import::Layout;
 use std::fmt::Write;
 
 pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> {
-    ensure!(
-        !namespace.is_empty()
-            && namespace.split('.').all(|part| !part.is_empty()
-                && !part.chars().any(|c| c == '«' || c == '»' || c.is_control())),
-        "invalid Lean namespace"
-    );
+    for (index, part) in namespace.split('.').enumerate() {
+        ensure!(
+            !part.is_empty() && !part.chars().any(|c| c == '«' || c == '»' || c.is_control()),
+            "invalid Lean namespace component {} ({part:?}) in {namespace:?}. Use --namespace with nonempty names without guillemets or control characters",
+            index + 1
+        );
+    }
     let namespace = namespace
         .split('.')
         .map(|part| format!("«{part}»"))
@@ -51,8 +52,7 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
         writeln!(
             source,
             "abbrev bytes_{suffix} : Rivet.Region := region_{suffix}.at {:#x}#64 {}",
-            s.vaddr,
-            s.memsz
+            s.vaddr, s.memsz
         )?;
         names.push(name);
     }

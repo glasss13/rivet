@@ -29,27 +29,45 @@ pub struct Layout {
 }
 
 pub fn layout(bytes: &[u8]) -> Result<Layout> {
-    ensure!(bytes.len() >= 64, "truncated ELF header");
+    ensure!(
+        bytes.len() >= 64,
+        "truncated ELF header ({} bytes, expected at least 64)",
+        bytes.len()
+    );
     let u16_at = |i: usize| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap());
     let u32_at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
     let u64_at = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+    ensure!(&bytes[..4] == b"\x7fELF", "missing ELF magic");
     ensure!(
-        &bytes[..7] == b"\x7fELF\x02\x01\x01"
-            && u16_at(16) == 2
-            && u16_at(18) == 62
-            && u32_at(20) == 1,
-        "expected a fixed-address little-endian x86-64 ELF64 executable"
+        bytes[4] == 2 && bytes[5] == 1 && bytes[6] == 1 && u32_at(20) == 1,
+        "expected little-endian ELF64 version 1 (class {}, encoding {}, versions {}/{})",
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        u32_at(20)
+    );
+    ensure!(
+        u16_at(16) == 2,
+        "expected a fixed-address executable (ELF type 2), got type {}",
+        u16_at(16)
+    );
+    ensure!(
+        u16_at(18) == 62,
+        "expected x86-64 (ELF machine 62), got machine {}",
+        u16_at(18)
     );
     let entry = u64_at(24);
     let table = u64_at(32);
     let count = usize::from(u16_at(56));
     ensure!(
         u16_at(54) == 56 && count * 56 <= 4096,
-        "invalid program header size or count"
+        "program header size {}, count {count} (expected 56 bytes each and at most 4096 bytes total)",
+        u16_at(54)
     );
     ensure!(
         u128::from(table) + (count * 56) as u128 <= bytes.len() as u128,
-        "program headers outside file"
+        "program header table at {table:#x} with {count} entries exceeds file length {:#x}",
+        bytes.len()
     );
     let mut segments = Vec::new();
     let mut floor = 4096u128;
@@ -61,9 +79,14 @@ pub fn layout(bytes: &[u8]) -> Result<Layout> {
         let writable = flags & 2 != 0;
         let executable = flags & 1 != 0;
         match u32_at(i) {
-            2 | 3 => anyhow::bail!("dynamic loading is unsupported"),
+            kind @ (2 | 3) => anyhow::bail!(
+                "program header {index} (type {kind}) requires unsupported dynamic loading"
+            ),
             0x6474e551 => {
-                ensure!(!executable, "executable GNU stack");
+                ensure!(
+                    !executable,
+                    "program header {index} requests an executable GNU stack"
+                );
                 stack = true;
             }
             1 => {
@@ -76,25 +99,31 @@ pub fn layout(bytes: &[u8]) -> Result<Layout> {
                 let map_size = (u128::from(page_offset) + u128::from(memsz)).next_multiple_of(4096);
                 ensure!(
                     flags & 4 != 0 && !(writable && executable),
-                    "invalid PT_LOAD permissions at {vaddr:#x}"
+                    "program header {index}, PT_LOAD at {vaddr:#x} has flags {flags:#x}. Require readable pages without simultaneous write and execute permissions"
                 );
                 ensure!(
                     memsz > 0 && (filesz == memsz || (filesz < memsz && writable)),
-                    "invalid PT_LOAD sizes at {vaddr:#x}"
+                    "program header {index}, PT_LOAD at {vaddr:#x} has filesz {filesz}, memsz {memsz}, writable {writable}. Require nonzero memsz ≥ filesz and a writable segment for any zero-filled tail"
                 );
                 ensure!(
-                    u128::from(offset) + u128::from(filesz) <= bytes.len() as u128
-                        && offset % 4096 == page_offset,
-                    "invalid PT_LOAD file range or alignment at {vaddr:#x}"
+                    u128::from(offset) + u128::from(filesz) <= bytes.len() as u128,
+                    "program header {index}, PT_LOAD at {vaddr:#x} has offset {offset:#x} and filesz {filesz:#x}, exceeding file length {:#x}",
+                    bytes.len()
+                );
+                ensure!(
+                    offset % 4096 == page_offset,
+                    "program header {index}, PT_LOAD at {vaddr:#x} and file offset {offset:#x} differ modulo 4096"
                 );
                 ensure!(
                     floor <= u128::from(map_start),
-                    "PT_LOAD pages overlap, descend, or include the null page"
+                    "program header {index}, PT_LOAD starts at page {map_start:#x}, below the first available page {floor:#x}"
                 );
                 floor = u128::from(map_start) + map_size;
-                ensure!(floor <= 1u128 << 64, "PT_LOAD pages overflow address space");
-                entry_mapped |=
-                    executable && entry.checked_sub(vaddr).is_some_and(|n| n < filesz);
+                ensure!(
+                    floor <= 1u128 << 64,
+                    "program header {index}, PT_LOAD ending at {floor:#x} overflows the address space"
+                );
+                entry_mapped |= executable && entry.checked_sub(vaddr).is_some_and(|n| n < filesz);
                 segments.push(Segment {
                     vaddr,
                     memsz,
@@ -108,6 +137,9 @@ pub fn layout(bytes: &[u8]) -> Result<Layout> {
         }
     }
     ensure!(stack, "missing PT_GNU_STACK");
-    ensure!(entry_mapped, "entry point outside executable file bytes");
+    ensure!(
+        entry_mapped,
+        "entry point {entry:#x} is outside executable file bytes"
+    );
     Ok(Layout { entry, segments })
 }
