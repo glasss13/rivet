@@ -10,8 +10,8 @@ lake build
 
 ## What a theorem says
 
-`Block s e` says that whenever `e.requires s` holds, every sequence of CPU choices
-leads in finitely many steps to a state `t` satisfying `e.ensures s t`. Every register
+`Block entry e` says that from every state `s` satisfying `entry s` and `e.requires s`,
+every sequence of CPU choices leads in finitely many steps to a state `t` satisfying `e.ensures s t`. Every register
 and byte of memory outside `e.changes s pre` has its original value, where `pre` is
 the proof of `e.requires s`. A fault is permanent, so requiring a final status of
 `.running …` or `.exited …` also proves that nothing faulted on the way.
@@ -42,8 +42,8 @@ abbrev addArgs : Effect where
   changes _ _ := { registers := [.rax, .rbx] }
   ensures s t := t.registers .rax = s.registers .rdi + s.registers .rsi
 
-theorem add_body : addArgs.at sum 0x1001 0x100a := by
-  intro s loaded entry _
+theorem add_body : Block (sum.at 0x1001) (addArgs.endingAt 0x100a) := by
+  intro s entry _
   rivet_step                                           -- mov rbx, rdi
   rivet_step                                           -- add rbx, rsi
   rivet_step                                           -- mov rax, rbx
@@ -57,9 +57,8 @@ abbrev addWithStack (stack : Region) : Effect where
     t.registers .rax = s.registers .rdi + s.registers .rsi ∧
     t.registers .rsp = s.registers .rsp + 8#64
 
-theorem sum_correct (stack : Region) (s : MachineState) (loaded : s.Holds sum)
-    (entry : s.status = .running 0x1000) : Block s (addWithStack stack) := by
-  intro pre
+theorem sum_correct (stack : Region) : Block (sum.at 0x1000) (addWithStack stack) := by
+  intro s entry pre
   rivet_step             -- push rbx
   rivet_call add_body    -- the body
   rivet_step             -- pop rbx
@@ -72,7 +71,7 @@ registers. The state also holds what the kernel keeps for the process, `s.kernel
 it may read and write. An instruction that touches memory must be placed in a region the kernel
 lets it read or write, here by `pre.2`, which places the 8 bytes `push` writes and the 8 bytes
 `ret` reads. Ordinary instructions leave the kernel unchanged, so what it allows at the start it allows at every step.
-No instruction changes the code either, so every step decodes the bytes `loaded` says `s` holds.
+No instruction changes the code either, so every step decodes the bytes `entry.1` says `s` holds.
 
 Rivet reads every value back to the block's start: a register through the steps that did not
 write it, memory through the stores into regions apart from it, and both through a nested block
@@ -111,25 +110,37 @@ def pair := Code.ofBytes 0x1000
   [0x48, 0xff, 0xc0,        -- inc rax
    0x48, 0x83, 0xc0, 0x01]  -- add rax, 1
 
-theorem first : increment.at pair 0x1000 0x1003 := by rivet_verify
-theorem second : increment.at pair 0x1003 0x1007 := by rivet_verify
-
-abbrev addTwo (exit : BitVec 64) : Effect where
-  changes _ _ := { registers := [.rax] }
-  ensures s t := t.status = .running exit ∧ t.registers .rax = s.registers .rax + 2#64
-
-theorem pair_correct (s : MachineState) (loaded : s.Holds pair) (entry : s.status = .running 0x1000) :
-    Block s (addTwo 0x1007) := by
-  intro _
-  rivet_call first
-  rivet_call second
+theorem first : Block (pair.at 0x1000) (increment.endingAt 0x1003) := by
+  intro s entry _
+  rivet_step
   exact Block.done
+
+theorem second : Block (pair.at 0x1003) (increment.endingAt 0x1007) := by
+  intro s entry _
+  rivet_step
+  exact Block.done
+
+abbrev addTwo : Effect where
+  changes _ _ := { registers := [.rax] }
+  ensures s t := t.registers .rax = s.registers .rax + 2#64
+
+theorem twice {c : Code} {a b d : BitVec 64}
+    (left : Block (c.at a) (increment.endingAt b))
+    (right : Block (c.at b) (increment.endingAt d)) :
+    Block (c.at a) (addTwo.endingAt d) := by
+  intro s entry _
+  rivet_call left
+  rivet_call right
+  exact Block.done
+
+theorem pair_correct : Block (pair.at 0x1000) (addTwo.endingAt 0x1007) :=
+  twice first second
 ```
 
-`increment.at` adds the code, entry and exit addresses to the effect. `rivet_verify`
-steps to the exit and checks the result with `Block.done`. The caller combines the
-proofs with `rivet_call`. Its own effect specifies the exit directly. The `intro _`
-introduces the effect's precondition, which defaults to `True`.
+`c.at a` says the state holds `c` and is running at `a`. The effect `increment.endingAt b`
+adds a requirement that the final state is running at `b`. The proof of `twice` works
+for any two implementations whose exit and entry agree at `b`. Each `rivet_call` checks
+the entry and the effect's precondition, which defaults to `True`.
 
 ## Importing a binary
 
@@ -141,9 +152,9 @@ cargo run -p rivet-import -- ./prog --namespace Sum --output Sum.lean
 
 The module contains the ELF pages, `Sum.file`, its checked `Sum.layout`, and `Sum.code`.
 Each loadable segment has aliases for its mapped pages and byte range. A theorem about the whole
-program is a block from a state Linux starts it in, `starts : Starts Sum.file Sum.layout args env stack s`,
+program can use `Block (Starts Sum.file Sum.layout args env stack) e`
 with `changes _ _ := .all` in the effect. `Starts` supplies the entry address and code in memory.
-After introducing the precondition, begin stepping with `rivet_step`.
+After `intro s starts pre`, begin stepping with `rivet_step`.
 
 ## API
 

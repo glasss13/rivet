@@ -16,7 +16,8 @@ open Rivet
 
 ## Effects
 
-`Block s effect` packages the precondition, allowed changes and postcondition of a block.
+`Block entry e` asserts that execution from any state satisfying `entry` realizes the
+effect `e` whenever its precondition holds.
 Use `abbrev` so read-back can see the fields. The starting state and the proof of
 `requires` are available when naming memory regions in `changes`.
 
@@ -28,32 +29,21 @@ abbrev saveRbx (stack : Region) : Effect where
     readBytes t.memory (t.registers .rsp) 8 = s.registers .rbx
 ```
 
-- Start a proof of `Block s e` with `intro pre`. The goal tracks progress from the current
-  state while keeping `e.changes s pre` and `e.ensures s` fixed throughout the proof.
+- `entry : MachineState → Prop` can be `code.at pc`, a user-defined invariant, or
+  `Starts file layout args env stack`. The predicate `code.at pc s` means
+  `s.Holds code ∧ s.status = .running pc`.
+- Start a proof with `intro s start pre`. Here `start : entry s` and `pre : e.requires s`.
+  The original state determines `e.changes s pre` and `e.ensures s` throughout the proof.
   For fixed changes write `changes _ _ := ...`. The default precondition is `True`.
-- `e.from code entry` means `Block s e` for every `s` holding `code` and running at
-  `entry`. Use `intro s loaded pc pre` for a manual proof. State the desired final
-  status in `ensures`. Flags and status are outside the frame, and a block can take zero steps.
-- `e.at code entry exit` additionally requires the final status to be `.running exit`.
-- `e.branch code head exit stop` describes one pass. Both paths must establish the
-  effect. When `stop s` holds on entry the pass reaches `exit`, otherwise it returns to
-  `head`. Use `Block.loop` to prove termination of the whole loop.
-- `rivet_call` uses any of these theorems. It checks `e.requires` at the call site.
-  Pass `(pre := proof)` to supply that proof explicitly.
+- `Block (code.at pc) (e.endingAt exit)` adds `t.status = .running exit` to the
+  postcondition. For a return or multiple exits, state the final status directly in
+  `ensures`. Flags and status are outside the frame. A block can take zero steps.
+- `rivet_call` checks both the entry and the precondition at the current state.
+  Use `(_entry := proof)` or `(pre := proof)` to supply either explicitly.
 
 ## Tactics
 
 Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluations. Add a rewrite with `@[rivet]` or use `attribute [local rivet] BitVec.toNat_signExtend` within a section. Rewrite toward one consistent form and leave arithmetic reasoning to `rivet_arith`.
-
-### `rivet_verify`
-
-- `rivet_verify` proves an `e.at` goal by introducing the arguments, running
-  `rivet_step to` the concrete exit and closing with `Block.done`.
-- `rivet_verify step` executes a single instruction, including a return with a dynamic target.
-- `rivet_verify branch addr` steps to the conditional jump at `addr`, splits it,
-  then checks the taken path against the left disjunct (back edge) and fallthrough
-  against the right (exit). For a different layout or extra reasoning, use
-  `rivet_step` and `Block.done` directly.
 
 ### `rivet_step`
 - Forms: `rivet_step`, `rivet_step as t`, `rivet_step if h`, `rivet_step as t if h`, `rivet_step to <addr>`, `rivet_step to <addr> as t`.
@@ -82,7 +72,7 @@ Rivet tactics and `simp only [rivet]` share spelling rules and literal evaluatio
 
 ### Closing & composing blocks
 - `exact Block.done` proves the postcondition and the frame via `rivet_known`. With `exact Block.done proof`, supply the postcondition yourself.
-- Given `inner : Block t e` and `pre : e.requires t`, use `Block.then (inner pre) fun u kept post => ...` to compose by hand.
+- Given `inner : Block P e`, `start : P t` and `pre : e.requires t`, use `Block.then (inner t start pre) fun u kept post => ...` to compose by hand.
 - Use `Block.loop inv measure holds body` for a loop.
 - Multi-line `Changes` fields must start in the same column, or Lean reports `expected '}'`.
 
