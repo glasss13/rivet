@@ -92,6 +92,11 @@ with the same change list using `last.trans first`.
 - For a symbolic change list, `kept.sameOn r sep` gives `r.Same s.memory t.memory`
   from `sep : ∀ q ∈ c.memory, r.Apart q`. Pass a final proof of
   `c.unrestricted = false` if needed.
+- For a single read, `rivet_known` can preserve `Q (readSlice s.memory p n)`
+  across disjoint writes even when `Q` is opaque.
+- For an invariant over many reads, state it about a fixed memory `m` and
+  let `rivet_known` preserve `same : r.Same m s.memory`. Given `placed : r.Has p n`,
+  `rw [same.readSlice placed]` turns a read of `m` into a read of `s.memory`.
 - For equality of packed reads, `rw [← readSlice_eq_iff_readLittleEndian]`
   gives slice equality. Split a read crossing a write boundary with `readSlice_add`,
   then use `readSlice_storeBytes_inside` or `readSlice_storeBytes_apart` on each part.

@@ -72,57 +72,6 @@ At `Block.done`, Rivet checks that `pop` restored the value saved by `push`.
 The function needs 16 bytes of stack, eight for the saved register and eight for
 the return address. Only the first eight may change.
 
-## Reusing a block
-
-Name an `Effect` when several blocks should satisfy the same contract. For example, these
-two implementations both increment RAX. A caller that needs the carry flag preserved
-would have to ask for that explicitly in `ensures`.
-
-```lean
-module
-import Rivet
-open Rivet
-
-abbrev increment : Effect where
-  changes _ _ := { registers := [.rax] }
-  ensures s t := t.registers .rax = s.registers .rax + 1#64
-
-def pair := Code.ofBytes 0x1000
-  [0x48, 0xff, 0xc0,        -- inc rax
-   0x48, 0x83, 0xc0, 0x01]  -- add rax, 1
-
-theorem first : Block (pair.at 0x1000) (increment.endingAt 0x1003) := by
-  intro s entry _
-  rivet_step
-  exact Block.done
-
-theorem second : Block (pair.at 0x1003) (increment.endingAt 0x1007) := by
-  intro s entry _
-  rivet_step
-  exact Block.done
-
-abbrev addTwo : Effect where
-  changes _ _ := { registers := [.rax] }
-  ensures s t := t.registers .rax = s.registers .rax + 2#64
-
-theorem twice {c : Code} {a b d : BitVec 64}
-    (left : Block (c.at a) (increment.endingAt b))
-    (right : Block (c.at b) (increment.endingAt d)) :
-    Block (c.at a) (addTwo.endingAt d) := by
-  intro s entry _
-  rivet_call left
-  rivet_call right
-  exact Block.done
-
-theorem pair_correct : Block (pair.at 0x1000) (addTwo.endingAt 0x1007) :=
-  twice first second
-```
-
-`c.at a` says the state holds `c` and is running at `a`. The effect `increment.endingAt b`
-adds a requirement that the final state is running at `b`. The proof of `twice` works
-for any two implementations whose exit and entry agree at `b`. Each `rivet_call` checks
-the entry and the effect's precondition, which defaults to `True`.
-
 ## Importing a binary
 
 To work on a real binary, import a static ELF executable:

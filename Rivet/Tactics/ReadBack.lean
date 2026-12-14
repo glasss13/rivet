@@ -403,10 +403,10 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       let env ← getEnv
       if let some name := shown.getAppFn.constName?.filter fun name => (env.find? name).any (·.isDefinition) then
         let memory := (shown.find? (moves scope.history ·)).isSome
-        let carry := if memory then m!" If the predicate depends on unchanged bytes, you can also \
-          transport an earlier fact using a lemma about `r.Same m m'`." else m!""
+        let hint := if memory then m!" If the predicate only reads an unchanged region `r`, \
+          state it about a fixed memory `m` and require `r.Same m s.memory`." else m!""
         return some (← diagnostic m!"{target}\nRivet does not unfold `{mkConst name}`. \
-          Try `unfold {mkConst name}` or prove its fields separately.{carry}")
+          Try `unfold {mkConst name}` or prove its fields separately.{hint}")
     if shown.eq?.any fun (_, lhs, rhs) => lhs.isAppOf ``MachineState.code && rhs.isAppOf ``MachineState.code then
       return some (← diagnostic m!"{target}\nI could not trace these states to the same code.")
     if frame then return some (← diagnostic m!"{target}{notes}")
