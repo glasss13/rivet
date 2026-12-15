@@ -46,12 +46,11 @@ def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : Arbitrary
 def syscallError (returned : BitVec 64) : Bool :=
   0xfffffffffffff001#64 ≤ returned && returned != 0xffffffffffffffda#64
 
--- What a returning `write` of `count` bytes may return under Rivet's environment assumptions (no
+-- What a successful `write` of `count` bytes may return under Rivet's environment assumptions (no
 -- blocking forever, no `SIGPIPE`/`SIGXFSZ`, and no 0-byte return for `count > 0`): at most `count`
--- and at most 0x7ffff000 bytes, nonzero unless `count` is zero; or a system call error.
-def writeReturns (count : Nat) (returned : BitVec 64) : Bool :=
-  (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && (count == 0 || returned != 0#64)) ||
-    syscallError returned
+-- and at most 0x7ffff000 bytes, nonzero unless `count` is zero.
+private def writeCount (count : Nat) (returned : BitVec 64) : Bool :=
+  (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && (count == 0 || returned != 0#64))
 
 -- `writev`'s `count` `struct iovec`s at `iov`, 16 bytes each: a buffer's address and its length.
 def iovecs (memory : Memory) (iov : BitVec 64) : Nat → List (BitVec 64 × Nat)
@@ -75,12 +74,11 @@ def storeSlices (memory : Memory) (bytes : List (Fin 256)) : List (BitVec 64 × 
     storeSlices (memory.storeBytes buffer length (bytesAt (bytes.take length) buffer memory))
       (bytes.drop length) rest
 
--- What a returning `read` of `count` bytes from a file with `available` unread bytes may return under
+-- What a successful `read` of `count` bytes from a file with `available` unread bytes may return under
 -- the same assumptions: as for `write`, but at most `available`, and zero only at the end of the file.
-def readReturns (available count : Nat) (returned : BitVec 64) : Bool :=
+private def readCount (available count : Nat) (returned : BitVec 64) : Bool :=
   (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && returned.toNat ≤ available &&
-    (count == 0 || available == 0 || returned != 0#64)) ||
-    syscallError returned
+    (count == 0 || available == 0 || returned != 0#64))
 
 -- `size` bytes at `base`, mapped from `offset`, as Linux allows: a whole number of pages from a page
 -- at or past the first, ending at or before 2^63.
@@ -519,6 +517,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         if count == 1 then next nextAddress counted else counted
     else { state with status := .fault }
   | .syscall =>
+    let finish (value : BitVec 64) := next nextAddress
+      (((state.writeRegister .rax value).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+    let ioError := finish (if syscallError choice.returned then choice.returned else 0xfffffffffffffffb#64)
     -- Linux `exit_group`, number 231: the process ends with the low byte of `rdi` as its exit code.
     if state.registers .rax == 231#64 then { state with status := .exited ((state.registers .rdi).setWidth 8) }
     -- Linux `write`, number 1: the bytes it accepted from `rsi` go to the descriptor in `edi`. An
@@ -529,12 +530,12 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let buffer := state.registers .rsi
       let count := state.registers .rdx
       if !state.files.writable descriptor then
-        next nextAddress (((state.writeRegister .rax 0xfffffffffffffff7#64).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+        finish 0xfffffffffffffff7#64
       else if permits state.kernel Access.readable buffer count.toNat then
-        let returned := if writeReturns count.toNat choice.returned then choice.returned else 0xfffffffffffffffb#64
-        next nextAddress { ((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11 with
-          files := if 0xfffffffffffff001#64 ≤ returned then state.files else
-            state.files.put descriptor (readSlice state.memory buffer returned.toNat) }
+        if writeCount count.toNat choice.returned then
+          { finish choice.returned with
+            files := state.files.put descriptor (readSlice state.memory buffer choice.returned.toNat) }
+        else ioError
       else { state with status := .fault }
     -- Linux `read`, number 0: the bytes it returned from the descriptor in `edi` go to `rsi`. An
     -- unwritable buffer faults, as for `write`.
@@ -543,17 +544,15 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let buffer := state.registers .rsi
       let count := state.registers .rdx
       if !state.files.readable descriptor then
-        next nextAddress (((state.writeRegister .rax 0xfffffffffffffff7#64).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+        finish 0xfffffffffffffff7#64
       else if permits state.kernel Access.writable buffer count.toNat then
         let unread := state.files.unread descriptor
-        let returned := if readReturns unread.length count.toNat choice.returned then choice.returned
-          else 0xfffffffffffffffb#64
-        let taken := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
-        let bytes := (unread.take taken).toArray
-        next nextAddress { ((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11 with
-          memory := state.memory.storeBytes buffer count.toNat (Internal.arrayAt bytes buffer state.memory)
-          files := if 0xfffffffffffff001#64 ≤ returned then state.files else
-            state.files.consume descriptor taken }
+        if readCount unread.length count.toNat choice.returned then
+          let bytes := unread.take choice.returned.toNat
+          { finish choice.returned with
+            memory := state.memory.storeBytes buffer count.toNat (Internal.arrayAt bytes.toArray buffer state.memory)
+            files := state.files.consume descriptor choice.returned.toNat }
+        else ioError
       else { state with status := .fault }
     -- Linux `mmap`, number 9, of private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS`, 0x22), zeroed,
     -- at an address Linux picks; or, with `MAP_FIXED` (0x32), at `rdi`, in place of what was there,
@@ -657,7 +656,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else if state.registers .rax == 16#64 then
       let descriptor := (state.registers .rdi).setWidth 32
       if !(state.files.descriptors descriptor).isSome then
-        next nextAddress (((state.writeRegister .rax 0xfffffffffffffff7#64).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+        finish 0xfffffffffffffff7#64
       else if (state.registers .rsi).setWidth 32 == 0x5413#32 &&
           permits state.kernel Access.writable (state.registers .rdx) 8 then
         let returned := if choice.returned == 0#64 || syscallError choice.returned then
@@ -668,21 +667,23 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             memory := state.memory.storeBytes (state.registers .rdx) 8 choice.bytes }
         else next nextAddress (((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
       else { state with status := .fault }
+    -- Vector I/O can fail while importing the vector, before the access mode is checked.
+    -- Only a closed descriptor forces EBADF.
     -- Linux `writev`, number 20: `write` of the `rdx` buffers `rsi` lists, up to `UIO_MAXIOV` (1024).
     else if state.registers .rax == 20#64 then
       let descriptor := (state.registers .rdi).setWidth 32
       let iov := state.registers .rsi
       let count := (state.registers .rdx).toNat
       let slices := iovecs state.memory iov count
-      if !state.files.writable descriptor then
-        next nextAddress (((state.writeRegister .rax 0xfffffffffffffff7#64).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+      if !(state.files.descriptors descriptor).isSome then
+        finish 0xfffffffffffffff7#64
       else if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) &&
           slices.all fun slice => permits state.kernel Access.readable slice.1 slice.2 then
         let total := (slices.map Prod.snd).sum
-        let returned := if writeReturns total choice.returned then choice.returned else 0xfffffffffffffffb#64
-        next nextAddress { ((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11 with
-          files := if 0xfffffffffffff001#64 ≤ returned then state.files else
-            state.files.put descriptor (readSlices state.memory slices returned.toNat) }
+        if state.files.writable descriptor && writeCount total choice.returned then
+          { finish choice.returned with
+            files := state.files.put descriptor (readSlices state.memory slices choice.returned.toNat) }
+        else ioError
       else { state with status := .fault }
     -- Linux `readv`, number 19: `read` into the `rdx` buffers `rsi` lists, in order, as for `writev`.
     else if state.registers .rax == 19#64 then
@@ -690,19 +691,18 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let iov := state.registers .rsi
       let count := (state.registers .rdx).toNat
       let slices := iovecs state.memory iov count
-      if !state.files.readable descriptor then
-        next nextAddress (((state.writeRegister .rax 0xfffffffffffffff7#64).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+      if !(state.files.descriptors descriptor).isSome then
+        finish 0xfffffffffffffff7#64
       else if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) &&
           slices.all fun slice => permits state.kernel Access.writable slice.1 slice.2 then
         let total := (slices.map Prod.snd).sum
         let unread := state.files.unread descriptor
-        let returned := if readReturns unread.length total choice.returned then choice.returned
-          else 0xfffffffffffffffb#64
-        let taken := if 0xfffffffffffff001#64 ≤ returned then 0 else returned.toNat
-        next nextAddress { ((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11 with
-          memory := storeSlices state.memory (unread.take taken) slices
-          files := if 0xfffffffffffff001#64 ≤ returned then state.files else
-            state.files.consume descriptor taken }
+        if state.files.readable descriptor && readCount unread.length total choice.returned then
+          let bytes := unread.take choice.returned.toNat
+          { finish choice.returned with
+            memory := storeSlices state.memory bytes slices
+            files := state.files.consume descriptor choice.returned.toNat }
+        else ioError
       else { state with status := .fault }
     -- Linux `lseek`, number 8, as `SEEK_SET`, `SEEK_CUR` or `SEEK_END`: the descriptor in `edi`
     -- moves by `rsi` to the position it returns, or fails (`-ESPIPE` for a stream).
@@ -710,21 +710,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let descriptor := (state.registers .rdi).setWidth 32
       let whence := (state.registers .rdx).setWidth 32
       if !(state.files.descriptors descriptor).isSome then
-        next nextAddress (((state.writeRegister .rax 0xfffffffffffffff7#64).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+        finish 0xfffffffffffffff7#64
       else if whence ≤ 2#32 then
         match state.files.seek descriptor (state.registers .rsi).toInt whence with
-        | some (position, file) =>
+        | some (position, moved) =>
           if choice.returned == BitVec.ofNat 64 position then
-            next nextAddress { ((state.writeRegister .rax choice.returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11 with
-              files := state.files.setDescriptor descriptor (some file) }
-          else
-            let returned := if syscallError choice.returned then choice.returned
-              else 0xfffffffffffffff7#64
-            next nextAddress (((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
-        | none =>
-          let returned := if syscallError choice.returned then choice.returned
-            else 0xffffffffffffffe3#64
-          next nextAddress (((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
+            { finish choice.returned with files := state.files.setDescriptor descriptor (some moved) }
+          else ioError
+        | none => finish (if syscallError choice.returned then choice.returned else 0xffffffffffffffe3#64)
       else { state with status := .fault }
     -- Linux `sched_getaffinity`, number 204, of the calling thread (`rdi` zero): the CPUs it may run
     -- on, a mask in the `rsi` bytes at `rdx`, of which Linux writes the first `rax`; or it fails. A
@@ -748,8 +741,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let returned := if (state.files.descriptors fd).isNone then 0xfffffffffffffff7#64
         else if choice.returned == 0#64 || (syscallError choice.returned && choice.returned != 0xfffffffffffffff7#64)
           then choice.returned else 0xfffffffffffffffb#64
-      next nextAddress { ((state.writeRegister .rax returned).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11 with
-        files := state.files.setDescriptor fd none }
+      { finish returned with files := state.files.setDescriptor fd none }
     -- Linux `clock_gettime`, number 228, of a clock Linux always has, 0 to 7 (`CLOCK_REALTIME` to
     -- `CLOCK_BOOTTIME`): some time in the 16-byte `struct timespec` at `rsi`, its nanoseconds below a
     -- second. An unwritable one faults, as for `read`.

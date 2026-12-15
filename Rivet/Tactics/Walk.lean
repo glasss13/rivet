@@ -100,7 +100,7 @@ meta def caches (s : Simp.State) : Simp.State :=
 
 -- Index file facts by the table being read. The key can itself be a register or memory read.
 private meta def fileLookup (e : Expr) : Bool :=
-  [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names].any (e.isAppOfArity · 2) &&
+  [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names, ``FileSystem.unread].any (e.isAppOfArity · 2) &&
     (e.getArg! 0).isAppOfArity ``MachineState.files 1
 
 private meta def bucket (lhs : Expr) :=
@@ -269,7 +269,12 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
     return ← unchangedKernel w.history sub)
   let procs := procs.addCore #[.star] `rivetValue true (.inl fun sub => do
-    let some _ := location? sub | return .continue
+    -- Keep consume folded for unread_consume. Only projections need the updated tables.
+    if [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names].any sub.isAppOf && sub.isApp &&
+        (sub.getArg! 0).isAppOfArity ``FileSystem.consume 3 then
+      if let some fs ← withTransparency .default <| unfoldDefinition? (sub.getArg! 0) then
+        return .visit { expr := mkAppN sub.getAppFn (sub.getAppArgs.set! 0 fs) }
+    unless (location? sub).isSome || sub.isAppOfArity ``FileSystem.unread 2 do return .continue
     if sub.hasLooseBVars then return .continue
     let word := sub.isAppOfArity ``readLittleEndian 3
     if word || sub.isAppOfArity ``readSlice 3 then
@@ -321,6 +326,8 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some equal := right.proof? then proof ← mkEqTrans proof equal
       w.used.modify (·.push (source, sub, right.expr))
       return .visit { expr := right.expr, proof? := some proof }
+    if sub.isAppOfArity ``FileSystem.unread 2 then
+      if let some value ← withTransparency .default <| unfoldDefinition? sub then return .visit { expr := value }
     if word || sub.isAppOfArity ``readSlice 3 then
       let #[memory, address, size] := sub.getAppArgs | unreachable!
       if let some (value, proof) ← w.concreteRead? word memory address size then
