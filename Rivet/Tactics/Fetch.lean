@@ -68,7 +68,7 @@ def prove (code : Expr) (pc : Nat) (cache : IO.Ref (Option CachedPage)) :
     MetaM (Except MessageData (Expr × Expr × Expr)) := withTransparency .all do
   let page ← page? cache code pc
   let mut front : DecodeState := .opcode {}
-  let mut seen : Array String := #[]
+  let mut bytes : Array Nat := #[]
   for offset in [:15] do
     let bytePc := (pc + offset) % 2^64
     let here := page.filter fun p => pc + offset < p.base + p.bytes.size
@@ -84,11 +84,11 @@ def prove (code : Expr) (pc : Nat) (cache : IO.Ref (Option CachedPage)) :
         let some n ← getNatValue? (← whnf (mkApp2 (mkConst ``Fin.val) (mkNatLit 256) (found.getArg! 1)))
           | return .error m!"rivet_step: could not evaluate code byte at 0x{hex bytePc} (is `code` concrete?)"
         pure n
-    seen := seen.push (if n < 16 then s!"0{hex n}" else hex n)
+    bytes := bytes.push n
     match feed front (Fin.ofNat 256 n) with
     | .reject =>
-      let bytes := " ".intercalate seen.toList
-      return .error m!"rivet_step: unsupported or invalid instruction at 0x{hex pc} (bytes: {bytes})"
+      let dump := " ".intercalate (bytes.toList.map fun b => if b < 16 then s!"0{hex b}" else hex b)
+      return .error m!"rivet_step: unsupported or invalid instruction at 0x{hex pc} (bytes: {dump})"
     | .more next => front := next
     | .done finish =>
       let op := finish (BitVec.ofNat 64 (pc + offset + 1))
@@ -96,7 +96,7 @@ def prove (code : Expr) (pc : Nat) (cache : IO.Ref (Option CachedPage)) :
       let refl ← mkEqRefl result
       -- If the last byte is in the page, so is the whole instruction.
       let proof := match here with
-        | some p => mkApp3 p.fetch (mkNatLit (pc - p.base)) result.appArg! refl
+        | some p => mkApp4 p.fetch (mkNatLit (pc - p.base)) (toExpr bytes.toList) result.appArg! refl
         | none => refl
       return .ok (toExpr op, mkNatLit (offset + 1), proof)
   return .error m!"rivet_step: instruction at 0x{hex pc} exceeds 15 bytes"

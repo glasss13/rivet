@@ -77,48 +77,57 @@ private theorem lookup {file : Exe} {base : Nat} {page : CodePage} {layout : Lay
       rw [miss]
       exact prev
 
--- Feed the same decoder directly from the page. Running off it is inconclusive.
-def decode (page : CodePage) (start pc : Nat) : Nat → Nat → DecodeState → Option (Nat × Op)
-  | 0, _, _ => none
-  | fuel + 1, i, state =>
-    if Nat.blt (start + i) page.size then
-      match feed state (page.byte (start + i)) with
+-- Giving the kernel the byte literals separately lets repeated instruction
+-- prefixes share decoder reductions, even at different page offsets.
+def decode (page : CodePage) (start pc : Nat) : Nat → Nat → DecodeState → List Nat → Option (Nat × Op)
+  | 0, _, _, _ => none
+  | _ + 1, _, _, [] => none
+  | fuel + 1, i, state, b :: bs =>
+    if Nat.blt (Nat.add start i) page.size && Nat.beq (page.byte (Nat.add start i)).val b then
+      match feed state (Fin.ofNat 256 b) with
       | .reject => none
       | .done finish => some (i + 1, finish (BitVec.ofNat 64 (Nat.add pc (Nat.add i 1))))
-      | .more next => decode page start pc fuel (i + 1) next
+      | .more next => decode page start pc fuel (Nat.add i 1) next bs
     else none
 
 theorem fetch {file : Exe} {layout : Layout} {base : Nat} {page : CodePage}
     (found : locate file base layout.segments = some page)
-    (start : Nat) (result : Nat × Op)
-    (decoded : page.decode start (base + start) 15 0 (.opcode {}) = some result) :
+    (start : Nat) (bytes : List Nat) (result : Nat × Op)
+    (decoded : page.decode start (base + start) 15 0 (.opcode {}) bytes = some result) :
     (file.code layout).fetch (BitVec.ofNat 64 (base + start)) = some result := by
-  suffices ∀ fuel i state,
-      page.decode start (base + start) fuel i state = some result →
+  suffices ∀ fuel i state bs,
+      page.decode start (base + start) fuel i state bs = some result →
       Code.fetch.read (file.code layout) (BitVec.ofNat 64 (base + start)) fuel i state = some result from
-    this 15 0 (.opcode {}) decoded
+    this 15 0 (.opcode {}) bytes decoded
   intro fuel
   induction fuel with
   | zero => simp [decode]
   | succ fuel ih =>
-    intro i state h
-    rw [decode] at h
-    split at h
-    · rename_i ok
-      have addr (k : Nat) : BitVec.ofNat 64 (base + start) + BitVec.ofNat 64 k =
-          BitVec.ofNat 64 (base + (start + k)) := by rw [← BitVec.ofNat_add, Nat.add_assoc]
-      rw [Code.fetch.read, addr, (lookup found _ (Nat.blt_eq.mp ok)).2]
-      dsimp only
-      cases step : feed state (page.byte (start + i)) with
-      | reject => simp [step] at h
-      | done finish =>
-        rw [step] at h
-        rw [addr, ← Nat.add_assoc]
-        exact h
-      | more next =>
-        rw [step] at h
-        exact ih (i + 1) next h
-    · contradiction
+    intro i state bs h
+    cases bs with
+    | nil => simp [decode] at h
+    | cons b bs =>
+      rw [decode] at h
+      split at h
+      · rename_i ok
+        have addr (k : Nat) : BitVec.ofNat 64 (base + start) + BitVec.ofNat 64 k =
+            BitVec.ofNat 64 (base + (start + k)) := by rw [← BitVec.ofNat_add, Nat.add_assoc]
+        simp only [Bool.and_eq_true, Nat.blt_eq, Nat.beq_eq] at ok
+        have byteEq : page.byte (start + i) = Fin.ofNat 256 b := by
+          rw [← ok.2]
+          exact (Fin.ofNat_val_eq_self _).symm
+        rw [Code.fetch.read, addr, (lookup found (start + i) ok.1).2, byteEq]
+        dsimp only
+        cases step : feed state (Fin.ofNat 256 b) with
+        | reject => simp [step] at h
+        | done finish =>
+          rw [step] at h
+          rw [addr, ← Nat.add_assoc]
+          exact h
+        | more next =>
+          rw [step] at h
+          exact ih (i + 1) next bs h
+      · contradiction
 
 end CodePage
 end Rivet.Internal
