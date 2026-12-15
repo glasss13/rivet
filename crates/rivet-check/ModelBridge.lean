@@ -121,7 +121,7 @@ def snapshot (state : MachineState) (writes : Array (Nat × Nat)) : Snapshot whe
   mapping.base ≤ address.toNat && address.toNat < mapping.base + mapping.bytes.size
 
 def machine (mappings : Array Mapping) (breakStart programBreak tid : BitVec 64) (observed : Snapshot)
-    (files : BitVec 32 → File) : MachineState where
+    (files : FileSystem) : MachineState where
   registers register := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
   xmmRegisters register := BitVec.ofNat 128
     (observed.xmmRegisters[xmmOrder.toList.idxOf register]!.foldr (fun word value => word + 2^32 * value) 0)
@@ -199,10 +199,14 @@ def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
   -- Linux's descriptors 0, 1 and 2 are files in memory (`memfd_create`); no other is open.
-  let mut current := machine mappings request.startBreak request.startBreak request.tid request.start fun descriptor =>
-    if descriptor == 0#32 then .regular stdin 0
-    else if descriptor == 1#32 || descriptor == 2#32 then .regular [] 0
-    else .stream [] []
+  let files : FileSystem := {
+    names := fun _ => none
+    contents := fun id => .regular (if id = 0 then stdin else [])
+    descriptors := fun fd =>
+      if fd = 0#32 then some ⟨0, 0, .readOnly⟩
+      else if fd = 1#32 || fd = 2#32 then some ⟨fd.toNat, 0, .readWrite⟩
+      else none }
+  let mut current := machine mappings request.startBreak request.startBreak request.tid request.start files
   let mut mismatch := none
   for observed in request.steps, index in [1:request.steps.size + 1] do
     let outcome := match current.status with
@@ -227,10 +231,10 @@ def evaluate (request : Request) : Outcome := Id.run do
     mappings := settled
     current := machine mappings next.kernel.breakStart next.kernel.programBreak next.kernel.tid model next.files
   let contents : File → List Nat
-    | .regular bytes _ | .stream _ bytes => bytes.map (·.val)
+    | .regular bytes | .stream _ bytes => bytes.map (·.val)
   return { mismatch
-           stdout := contents (current.files 1#32)
-           stderr := contents (current.files 2#32) }
+           stdout := contents (current.files.contents 1)
+           stderr := contents (current.files.contents 2) }
 
 def layout (file : ByteArray) : Option Layout :=
   Exe.layout {

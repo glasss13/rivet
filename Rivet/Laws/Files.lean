@@ -1,38 +1,45 @@
 module
 public import Rivet.Interpreter.Machine
 public import Rivet.Laws.SimpSet
--- Laws of files and I/O byte vectors: `File.put`, `File.consume`, `File.unread`, `File.seek`,
--- and unfolding of literal `iovecs`/`readSlices`/`storeSlices`.
 @[expose] public section
 namespace Rivet
 
-attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.consume.eq_1 File.consume.eq_2 File.seek.eq_1
-  File.seek.eq_2 iovecs readSlices storeSlices
+attribute [rivet] File.unread.eq_1 File.unread.eq_2
+  FileSystem.readable FileSystem.writable FileSystem.seek
+  FileSystem.put FileSystem.setFile FileSystem.setDescriptor
+  List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 
-@[rivet] theorem File.put_nil (f : File) : f.put [] = f := by simp [File.put]
+@[rivet] theorem FileSystem.unread_consume (fs : FileSystem) (fd : BitVec 32) (n : Nat) :
+    (fs.consume fd n).unread fd = (fs.unread fd).drop n := by
+  cases eq : fs.descriptors fd with
+  | none => simp [consume, unread, eq]
+  | some d =>
+    cases h : fs.contents d.file <;> simp [consume, unread, eq, setFile, setDescriptor, h, File.unread]
 
-@[rivet] theorem File.put_put (f : File) (a b : List (Fin 256)) : (f.put a).put b = f.put (a ++ b) := by
+@[rivet] theorem FileSystem.consume_zero (fs : FileSystem) (fd : BitVec 32) : fs.consume fd 0 = fs := by
+  cases eq : fs.descriptors fd with
+  | none => simp [consume, eq]
+  | some d =>
+    cases h : fs.contents d.file <;> simp [consume, eq, h, setFile, setDescriptor] <;>
+      congr 1 <;> funext i <;> split <;> simp_all
+
+@[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := by simp [File.put]
+
+@[rivet] theorem File.put_put (f : File) (p : Nat) (a b : List (Fin 256)) :
+    (f.put p a).put (p + a.length) b = f.put p (a ++ b) := by
   by_cases ha : a = []
   · simp [File.put, ha]
   by_cases hb : b = []
   · simp [File.put, hb]
   cases f with
   | stream => simp [File.put, ha, hb]
-  | regular bytes position =>
-    have hp : (bytes.take position ++ List.replicate (position - bytes.length) (0 : Fin 256)).length = position := by
+  | regular bytes =>
+    have hp : (bytes.take p ++ List.replicate (p - bytes.length) (0 : Fin 256)).length = p := by
       simp; omega
     simp only [File.put, List.isEmpty_iff, ha, hb, List.append_eq_nil_iff, and_false, ↓reduceIte]
-    generalize bytes.take position ++ List.replicate (position - bytes.length) (0 : Fin 256) = p at hp ⊢
+    generalize bytes.take p ++ List.replicate (p - bytes.length) (0 : Fin 256) = p at hp ⊢
     subst hp
     simp [List.take_append, List.drop_append, List.drop_drop, Nat.add_assoc, List.take_of_length_le,
       List.drop_eq_nil_of_le]
-
-@[rivet] theorem File.consume_zero (f : File) : f.consume 0 = f := by cases f <;> simp [File.consume]
-
-@[rivet] theorem File.consume_consume (f : File) (a b : Nat) : (f.consume a).consume b = f.consume (a + b) := by
-  cases f <;> simp [File.consume, Nat.add_assoc]
-
-@[rivet] theorem File.unread_consume (f : File) (n : Nat) : (f.consume n).unread = f.unread.drop n := by
-  cases f <;> simp [File.consume, File.unread, Nat.add_comm]
 
 end Rivet
