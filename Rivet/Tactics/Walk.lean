@@ -324,19 +324,15 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
         if sub.appFn! != lhs.appFn! then
           let memory := sub.getArg! 0
           unless sub.isAppOfArity ``readPath 2 && moves w.history memory do continue
-          let length ← mkAppM ``List.length #[rhs]
-          let size ← mkAppM ``Min.min #[← mkAppM ``HAdd.hAdd #[length, mkNatLit 1], mkNatLit 4096]
-          let bytes ← w.walk size rank
-          let some moved ← (← w.placements sub.appArg! bytes.expr).findSomeM? fun (r, placed) => do
-            let (earlier, some same) ← w.region r memory | return none
-            unless earlier == lhs.getArg! 0 do return none
-            let placed ← match bytes.proof? with
-              | none => pure placed
-              | some eq => mkEqMPR (← mkCongrArg (mkApp2 (mkConst ``Region.Has) r sub.appArg!) eq) placed
-            return some (mkAppN (mkConst ``Region.Same.readPath)
-              #[r, earlier, memory, sub.appArg!, rhs, same, placed, proof])
-            | continue
-          proof := moved
+          -- Compare the two bounded reads using the usual slice walk.
+          let asSlice (m : Expr) := mkApp3 (mkConst ``readPath_eq_iff) m sub.appArg! rhs
+          let prior := asSlice (lhs.getArg! 0)
+          let current := asSlice memory
+          let before ← w.walk (← inferType prior).appArg! rank
+          let after ← w.walk (← inferType current).appArg! rank
+          unless before.expr == after.expr do continue
+          let eq ← mkEqTrans (← before.getProof) (← mkEqSymm (← after.getProof))
+          proof ← mkAppM ``Iff.mpr #[current, ← mkEqMP eq (← mkAppM ``Iff.mp #[prior, proof])]
       else if keyedRead sub then
         continue
       let right ← w.walk rhs rank
