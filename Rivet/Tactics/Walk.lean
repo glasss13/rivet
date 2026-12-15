@@ -98,20 +98,14 @@ meta structure Walk where
 meta def caches (s : Simp.State) : Simp.State :=
   { cache := s.cache.switch, congrCache := s.congrCache, dsimpCache := s.dsimpCache }
 
--- What is read of one descriptor: its file, `state.files d`, or the file's unread bytes.
--- The state's files and the descriptor.
-meta def descriptor? (e : Expr) : Option (Expr × Expr) :=
-  let file := if e.isAppOfArity ``File.unread 1 then e.appArg! else e
-  if file.isAppOfArity ``MachineState.files 2 then some (file.appFn!, file.appArg!) else none
-
--- `e = e'`, where `e'` is `e` with its descriptor replaced by an equal one.
-private meta def congrDescriptor (e equal : Expr) : MetaM Expr := do
-  if e.isAppOfArity ``MachineState.files 2 then mkCongrArg e.appFn! equal
-  else mkCongrArg e.appFn! (← mkCongrArg e.appArg!.appFn! equal)
+-- Index file facts by the table being read. The key can itself be a register or memory read.
+private meta def fileLookup (e : Expr) : Bool :=
+  [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names].any (e.isAppOfArity · 2) &&
+    (e.getArg! 0).isAppOfArity ``MachineState.files 1
 
 private meta def bucket (lhs : Expr) :=
   if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
-  else if let some (files, _) := descriptor? lhs then files
+  else if fileLookup lhs then lhs.appFn!
   else lhs
 
 -- `∀ region ∈ c.memory, motive region`, from a proof for each region; or the first region without one.
@@ -135,14 +129,14 @@ meta def moves (history : History) (memory : Expr) : Bool :=
     | none => memory.isAppOfArity ``Memory.storeBytes 4
 
 -- What a location is of: the state of a register or a vector register, its low bits as an instruction
--- reads them, its status, a flag, its kernel or its files, all of them or one descriptor's; or the memory
+-- reads them, its status, a flag, its kernel or its files, all of them or one entry; or the memory
 -- of a read.
 meta def location? (e : Expr) : Option Expr :=
   let register (e : Expr) := (registerFile? e).isSome && (e.getArg! 1).isConst
   if register e then some (e.getArg! 0)
   else if e.isAppOfArity ``BitVec.setWidth 3 && register (e.getArg! 2) then some ((e.getArg! 2).getArg! 0)
   else if e.isAppOfArity ``readLittleEndian 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
-  else if let some (files, _) := descriptor? e then some files.appArg!
+  else if fileLookup e then some (e.getArg! 0).appArg!
   else if [``MachineState.status, ``MachineState.zeroFlag, ``MachineState.carryFlag, ``MachineState.signFlag,
       ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
   else none
@@ -267,17 +261,11 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
   let procs := ({} : Simp.Simprocs).addCore #[.star] ``openAbbrev false (.inr (openAbbrev w.history.later))
   let procs := procs.addCore #[.star] `rivetLocation false (.inl fun sub => do
     if let some (rhs, proof) := w.history.equations[sub]? then return .visit { expr := rhs, proof? := some proof }
-    if (registerFile? sub).isSome || sub.isAppOfArity ``MachineState.files 2 then
+    if (registerFile? sub).isSome then
       if let some (rhs, proof) := w.history.equations[sub.appFn!]? then
         return .visit { expr := rhs.beta #[sub.appArg!], proof? := some (← mkCongrFun proof sub.appArg!) }
     if (registerFile? sub).isSome then return ← unchangedRegister w.history sub
     if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
-    -- One descriptor's file: what the state's files hold there.
-    if sub.isAppOfArity ``MachineState.files 2 then
-      let file ← w.walk sub.appFn! limit
-      let some proof := file.proof? | return .continue
-      let descriptor := sub.appArg!
-      return .visit { expr := file.expr.beta #[descriptor], proof? := some (← mkCongrFun proof descriptor) }
     if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
     return ← unchangedKernel w.history sub)
   let procs := procs.addCore #[.star] `rivetValue true (.inl fun sub => do
@@ -318,14 +306,13 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
           let eq ← mkCongr (← mkCongrArg (mkApp lhs.getAppFn memory) (← pointer.getProof' addr))
             (← length.getProof' size)
           proof ← mkEqTrans (← mkEqSymm eq) proof
-      else if let some (_, desc) := descriptor? lhs then
-        let some (_, asked) := descriptor? sub | continue
-        unless sub.getAppFn == lhs.getAppFn do continue
-        let descriptor ← w.walk desc rank
-        unless ← Places.same descriptor.expr asked do continue
-        if let some equal := descriptor.proof? then
-          proof ← mkEqTrans (← mkEqSymm (← congrDescriptor lhs equal)) proof
-      else if (descriptor? sub).isSome then
+      else if fileLookup lhs then
+        unless fileLookup sub && sub.appFn! == lhs.appFn! do continue
+        let key ← w.walk lhs.appArg! rank
+        unless ← Places.same key.expr sub.appArg! do continue
+        if let some equal := key.proof? then
+          proof ← mkEqTrans (← mkEqSymm (← mkCongrArg lhs.appFn! equal)) proof
+      else if fileLookup sub then
         continue
       let right ← w.walk rhs rank
       if (right.expr.find? (· == sub)).isSome then
@@ -465,7 +452,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
         continue
       let candidate := (source, lhs, rhs)
       if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 ||
-          (descriptor? lhs).isSome then reads := reads.push candidate
+          fileLookup lhs then reads := reads.push candidate
       else if lhs.isAppOfArity ``BitVec.setWidth 3 then low := low.push candidate
       else plain := plain.push candidate
   let mut candidates := {}

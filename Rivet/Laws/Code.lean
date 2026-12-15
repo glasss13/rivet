@@ -146,19 +146,25 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   case syscall =>
     simp only [stepOp]
     refine Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, keptByte allowed⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+        Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+        Kept.ite (fun allowed => ⟨rfl, keptByte allowed⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
       Kept.ite (fun _ => ?munmap) fun _ => Kept.ite (fun _ => ?brk) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+        Kept.ite (fun allowed => Kept.ite (fun _ =>
         ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+        Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+        Kept.ite (fun allowed => ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ?lseek) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+        Kept.ite (fun _ => ?lseek) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
         ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
