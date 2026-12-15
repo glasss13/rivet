@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     io::{IsTerminal, Read},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::Duration,
 };
@@ -25,6 +25,9 @@ struct Arguments {
     /// Address-space limit (RLIMIT_AS) in bytes applied to the checked program after exec.
     #[arg(long)]
     rlimit_as: Option<u64>,
+    /// Snapshot a regular file (or a missing path) for read-only open. Repeat for each exact path.
+    #[arg(long, value_name = "PATH")]
+    file: Vec<PathBuf>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.
     #[arg(required = true, trailing_var_arg = true, value_name = "PROGRAM")]
     command: Vec<OsString>,
@@ -39,8 +42,7 @@ struct Request<'a> {
     start: &'a Snapshot,
     steps: &'a [Snapshot],
     maps: &'a [(usize, Vec<Mapping>)],
-    #[serde(serialize_with = "native::hex")]
-    stdin: &'a [u8],
+    inputs: &'a process::Inputs,
 }
 
 // The first step whose state the model computes differently, and whether its instruction decoded.
@@ -67,7 +69,7 @@ fn evaluate(
     tid: u64,
     native: &[Snapshot],
     maps: &[(usize, Vec<Mapping>)],
-    stdin: &[u8],
+    inputs: &process::Inputs,
 ) -> Result<Outcome> {
     let request = Request {
         mappings,
@@ -76,7 +78,7 @@ fn evaluate(
         start: &native[0],
         steps: &native[1..],
         maps,
-        stdin,
+        inputs,
     };
     let job = Exec::cmd(model)
         .stdin(serde_json::to_vec(&request)?)
@@ -121,13 +123,14 @@ fn run(args: Arguments) -> Result<u8> {
             .read_to_end(&mut stdin)
             .context("reading standard input")?;
     }
+    let inputs = process::Inputs::snapshot(stdin, &args.file)?;
     let (program, program_args) = args.command.split_first().unwrap();
     Ok(
         match process::check(
             &model,
             Path::new(program),
             program_args,
-            &stdin,
+            &inputs,
             args.max_steps,
             args.rlimit_as,
         )? {

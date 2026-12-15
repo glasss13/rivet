@@ -73,9 +73,14 @@ structure Snapshot where
   writes : Array (Nat × Nat)
   deriving BEq, FromJson, ToJson
 
+structure Inputs where
+  stdin : ByteArray
+  names : Array (ByteArray × Option Nat)
+  contents : Array ByteArray
+  deriving FromJson
+
 -- The memory Linux mapped, where the program break started, the state it started in, the state it
--- reached after each instruction, the full map after any mapping syscall, and the bytes it gave
--- descriptor 0 to read.
+-- reached after each instruction, the full map after any mapping syscall, and the input files.
 structure Request where
   mappings : Array Mapping
   startBreak : BitVec 64
@@ -83,7 +88,7 @@ structure Request where
   start : Snapshot
   steps : Array Snapshot
   maps : Array (Nat × Array Mapping)
-  stdin : ByteArray
+  inputs : Inputs
   deriving FromJson
 
 -- The first step whose state the model computes differently, and whether its instruction decoded.
@@ -197,11 +202,13 @@ def differs (before after : Array Mapping) (state : MachineState) : Option Nat :
 
 def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
-  let stdin : List (Fin 256) := request.stdin.toList.map fun byte => Fin.ofNat 256 byte.toNat
-  -- Linux's descriptors 0, 1 and 2 are files in memory (`memfd_create`); no other is open.
+  let bytes (data : ByteArray) := data.toList.map fun byte => Fin.ofNat 256 byte.toNat
+  -- File ids 0, 1 and 2 are the child's initial memfds. Named files start at 3.
+  let contents := #[bytes request.inputs.stdin, [], []] ++ request.inputs.contents.map bytes
+  let names := request.inputs.names.map fun (name, id) => (bytes name, id.map (· + 3))
   let files : FileSystem := {
-    names := fun _ => none
-    contents := fun id => .regular (if id = 0 then stdin else [])
+    names := fun path => (names.find? (·.1 == path)).bind Prod.snd
+    contents := fun id => .regular (contents[id]?.getD [])
     descriptors := fun fd =>
       if fd = 0#32 then some ⟨0, 0, .readOnly⟩
       else if fd = 1#32 || fd = 2#32 then some ⟨fd.toNat, 0, .readWrite⟩
