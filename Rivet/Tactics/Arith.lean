@@ -1,8 +1,5 @@
 module
 public import Rivet.Tactics.ReadBack
--- `rivet_arith [facts]`: proves an arithmetic goal about words and numbers with `lia` from the listed
--- facts alone, within a fixed budget that `maxHeartbeats` does not change. The goal and the facts are
--- read back to the block's start first, registers and memory.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -13,7 +10,6 @@ namespace ReadBack
 
 meta def arithBudget : Nat := 20000
 
--- Keep Lean's threshold messages, independent of the size of its solver context.
 private meta partial def limits : MessageData → Array MessageData
   | .trace data header children =>
     if data.cls == `limit then #[header] else children.flatMap limits
@@ -46,7 +42,7 @@ private meta def failureHints (goal : MVarId) (readType : Expr) : MetaM MessageD
   diagnostic m!"{base}{mul}"
 
 meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM Unit := withMainContext do
-  -- A record is proved field by field, as a listed record is given field by field. `lia` reads `∧` itself.
+  -- Leave conjunctions intact for lia. Split user records into fields.
   let type ← whnfR (← instantiateMVars (← getMainTarget))
   let others := (← getGoals).tail
   if !type.isAppOf ``And && (← splits type) then
@@ -66,7 +62,6 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
     let type ← inferType proof
     unless ← isProp type do
       throwErrorAt term "rivet_arith: expected a proof, but `{term}` has type `{type}`."
-    -- `lia` does not instantiate a general statement, so one would be silently unused.
     if let .forallE _ domain _ _ ← whnfR type then
       unless ← isProp domain do
         throwError "rivet_arith: the fact `{term}` is general: `{type}`. `lia` uses only facts about \
@@ -80,14 +75,12 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
   let outerType ← goal.withContext do instantiateMVars (← goal.getType)
   let close : TacticM Unit := outer.withContext do
     outer.assign (← mkAuxTheorem outerType (← instantiateMVars (mkMVar outer)) (zetaDelta := true))
-  -- The goal and the facts it may use, read back and in the `rivet` set's form, as every value Rivet
-  -- writes is.
   let msb ← `(Lean.Parser.Tactic.simpLemma| BitVec.msb_eq_decide)
   let scope ← Walk.make goal (except := given) (extra := #[msb])
   let some read ← scope.readBack goal given | close; setGoals others; return
   goal := read
   let readType ← goal.withContext do instantiateMVars (← goal.getType)
-  -- `lia` never instantiates a general fact, but `grind` still prepares each one, within the budget.
+  -- grind prepares quantified fields even though lia cannot instantiate them.
   let hidden ← goal.withContext do
     (← getLCtx).foldlM (init := #[]) fun hidden decl => do
       if decl.isImplementationDetail then return hidden

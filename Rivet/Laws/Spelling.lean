@@ -4,9 +4,6 @@ public meta import Lean.Meta.Tactic.Simp.BuiltinSimprocs.Core
 public meta import Lean.Meta.Tactic.Simp.BuiltinSimprocs.BitVec
 public meta import Lean.Meta.CtorRecognizer
 public meta import Lean.Meta.Sym.LitValues
--- One spelling for what `rivet_step` states: conditions as comparisons, literal offsets
--- folded, and register parts read back as the value written. Rivet's tactics use these through the
--- `rivet` set; proofs never name them.
 @[expose] public section
 namespace Rivet.Internal
 
@@ -21,8 +18,7 @@ attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
   true_implies false_implies Nat.add_zero
   List.all_nil List.all_cons List.map_nil List.map_cons List.sum_nil List.sum_cons
 
--- Skip writes to other registers by comparing visible constructors. Unfolding arbitrary
--- equations here can recurse through large arithmetic expressions.
+-- Unfolding constructor arguments can recurse through large arithmetic expressions.
 simproc [rivet] distinctConstructors (_ = _) := fun e => do
   let_expr Eq _ lhs rhs := e | return .continue
   let some left ← Lean.Meta.isConstructorApp? lhs | return .continue
@@ -31,7 +27,6 @@ simproc [rivet] distinctConstructors (_ = _) := fun e => do
   reduceCtorEq e
 simproc ↓ [rivet] decidedIte (ite _ _ _) := reduceIte
 
--- Literals are evaluated: `8 + 56`, `16 % 32`, `8 ≤ 56`, `3 + -1 : Int`, `1#64 = 0#64`, `(65546#32).toInt`.
 dsimproc [rivet] natAdd ((_ + _ : Nat)) := Nat.reduceAdd
 dsimproc [rivet] natSub ((_ - _ : Nat)) := Nat.reduceSub
 dsimproc [rivet] natMul ((_ * _ : Nat)) := Nat.reduceMul
@@ -42,7 +37,6 @@ dsimproc [rivet] natMin (min (_ : Nat) _) := fun e => do
   let_expr Min.min _ _ x y := e | return .continue
   let (some x, some y) := (← Lean.Meta.getNatValue? x, ← Lean.Meta.getNatValue? y) | return .continue
   return .done (Lean.toExpr (min x y))
--- A comparison of two literals is decided; nothing else is rearranged, which is `lia`'s work.
 simproc [rivet] natLe ((_ : Nat) ≤ _) := fun e => do
   let_expr LE.le _ _ x y := e | return .continue
   let (some x, some y) := (← Lean.Meta.getNatValue? x, ← Lean.Meta.getNatValue? y) | return .continue
@@ -123,11 +117,9 @@ attribute [rivet] Bool.not_true Bool.not_false
 
 attribute [rivet] BitVec.extractLsb'_eq_self
 
--- A byte register below bit 8 is its parent shifted by zero.
 attribute [rivet] BitVec.ushiftRight_zero BitVec.shiftLeft_zero
 
--- Literal displacements: `BitVec.ofInt 64 (-8)` becomes a subtraction of `8#64` before `wordNeg`
--- evaluates the negation, and a zero displacement is dropped.
+-- Rewrite negative displacements as subtraction before wordNeg folds the literal.
 attribute [rivet] BitVec.ofInt_ofNat BitVec.ofInt_neg BitVec.add_neg_eq_sub
   BitVec.add_zero
 
@@ -151,7 +143,7 @@ attribute [rivet] BitVec.ofInt_ofNat BitVec.ofInt_neg BitVec.add_neg_eq_sub
 @[rivet] theorem lt_or_eq_iff_le {a b : BitVec w} : (a < b ∨ a = b) ↔ a ≤ b := by
   bv_omega
 
--- Signed conditions after a subtraction or comparison: SF = OF is `y ≤ x` as signed numbers.
+-- After CMP, SF = OF means signed y ≤ x.
 attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
 
 @[rivet] theorem msb_sub_eq_ssubOverflow_iff (x y : BitVec w) :
@@ -178,7 +170,6 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
   rw [← BitVec.toInt_inj]; omega
 @[rivet] theorem toInt_le_and_ne_iff_lt {x y : BitVec w} : (y.toInt ≤ x.toInt ∧ ¬x = y) ↔ y.toInt < x.toInt := by
   rw [← BitVec.toInt_inj]; omega
--- The same, where one side is a literal and its `toInt` is already a number.
 @[rivet] theorem toInt_lt_or_eq_iff_le_right {x y : BitVec w} {c : Int} (value : y.toInt = c) :
     (x.toInt < c ∨ x = y) ↔ x.toInt ≤ c := by
   subst value; exact toInt_lt_or_eq_iff_le

@@ -1,5 +1,4 @@
 module
--- Instruction syntax: registers, operands, and operations.
 @[expose] public section
 namespace Rivet
 inductive Reg where
@@ -7,7 +6,6 @@ inductive Reg where
   | r8 | r9 | r10 | r11 | r12 | r13 | r14 | r15
   | fsBase
   deriving DecidableEq
--- Widths are expressed by x86 register aliases and the memory operand type.
 inductive Reg32 where
   | eax | ebx | ecx | edx | esi | edi | ebp | esp
   | r8d | r9d | r10d | r11d | r12d | r13d | r14d | r15d
@@ -55,7 +53,6 @@ def Reg8.parent : Reg8 → Reg
   | .bh => .rbx
   | .ch => .rcx
   | .dh => .rdx
--- The lowest bit of its parent a byte register is: `ah` is bits 8 to 15 of `rax`.
 def Reg8.offset : Reg8 → Nat
   | .ah | .bh | .ch | .dh => 8
   | _ => 0
@@ -128,7 +125,6 @@ abbrev Operand.width : Operand → Option Width
   | .reg32 _ => some .dword | .reg64 _ => some .qword
   | .memory width _ => some width | .immediate _ => none
 
--- `rax` at the width.
 def Width.accumulator : Width → Operand
   | .byte => .reg8 .al | .word => .reg16 .ax | .dword => .reg32 .eax | .qword => .reg64 .rax
 
@@ -177,25 +173,21 @@ inductive RotateOp where
   | rol | ror
   deriving DecidableEq
 
--- A register shifted or rotated by an immediate or by `cl`.
 def validShift (destination count : Operand) : Bool :=
   (match destination with | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ => true | _ => false) &&
     match count with | .immediate _ | .reg8 .cl => true | _ => false
 
--- A register or memory destination and a register source of its width.
 def validCmpxchg (destination source : Operand) : Bool :=
   match source with
   | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ => destination.width == source.width
   | _ => false
 
--- A register destination wider than its source.
 def validMovsx (destination source : Operand) : Bool :=
   match destination, source.width with
   | .reg16 _, some .byte | .reg32 _, some .byte | .reg32 _, some .word => true
   | .reg64 _, some .byte | .reg64 _, some .word | .reg64 _, some .dword => true
   | _, _ => false
 
--- A register base, and a register of its width or an immediate for the bit's index.
 def validBt (base index : Operand) : Bool :=
   (match base with | .reg16 _ | .reg32 _ | .reg64 _ => true | _ => false) &&
     match index with | .immediate _ => true | _ => index.width == base.width

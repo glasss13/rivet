@@ -3,18 +3,15 @@ public import Rivet.Interpreter.Machine
 import Rivet.Laws.Memory
 import all Rivet.Interpreter.Machine
 import all Rivet.Interpreter.Decode
--- The code a state holds, and its executable bytes kept by every step.
 @[expose] public section
 namespace Rivet
 
 abbrev InstructionAt (code : Code) (address : BitVec 64) (length : Nat) (operation : Op) : Prop :=
   code.fetch address = some (length, operation)
 
--- Every byte of `code` is an executable byte of `s`.
 def MachineState.Holds (s : MachineState) (code : Code) : Prop :=
   ∀ address byte, code address = some byte → s.code address = some byte
 
--- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 
 theorem MachineState.Holds.of_eq {t u : MachineState} {code : Code} (same : t.code = u.code)
@@ -78,7 +75,6 @@ private theorem slicesKept {s : MachineState} {memory : Memory} {bytes : List (F
       cases access <;> simp_all [Access.writable, Access.executable]
     simp [Memory.storeBytes, outside plain allowed.1 exec]
 
--- What the kernel says is executable is kept, and so is the byte at `address` when it is executable.
 private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
   (t.kernel.access address).executable = (s.kernel.access address).executable ∧
     ((s.kernel.access address).executable = true → t.memory address = s.memory address)
@@ -119,7 +115,6 @@ private theorem unmappedPlain (access : Access) (unmapped : (access == .unmapped
     access.executable = false := by
   cases access <;> simp_all [Access.executable]
 
--- Where `mmap` maps, unless it faulted, is never code: free, or, `fixed`, what it was asked to replace.
 private theorem mmapFresh {c : Prop} [Decidable c]
     (kept : ¬(fixed && mmapFits size offset base &&
       !permits kernel (fun access => !access.executable) base size) = true)
@@ -203,7 +198,6 @@ private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   rw [kernel]
   split <;> simp_all
 
--- No step changes the code: none changes which bytes are executable, and none writes an executable byte.
 theorem MachineState.code_step (s : MachineState) (choice : ArbitraryValues) : (step s choice).code = s.code := by
   unfold Rivet.step
   split <;> try rfl

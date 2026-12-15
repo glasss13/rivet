@@ -18,8 +18,7 @@ def Exe.u32 (file : Exe) (offset : Nat) : Nat := file.u16 offset + 2^16 * file.u
 
 def Exe.u64 (file : Exe) (offset : Nat) : Nat := file.u32 offset + 2^32 * file.u32 (offset + 4)
 
--- One ELF `PT_LOAD` segment (`vaddr`, `memsz`, `offset`, `filesz` match `Elf64_Phdr`).
--- Permissions apply to whole 4 KiB pages (`region`); contents only to `[vaddr, vaddr + memsz)` (`bytes`).
+-- Permissions span mappedRegion (whole pages). The segment and its zero-filled tail occupy imageRegion.
 structure Segment where
   vaddr : BitVec 64
   memsz : Nat
@@ -143,7 +142,7 @@ def Exe.programHeaderAddress (file : Exe) (layout : Layout) : Option (BitVec 64)
   | [] => none
 
 def Exe.code (file : Exe) (layout : Layout) : Code := fun address =>
-  -- Compute the byte bounds directly: regions are sealed for proof automation.
+  -- Region bounds are opaque to the decoder.
   let a := address.toNat
   match layout.segments.find? fun s =>
       s.executable && !s.writable && Nat.ble s.vaddr.toNat a && Nat.blt a (s.vaddr.toNat + s.memsz) with

@@ -1,11 +1,10 @@
-//! A real program under real Linux: `Rivet.Starts` at its entry, then every instruction.
 use crate::{
     evaluate,
     native::{self, Access, Action, Mapping, Status, TracedChild},
 };
 use anyhow::{Context, Result, ensure};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
-use nix::{sys::ptrace, unistd::Pid};
+use nix::{libc, sys::ptrace, unistd::Pid};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{CString, OsString},
@@ -63,7 +62,6 @@ impl Inputs {
     }
 }
 
-// `Rivet.Layout`, as Lean's `Exe.layout` reads it from the file.
 #[derive(Deserialize)]
 struct Layout {
     entry: u64,
@@ -79,7 +77,6 @@ struct Segment {
     executable: bool,
 }
 
-// A finding ends the check: what Linux did is not what Rivet says.
 macro_rules! require {
     ($condition:expr, $($message:tt)+) => {
         if !$condition {
@@ -88,8 +85,6 @@ macro_rules! require {
     };
 }
 
-/// Every field of `Rivet.Starts` against the child stopped at its entry. Returns the memory
-/// `Starts` describes, each segment's pages and the stack, and where the program break starts.
 fn starts(
     layout: &Layout,
     file: &[u8],
@@ -237,7 +232,7 @@ fn starts(
             stack.end
         );
         let (key, value) = (word(pair), word(pair + 8));
-        if key == 0 {
+        if key == libc::AT_NULL {
             require!(
                 value == 0,
                 "auxv.nullValue: the terminating entry's value is {value:#x}"
@@ -257,9 +252,9 @@ fn starts(
             .map_or(0, |entry| entry.1)
     };
     require!(
-        !auxv.iter().any(|&(key, _)| key == 33),
+        !auxv.iter().any(|&(key, _)| key == libc::AT_SYSINFO_EHDR),
         "auxv.noVdso: AT_SYSINFO_EHDR is {:#x}",
-        auxv_value(33)
+        auxv_value(libc::AT_SYSINFO_EHDR)
     );
     let phoff = u64::from_le_bytes(file[32..40].try_into().unwrap());
     let phnum = u16::from_le_bytes(file[56..58].try_into().unwrap()) as u64;
@@ -272,52 +267,54 @@ fn starts(
     {
         let phdr = first.vaddr.wrapping_sub(first.offset).wrapping_add(phoff);
         require!(
-            auxv_value(3) == phdr,
+            auxv_value(libc::AT_PHDR) == phdr,
             "auxv.phdr: AT_PHDR is {:#x}, expected {phdr:#x}",
-            auxv_value(3)
+            auxv_value(libc::AT_PHDR)
         );
     }
     require!(
-        auxv_value(4) == 56,
+        auxv_value(libc::AT_PHENT) == 56,
         "auxv.phent: AT_PHENT is {}, expected 56",
-        auxv_value(4)
+        auxv_value(libc::AT_PHENT)
     );
     require!(
-        auxv_value(5) == phnum,
+        auxv_value(libc::AT_PHNUM) == phnum,
         "auxv.phnum: AT_PHNUM is {}, expected {phnum}",
-        auxv_value(5)
+        auxv_value(libc::AT_PHNUM)
     );
     require!(
-        auxv_value(6) == 4096,
+        auxv_value(libc::AT_PAGESZ) == 4096,
         "auxv.pagesz: AT_PAGESZ is {}, expected 4096",
-        auxv_value(6)
+        auxv_value(libc::AT_PAGESZ)
     );
     require!(
-        auxv_value(11) == auxv_value(12) && auxv_value(13) == auxv_value(14) && auxv_value(23) == 0,
+        auxv_value(libc::AT_UID) == auxv_value(libc::AT_EUID)
+            && auxv_value(libc::AT_GID) == auxv_value(libc::AT_EGID)
+            && auxv_value(libc::AT_SECURE) == 0,
         "auxv.unprivileged: AT_UID {}, AT_EUID {}, AT_GID {}, AT_EGID {}, AT_SECURE {}",
-        auxv_value(11),
-        auxv_value(12),
-        auxv_value(13),
-        auxv_value(14),
-        auxv_value(23)
+        auxv_value(libc::AT_UID),
+        auxv_value(libc::AT_EUID),
+        auxv_value(libc::AT_GID),
+        auxv_value(libc::AT_EGID),
+        auxv_value(libc::AT_SECURE)
     );
-    let random = auxv_value(25);
+    let random = auxv_value(libc::AT_RANDOM);
     require!(
         random >= table_end && random.checked_add(16).is_some_and(|end| end <= stack.end),
         "auxv.random: AT_RANDOM is {random:#x}, not 16 bytes on the stack above auxv"
     );
-    let execfn = auxv_value(31);
+    let execfn = auxv_value(libc::AT_EXECFN);
     require!(
         execfn >= table_end && execfn < stack.end && bytes[offset(execfn)..].contains(&0),
         "auxv.execfn: AT_EXECFN is {execfn:#x}, not a string on the stack above auxv"
     );
     require!(rsp % 16 == 0, "aligned: rsp is {rsp:#x}");
-    // `start_brk` is field 47 of `/proc/pid/stat`, the 45th after the command, which ends at the
-    // last `)` and may hold spaces and parentheses itself.
+    // The command in field 2 can contain spaces and parentheses. Split at its last closing parenthesis.
+    const START_BRK_FIELD: usize = 47;
     let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let start_break: u64 = stat
         .rsplit_once(')')
-        .and_then(|(_, fields)| fields.split_whitespace().nth(44))
+        .and_then(|(_, fields)| fields.split_whitespace().nth(START_BRK_FIELD - 3))
         .context("unreadable /proc stat")?
         .parse()?;
     require!(
@@ -334,7 +331,6 @@ fn starts(
     Ok(Ok((mappings, start_break)))
 }
 
-/// `Ok` says what agreed; `Err` is the first thing that did not.
 pub fn check(
     model: &Path,
     path: &Path,
@@ -388,19 +384,19 @@ pub fn check(
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
     let mut child = TracedChild::start(&program, &args, &env, &inputs.stdin.0)
         .with_context(|| format!("starting {}", path.display()))?;
-    // Linux maps a vDSO and names it in auxv as AT_SYSINFO_EHDR (33). `Starts` describes a launch
-    // without one, as under `vdso=0`, so the entry becomes AT_IGNORE (1) and libc makes the syscall.
+    // Starts models a launch without a vDSO, so libc must use syscalls.
     let stack = File::options()
         .read(true)
         .write(true)
         .open(format!("/proc/{}/mem", child.pid))?;
-    let mut pair = ptrace::getregs(child.pid)?.rsp + 8 * (args.len() + env.len() + 4) as u64;
+    let mut pair =
+        ptrace::getregs(child.pid)?.rsp + 8 * (expected_args.len() + expected_env.len() + 3) as u64;
     loop {
         let mut key = [0; 8];
         stack.read_exact_at(&mut key, pair)?;
         match u64::from_le_bytes(key) {
-            0 => break,
-            33 => stack.write_all_at(&1u64.to_le_bytes(), pair)?,
+            libc::AT_NULL => break,
+            libc::AT_SYSINFO_EHDR => stack.write_all_at(&libc::AT_IGNORE.to_le_bytes(), pair)?,
             _ => (),
         }
         pair += 16;

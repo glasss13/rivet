@@ -1,4 +1,3 @@
-//! Linux/x86-64 execution only. Expected instruction behavior lives in Rivet.
 use anyhow::{Context, Result, bail, ensure};
 use nix::{
     errno::Errno,
@@ -25,7 +24,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Named as `Rivet.Access` names them.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
@@ -34,7 +32,6 @@ pub enum Access {
     ReadExec,
     ReadWrite,
 }
-// A mapped range of memory and its bytes.
 #[derive(Serialize)]
 pub struct Mapping {
     pub base: u64,
@@ -89,8 +86,7 @@ pub enum Status {
     Fault,
     Signal { number: i32, address: u64 },
 }
-// A machine state as Linux and the model both report it. `writes` are the writable bytes the
-// last step changed: with the mappings, that is all of memory.
+// Between remaps, `writes` records only the bytes changed by the last instruction.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -147,17 +143,14 @@ fn memfd(name: &CStr) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-/// Owns the traced child, including cleanup on any early return.
 pub struct TracedChild {
     pub pid: Pid,
-    // Whether waitpid has collected the child's exit status.
     reaped: bool,
     stdout: File,
     stderr: File,
 }
 impl TracedChild {
-    /// Stop at the ELF entry point after Linux loads the program, reading `stdin` from a
-    /// read-only descriptor 0 and with no descriptors beyond 0, 1 and 2.
+    /// Stop at the ELF entry point with read-only stdin and only the three standard descriptors.
     pub fn start(program: &CStr, args: &[CString], env: &[CString], stdin: &[u8]) -> Result<Self> {
         let parent = getpid();
         let arguments: Vec<_> = std::iter::once(program.as_ptr())
@@ -171,7 +164,6 @@ impl TracedChild {
             .collect();
         let mem = memfd(c"stdin")?;
         mem.write_all_at(stdin, 0)?;
-        // Reopen read-only, as input usually is: `write(0, ...)` fails.
         let input = File::open(format!("/proc/self/fd/{}", mem.as_raw_fd()))?;
         let stdout = memfd(c"stdout")?;
         let stderr = memfd(c"stderr")?;
@@ -317,9 +309,7 @@ impl TracedChild {
             .collect()
     }
 
-    /// The state now and after each instruction, until `next` says to stop, the child is no longer
-    /// running, or `steps` instructions have run. Also returns the full memory map after any
-    /// `Action::Remap` step.
+    /// Include the initial state and a full memory map after each remap.
     pub fn trace(
         &mut self,
         mappings: &[Mapping],
@@ -385,7 +375,7 @@ impl TracedChild {
         Ok((snapshots, remaps))
     }
 
-    /// Everything the child wrote to descriptors 1 and 2, ending it first if it is still running.
+    /// Stop the child if needed and return (stdout, stderr).
     pub fn finish(mut self) -> Result<(Vec<u8>, Vec<u8>)> {
         self.end();
         let read = |file: &mut File| -> io::Result<Vec<u8>> {

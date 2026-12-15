@@ -3,7 +3,6 @@ public import Rivet.Interpreter.Machine
 public import Rivet.Laws.SimpSet
 import all Rivet.Interpreter.Machine
 import all Rivet.Interpreter.Memory
--- Laws of the closed operand checks, operand values, and address evaluation: the `rivet` simp set.
 @[expose] public section
 namespace Rivet.Internal
 open MachineState Address
@@ -97,11 +96,8 @@ open MachineState Address
     state.writeOperand width (.immediate operand) value = state := by
   simp [writeOperand, writeOperand64]
 
--- Register aliases name their parent: `Reg32.edx.parent` is `.rdx`, and `Reg8.ah.offset` is 8.
--- Syntax only, so these stay open; they are in the `rivet` set but not the default simp set.
 attribute [rivet] Reg8.parent Reg8.offset Reg16.parent Reg32.parent
 
--- The accumulator as its alias of `rax`: `Width.accumulator .dword` is `.reg32 .eax`.
 attribute [rivet] Width.accumulator
 
 @[rivet] theorem Address.evaluate_base (base : Reg) (scale : Scale) (displacement : Int)
@@ -170,13 +166,10 @@ attribute [rivet] Width.accumulator
       registers .fsBase + Address.evaluate { base, index, scale, displacement } registers := by
   simp [evaluate, BitVec.add_assoc]
 
--- Access sizes as numbers of bytes and of bits.
 attribute [rivet] Width.bytes Width.bits
 
--- A condition as the flags it tests, and a status as its address or its exit code.
 attribute [rivet] Condition.holds ExecutionStatus.running.injEq ExecutionStatus.exited.injEq
 
--- An XMM operation as the lanes it moves.
 attribute [rivet] XmmOp.result
 
 end Rivet.Internal

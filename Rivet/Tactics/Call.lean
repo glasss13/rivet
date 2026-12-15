@@ -1,7 +1,5 @@
 module
 public import Rivet.Tactics.ReadBack
--- `rivet_call block args (name := proof)* (as q)?`: runs the block from the current state and goes on
--- from its end with the postcondition and the change in scope.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -81,7 +79,6 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
         walk.readBack goal #[post] (target := false)
   setGoals (rest.toList ++ pending)
 where
-  -- A postcondition that is an `∨` is one way out per side: a goal for each.
   ways (goal : MVarId) (post : FVarId) (name : Name) : MetaM (Array (MVarId × FVarId)) := goal.withContext do
     let type ← whnfR (← instantiateMVars (← post.getType))
     unless type.isAppOfArity ``Or 2 do return #[(goal, post)]

@@ -6,7 +6,6 @@ meta import JsonDeriving
 @[expose] public section
 open Rivet Json
 
--- Addresses and exit codes travel as JSON numbers, memory contents as hex strings.
 instance : FromJson (BitVec width) where
   fromJson? json := do
     let value : Nat ← fromJson? json
@@ -60,8 +59,6 @@ structure Mapping where
   bytes : ByteArray
   deriving FromJson
 
--- A machine state as Linux and the model both report it. `writes` are the writable bytes the last
--- step changed: with the mappings, that is all of memory.
 structure Snapshot where
   registers : Array Nat
   xmmRegisters : Array (Array Nat)
@@ -78,8 +75,6 @@ structure Inputs where
   named : Array (ByteArray × Option ByteArray)
   deriving FromJson
 
--- The memory Linux mapped, where the program break started, the state it started in, the state it
--- reached after each instruction, the full map after any mapping syscall, and the input files.
 structure Request where
   mappings : Array Mapping
   startBreak : BitVec 64
@@ -90,7 +85,6 @@ structure Request where
   inputs : Inputs
   deriving FromJson
 
--- The first step whose state the model computes differently, and whether its instruction decoded.
 structure Mismatch where
   step : Nat
   model : Snapshot
@@ -98,7 +92,6 @@ structure Mismatch where
   memory : Option Nat := none
   deriving ToJson
 
--- The first mismatch, if any, and what the model wrote to descriptors 1 and 2 in the steps before it.
 structure Outcome where
   mismatch : Option Mismatch
   stdout : List Nat
@@ -133,7 +126,7 @@ def machine (mappings : Array Mapping) (breakStart programBreak tid : BitVec 64)
   zeroFlag := observed.zeroFlag
   carryFlag := observed.carryFlag
   overflowFlag := observed.overflowFlag
-  -- Not zero, so a model that forgets to zero what `mmap` maps cannot agree with Linux by chance.
+  -- A nonzero fill exposes missing zero-initialization in mmap.
   memory address := mappings.foldl (init := Fin.ofNat 256 0xa5) fun byte mapping =>
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
@@ -160,8 +153,7 @@ def decodeOutcome (code : Code) (address : BitVec 64) : DecodeOutcome :=
         | .more next => read fuel (offset + 1) next
   read 15 0 (.opcode {})
 
--- Every writable byte is read back after every step, so a stray write cannot hide; holding the
--- result as bytes again keeps a long run from stacking one closure per store.
+-- Materialize writable bytes after each step to catch stray writes and bound the chain of memory updates.
 def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array (Nat × Nat) := Id.run do
   let mut settled := #[]
   let mut writes := #[]
@@ -177,8 +169,6 @@ def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array
     settled := settled.push { mapping with bytes }
   return (settled, writes)
 
--- The first address where `state` disagrees with Linux's `after` map, checking all mapped bytes,
--- all previously mapped bytes, and the page on either side of each mapping.
 def differs (before after : Array Mapping) (state : MachineState) : Option Nat := Id.run do
   for m in after do
     for offset in [:m.bytes.size] do
@@ -202,11 +192,11 @@ def differs (before after : Array Mapping) (state : MachineState) : Option Nat :
 def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let bytes (data : ByteArray) := data.toList.map fun byte => Fin.ofNat 256 byte.toNat
-  -- File ids 0, 1 and 2 are the child's initial memfds. Named files start at 3.
   let named := request.inputs.named.filterMap fun (name, data) => data.map fun d => (bytes name, bytes d)
-  let contents := #[bytes request.inputs.stdin, [], []] ++ named.map Prod.snd
+  let stdio := #[bytes request.inputs.stdin, [], []]
+  let contents := stdio ++ named.map Prod.snd
   let files : FileSystem := {
-    names := fun path => (named.findIdx? (·.1 == path)).map (· + 3)
+    names := fun path => (named.findIdx? (·.1 == path)).map (· + stdio.size)
     contents := fun id => .regular (contents[id]?.getD [])
     descriptors := fun fd =>
       if fd = 0#32 then some ⟨0, 0, .readOnly⟩
@@ -248,7 +238,6 @@ def layout (file : ByteArray) : Option Layout :=
     pages := (List.range ((file.size + 4095) / 4096)).map fun page =>
       (file.extract (4096 * page) (4096 * page + 4096)).data.foldr (fun byte value => byte.toNat + 256 * value) 0 }
 
--- With a path, the layout Lean reads from that ELF file; otherwise, a request on standard input.
 def main : List String → IO Unit
   | [path] => do IO.println (toJson (layout (← IO.FS.readBinFile path))).compress
   | _ => do

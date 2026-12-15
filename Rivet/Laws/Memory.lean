@@ -6,7 +6,6 @@ import all Rivet.Interpreter.Memory
 @[expose] public section
 namespace Rivet
 
--- Half-open ranges share no byte if one ends at or before the other starts or either is empty.
 abbrev RangesApart (low high otherLow otherHigh : Nat) : Prop :=
   high ≤ otherLow ∨ otherHigh ≤ low ∨ high ≤ low ∨ otherHigh ≤ otherLow
 
@@ -88,7 +87,6 @@ private theorem foldr_littleEndian (value offset size : Nat) :
     rw [shifted, inductionHypothesis (offset + 1), Nat.pow_succ 256 size, Nat.mul_comm _ 256,
       Nat.mod_mul, Nat.pow_succ 256 offset, ← Nat.div_div_eq_div_mul]
 
-/-- Read a word from a little-endian encoding at a known byte offset. -/
 theorem readLittleEndian_littleEndianAt {value : BitVec n} {base address : BitVec 64} (offset : Nat) {size : Nat}
     (place : address = base + BitVec.ofNat 64 offset) (fits : offset + size ≤ 2^64) :
     readLittleEndian (littleEndianAt value base) address size =
@@ -145,7 +143,6 @@ private theorem readLittleEndian_add_toNat (memory : Memory) (address : BitVec 6
       Nat.pow_succ, Nat.mul_comm (256 ^ first) 256, Nat.mul_add, Nat.mul_assoc]
     omega
 
--- Any sub-range of a little-endian read is the corresponding bit-slice of the enclosing read.
 theorem readLittleEndian_extract {memory : Memory} {address : BitVec 64} {offset size : Nat} (total : Nat)
     (inside : offset + size ≤ total) :
     readLittleEndian memory (address + BitVec.ofNat 64 offset) size =
@@ -175,11 +172,9 @@ theorem readSlice_eq_iff_readLittleEndian {first second : Memory} {firstAddress 
     apply BitVec.ofFin.inj (w := 8)
     rw [← readLittleEndian_one, ← readLittleEndian_one, readLittleEndian_extract size bound, readLittleEndian_extract size bound, same]
 
--- Laws Rivet's tactics build proofs with. Proofs never name them.
 namespace Internal
 
--- An offset is a plain number; inside an address it is `BitVec.ofNat 64 offset`, which `lia` reads
--- through this theorem.
+-- Expose bounded offsets to `lia` without modular arithmetic.
 @[lia =] theorem toNat_ofNat_of_lt {w n : Nat} (small : n < 2^w) : (BitVec.ofNat w n).toNat = n := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
 

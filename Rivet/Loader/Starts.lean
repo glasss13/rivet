@@ -5,7 +5,6 @@ public import Rivet.Laws.Code
 @[expose] public section
 namespace Rivet
 
--- The value of the entry with `key`, or 0, as Linux's `auxv` lists each key at most once.
 def auxvValue (entries : List (BitVec 64 × BitVec 64)) (key : BitVec 64) : BitVec 64 :=
   entries.foldl (fun value entry => if entry.1 == key then entry.2 else value) 0#64
 
