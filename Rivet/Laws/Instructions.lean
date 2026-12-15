@@ -6,12 +6,6 @@ public import Rivet.Laws.Regions
 import all Rivet.Interpreter.Machine
 import all Rivet.Interpreter.Memory
 import all Rivet.Laws.Block
--- Instruction contracts: one step per modeled operation, proved against `step`. The contract for
--- `Op.x` is `Contract.x`; for `Op.binary .y`, it is `Contract.y`; for `Op.syscall`, it is the system
--- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
--- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysBrk`, `Contract.sysArchPrctl`,
--- `Contract.sysSetTidAddress`, `Contract.sysIoctl`, `Contract.sysReadv`, `Contract.sysWritev`,
--- `Contract.sysLseek`, `Contract.sysSchedGetaffinity`, `Contract.sysClose`, `Contract.sysOpen` or `Contract.sysClockGettime`.
 @[expose] public section
 namespace Rivet
 
@@ -23,7 +17,6 @@ private theorem MachineState.writeOperand64_flags (state : MachineState) (operan
       (state.writeOperand64 operand value).overflowFlag = state.overflowFlag := by
   cases operand <;> simp [MachineState.writeOperand64, MachineState.writeRegister, MachineState.writeMemory]
 
--- A store of the instruction's width keeps only that many low bytes of the value.
 private theorem MachineState.writeOperand64_setWidth (state : MachineState) (operand : Operand)
     (value : BitVec 64) (hasWidth : operand.width = some width) :
     state.writeOperand64 operand ((value.setWidth width.bits).setWidth 64) = state.writeOperand64 operand value := by
@@ -102,7 +95,6 @@ private theorem push_except (state : MachineState) (value : BitVec 64) :
     fun _ _ away => ite_eq_right (outside_written (away _ List.mem_cons_self)),
     fun _ _ => rfl, fun _ _ => rfl, code⟩
 
--- A store of the width at `pointer`, and writes to the registers listed.
 private theorem stored_except (state t : MachineState) (pointer : BitVec 64) (width : Width) (value : BitVec n)
     (written : List Reg) (registers : ∀ register, register ∉ written → t.registers register = state.registers register)
     (memory : t.memory = (state.writeMemory pointer width value).memory) (xmm : t.xmmRegisters = state.xmmRegisters)
@@ -243,7 +235,6 @@ private theorem setWidth_signExtend (value : BitVec w) (narrower : v ≤ 64) :
   ext i inside
   simp [BitVec.getElem_signExtend, BitVec.getElem_setWidth, show i < 64 by omega]
 
--- The source sign-extended to the destination's width.
 theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)
     {length : Nat}
@@ -276,7 +267,6 @@ theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
   simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, value]
   rw [← setWidth_signExtend _ wider.2, MachineState.writeOperand64_setWidth initial destination _ hasTarget]
 
--- Interpreter plumbing is shared privately; public rules expose opcode semantics.
 private theorem binary (operation : BinaryOp) (address : BitVec 64)
     (destination source : Operand) (initial : MachineState) (width : Width)
     {length : Nat}
@@ -555,8 +545,6 @@ private theorem toNat_beq_zero (value : BitVec w) : (value.toNat == 0) = (value 
   · intro equal; exact BitVec.eq_of_toNat_eq equal
   · intro equal; rw [equal]; rfl
 
--- `rdx:rax` is `rax` times the source, signed or not. The carry and overflow flags say whether the
--- product needed `rdx`; the sign and zero flags are undefined.
 theorem Contract.mul (address : BitVec 64) (signed : Bool) (source : Reg) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -576,8 +564,6 @@ theorem Contract.mul (address : BitVec 64) (signed : Bool) (source : Reg) (initi
   rw [one fetched location choice]
   simp [stepOp, next, MachineState.writeRegister]
 
--- `rdx:rax` divided by the source, unsigned, each of `width`: the quotient to `rax` and the remainder
--- to `rdx`. Every flag is undefined. `fits` keeps the quotient within the width (`#DE` otherwise).
 theorem Contract.div (address : BitVec 64) (source : Operand) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -637,8 +623,6 @@ theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
     MachineState.writeOperand, toNat_beq_zero]
   rfl
 
--- The index of the source's highest set bit. A zero source leaves the destination as it was, all
--- 64 bits of it, as AMD documents.
 theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)
     {length : Nat}
@@ -673,7 +657,6 @@ theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
   simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, toNat_beq_zero]
   by_cases zero : (initial.readOperand64 source).setWidth width.bits = 0#width.bits <;> simp [zero]
 
--- The bit of the base at the index, modulo the base's width, goes to the carry. `zeroFlag` stays.
 theorem Contract.bt (address : BitVec 64) (base index : Operand) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -695,8 +678,6 @@ theorem Contract.bt (address : BitVec 64) (base index : Operand) (initial : Mach
   rw [hasWidth]
   simp only [Option.getD_some, next, MachineState.readOperand]
 
--- `rax` at the width against the destination, as `cmp`. Equal, the source goes to the destination;
--- not, the destination goes to `rax`.
 theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)
     {length : Nat}
@@ -785,9 +766,6 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp)
   · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
   · cases operation <;> simp only [toNat_beq_zero] <;> simp [zero, next]
 
--- The destination rotated by the count, masked as a shift's, modulo its width. A nonzero count sets
--- the carry to the bit that went around last; a count of 1 sets the overflow flag, and any other
--- leaves it undefined. The sign and zero flags stay.
 theorem Contract.rotate (address : BitVec 64) (operation : RotateOp)
     (destination count : Operand) (initial : MachineState)
     {length : Nat}
@@ -993,7 +971,6 @@ theorem Contract.jcc (address : BitVec 64) (condition : Condition) (target : Bit
   rw [one fetched location choice]
   rfl
 
--- The source, a register, a qword in memory or a sign-extended immediate, read before `rsp` moves.
 theorem Contract.push (address : BitVec 64) (source : Operand) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1052,7 +1029,6 @@ theorem Contract.ret (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   simp_all [MachineState.writeRegister, stepOp]
 
--- `mov rsp, rbp`, then `pop rbp`.
 theorem Contract.leave (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1072,7 +1048,6 @@ private theorem permits_prefix (allowed : permits kernel test base size = true) 
   rw [Internal.permits_iff] at *
   exact ⟨by omega, fun address low high => allowed.2 address low (by omega)⟩
 
--- What one element of `stos` or `movs` asks: with `rep`, `rcx` of them are left.
 private theorem permits_element {width : Width} (allowed : permits kernel test base
       ((if repeated then count.toNat else 1) * width.bytes) = true)
     (left : ¬(repeated = true ∧ count = 0#64)) : permits kernel test base width.bytes = true := by
@@ -1083,9 +1058,7 @@ private theorem permits_element {width : Width} (allowed : permits kernel test b
   split <;> rcases this with _ | _ <;> simp_all
   exact Nat.le_mul_of_pos_left _ ‹_›
 
--- `rax` at the width stored to `rdi`, which moves on by the width. With `rep`, nothing happens while
--- `rcx` is zero, and otherwise each step stores one element and counts it off `rcx`, staying on the
--- instruction until `rcx` is zero; its precondition covers the `rcx` elements left.
+-- With REP, the contract requires permission for the remaining range. Each step stores at most one element.
 theorem Contract.stos (address : BitVec 64) (width : Width) (repeated : Bool) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1122,7 +1095,6 @@ theorem Contract.stos (address : BitVec 64) (width : Width) (repeated : Bool) (i
     · have left : initial.registers .rcx ≠ 0#64 := fun zero => empty ⟨rfl, zero⟩
       by_cases one : initial.registers .rcx = 1#64 <;> simp [one, left, location, MachineState.writeRegister, MachineState.writeMemory]
 
--- One element from `rsi` to `rdi`, both moving on by the width; `rep` as for `stos`.
 theorem Contract.movs (address : BitVec 64) (width : Width) (repeated : Bool) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1175,8 +1147,6 @@ theorem Contract.sysExitGroup (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   simp [stepOp, number]
 
--- Linux writes some of the bytes, at most `count`, or none and returns an error. The descriptor is
--- the low 32 bits of `rdi`.
 theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1270,8 +1240,6 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
         by simpa [syscallError, access] using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
 
--- Private anonymous memory (`MAP_PRIVATE | MAP_ANONYMOUS`), zeroed, at an address Linux picks; or,
--- `fixed` (`MAP_FIXED`), at `rdi`, in place of what was there, which must not be code.
 theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (fixed : Bool) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1390,8 +1358,6 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : Machine
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
 
--- The program break moves to `rdi`, never below where it started: the pages between the two breaks are
--- zeroed, and mapped, where nothing was, when it grows, or unmapped when it shrinks. Or it stays.
 theorem Contract.sysBrk (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1434,7 +1400,6 @@ theorem Contract.sysBrk (address : BitVec 64) (initial : MachineState)
     simpa [Internal.Region.root_base, Internal.Region.root_length] using free other inside.1 inside.2
   · exact ⟨_, _, .unmapped, ⟨low, below, .inr ⟨by omega, moves.1, rfl, rfl, rfl⟩⟩, rfl⟩
 
--- `ARCH_SET_FS`: the `%fs:` base becomes `rsi`, an address below Linux's `TASK_SIZE_MAX`.
 theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1453,9 +1418,8 @@ theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)
       fun _ _ => rfl, fun _ _ => rfl, kept⟩)
   intro choice
   rw [one fetched location choice]
-  exact ⟨choice.rcx, choice.r11, by simp [stepOp, number, code, user, next]⟩
+  exact ⟨choice.rcx, choice.r11, by simp [stepOp, number, code, user, next, MachineState.writeRegister]⟩
 
--- `set_tid_address`: returns the calling thread's id. The model omits exit-time clearing.
 theorem Contract.sysSetTidAddress (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1473,8 +1437,6 @@ theorem Contract.sysSetTidAddress (address : BitVec 64) (initial : MachineState)
   rw [one fetched location choice]
   exact ⟨choice.rcx, choice.r11, by simp [stepOp, number, next]⟩
 
--- `TIOCGWINSZ`: writes the terminal's 8-byte `struct winsize` to `rdx`, or fails (`-ENOTTY` when
--- the descriptor is not a terminal).
 theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1589,8 +1551,6 @@ private theorem storeSlices_outside (memory : Memory) (bytes : List (Fin 256))
     simp only [Memory.storeBytes]
     split <;> first | omega | rfl
 
--- Linux reads some of the bytes into the buffers in order, at most their total, or none and returns
--- an error.
 theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1650,8 +1610,6 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
         by simpa [syscallError, access] using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
 
--- `SEEK_SET`, `SEEK_CUR` or `SEEK_END`: the descriptor moves to the position `FileSystem.seek` finds, and
--- Linux returns it; or Linux fails (`-ESPIPE` for a stream, `-EINVAL` for a position out of range).
 theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1693,8 +1651,6 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initia
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError, access] using failed, by simp [failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe3#64, by simp <;> decide, by simp [failed]⟩
 
--- The calling thread's CPU mask, `rsi` bytes at `rdx`: Linux writes its first bytes, at least one
--- CPU among them, returns how many, and leaves the rest; or it fails.
 theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1738,7 +1694,6 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineSta
   · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffea#64, by decide, by simp [failed]⟩
 
--- A late error still releases the descriptor. An absent descriptor yields EBADF.
 theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -1808,8 +1763,6 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffe#64, by decide, by simp [failed]⟩
 
--- A clock Linux always has, 0 to 7 (`CLOCK_REALTIME` to `CLOCK_BOOTTIME`): Linux writes some time to
--- the 16-byte `struct timespec` at `rsi`, its nanoseconds below a second, and returns 0.
 theorem Contract.sysClockGettime (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)

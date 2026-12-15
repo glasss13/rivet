@@ -1,6 +1,5 @@
 module
 public import Rivet.Interpreter.Syntax
--- Memory, byte encodings, permission checks, and what the kernel keeps for the process.
 @[expose] public section
 namespace Rivet
 
@@ -20,11 +19,10 @@ def Memory.storeBytes (memory : Memory) (base : BitVec 64) (length : Nat) (bytes
 def readSlice (memory : Memory) (base : BitVec 64) (length : Nat) : List (Fin 256) :=
   (List.range length).map fun offset => memory (base + BitVec.ofNat 64 offset)
 
--- `bytes` in order from `base`; past them, what `rest` holds.
 def bytesAt (bytes : List (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
   fun address => bytes[(address - base).toNat]?.getD (rest address)
 
--- Array-backed form of `bytesAt` so `stepOp` converts once per `read`, not per address lookup.
+-- Convert to an array once per read so lookups take constant time.
 def Internal.arrayAt (bytes : Array (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
   fun address => bytes[(address - base).toNat]?.getD (rest address)
 
@@ -36,7 +34,6 @@ inductive Access where
   | readWrite
   deriving DecidableEq
 
--- The protections `PROT_NONE`, `PROT_READ` and `PROT_READ | PROT_WRITE`; Rivet maps no others.
 def Access.ofProtection (protection : BitVec 64) : Option Access :=
   if protection == 0#64 then some .protNone
   else if protection == 1#64 then some .readOnly
@@ -59,8 +56,6 @@ def Access.executable : Access → Bool
   | .readExec => true
   | _ => false
 
--- What Linux keeps for the process: each address's access, the program break, which `brk` moves
--- and never below where it started, and the thread id.
 structure Kernel where
   access : BitVec 64 → Access
   breakStart : BitVec 64 := 0#64
@@ -80,7 +75,6 @@ private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitV
   | offset, remaining + 1 =>
     test (kernel.access (base + BitVec.ofNat 64 offset)) && allPermitted kernel test base (offset + 1) remaining
 
--- An access that would wrap past 2^64 is never permitted.
 @[no_expose, irreducible] def permits (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) (length : Nat) : Bool :=
   base.toNat + length ≤ 2^64 && allPermitted kernel test base 0 length
 

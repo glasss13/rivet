@@ -5,15 +5,13 @@ public import Rivet.Loader.Starts
 public meta import Lean.Elab.Tactic.Basic
 public meta import Lean.Meta.Tactic.Simp.Main
 public meta import Lean.Meta.Tactic.Cleanup
--- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `SameExcept`, and
--- the states and hypotheses they make; and the read-back of registers, the kernel, the files and the code.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
 
 namespace Step
 
--- Marks a store's memory `mₙ`, with the instruction that made it, for errors that name the store.
+-- Record the instruction responsible for a store so diagnostics can name it.
 inductive StoredBy (memory : Memory) (address : Nat) (operation : Op) : Prop
   | intro
 
@@ -40,8 +38,6 @@ meta partial def listItems (list : Expr) : MetaM (Array Expr) := do
   if list.isAppOfArity ``List.cons 3 then return #[list.getArg! 1] ++ (← listItems (list.getArg! 2))
   throwError "automatic framing could not enumerate this change list:{indentExpr list}"
 
--- A read of a register or a vector register: where a change lists such registers, and the law that a
--- block keeps the ones its change does not list.
 meta def registerFile? (read : Expr) : Option (Name × Name) :=
   if read.isAppOfArity ``MachineState.registers 2 then
     some (``Changes.registers, ``MachineState.SameExcept.sameRegisters)
@@ -54,10 +50,7 @@ meta def changedRegisters (c : Expr) (listed : Name := ``Changes.registers) : Me
       | throwError "automatic framing needs a concrete register here:{indentExpr register}"
     return name
 
--- What the block did, read from the context once: what each step says of the state it ends in, and what
--- a call's postcondition says of the state it ends in (one register, `t.registers .rsp = …`, only a call
--- says); each store's memory and what it is; each nested block's `t.SameExcept earlier c` for a restricted
--- `c`, newest first; and for each `t.SameExcept earlier c`, whatever `c` is, `t.code = earlier.code`.
+-- Only restricted frames preserve registers and memory. Every frame preserves code.
 meta structure History where
   instructions : Std.HashMap Expr (Expr × Expr) := {}
   equations : Std.HashMap Expr (Expr × Expr) := {}
@@ -106,9 +99,7 @@ meta def History.read : MetaM History := do
 
 meta def History.keptBy (h : History) (state : Expr) := h.nested[state]?.getD #[]
 
--- A record is opened only as you could open it: by the fields you can name, `h.field`, and as a goal by a
--- constructor you can name. A field or constructor made private has a private name, not the record's
--- name and its own.
+-- Private projections and constructors have mangled names. Respect the same boundary as field notation.
 meta def nameable (record part : Name) : Bool :=
   part == .str record part.getString!
 
@@ -117,7 +108,6 @@ meta def splits (type : Expr) : CoreM Bool := do
   let env ← getEnv
   return isStructure env name && nameable name (getStructureCtor env name).name
 
--- What a fact says, part by part: an `abbrev`'s body, and a record's fields; the records named in `whole` kept whole.
 meta partial def parts (proof type : Expr) (whole : Array Name := #[]) (also : Array Name := #[]) : MetaM (Array (Expr × Expr)) := do
   let type ← whnfR (← instantiateMVars type)
   unless ← isProp type do return #[]
@@ -132,8 +122,7 @@ meta partial def parts (proof type : Expr) (whole : Array Name := #[]) (also : A
     parts part (← inferType part) whole also
   return if also.contains name then #[(proof, type)] ++ found else found
 
--- An `abbrev` applied to a state or to what a later state holds, unfolded where it is read back, so that
--- what it reads is read back too and your facts reach inside it.
+-- Unfold state-dependent abbreviations so the walk can reach the reads inside them.
 meta def openAbbrev (later : Std.HashSet FVarId) : Simp.DSimproc := fun e => do
   unless e.hasFVar do return .continue
   let some name := e.getAppFn.constName? | return .continue
@@ -145,8 +134,6 @@ meta def openAbbrev (later : Std.HashSet FVarId) : Simp.DSimproc := fun e => do
   let some unfolded ← unfoldDefinition? e | return .continue
   return .visit unfolded.headBeta
 
--- The nested block that ended in the state of a register read and leaves the register alone: its
--- start, change and `SameExcept`.
 meta def History.leaves (history : History) (read : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
   let some (listed, _) := registerFile? read | return none
   let some name := read.appArg!.constName? | return none
@@ -154,7 +141,6 @@ meta def History.leaves (history : History) (read : Expr) : MetaM (Option (Expr 
     let some changed ← try some <$> changedRegisters c listed catch _ => pure none | return false
     return !changed.contains name
 
--- A register a nested block's change does not list, read back across it.
 meta def unchangedRegister (history : History) : Simp.Simproc := fun e => do
   let some (listed, law) := registerFile? e | return .continue
   let some (earlier, c, kept) ← history.leaves e | return .continue
@@ -164,7 +150,6 @@ meta def unchangedRegister (history : History) : Simp.Simproc := fun e => do
   return .visit { expr := mkApp2 e.appFn!.appFn! earlier register,
                   proof? := mkApp7 (mkConst law) state earlier c kept (← mkEqRefl (mkConst ``Bool.false)) register out }
 
--- A whole-state field read back across a nested block whose change does not list it.
 meta def unchangedField (field flag law : Name) (history : History) : Simp.Simproc := fun e => do
   let some state := e.app1? field | return .continue
   for (earlier, c, kept) in history.keptBy state do
@@ -180,7 +165,6 @@ meta def unchangedKernel : History → Simp.Simproc :=
 meta def unchangedFiles : History → Simp.Simproc :=
   unchangedField ``MachineState.files ``Changes.files ``MachineState.SameExcept.sameFiles
 
--- The code read back across a nested block: whatever its change, it keeps the code.
 meta def unchangedCode (history : History) : Simp.Simproc := fun e => do
   let some state := e.app1? ``MachineState.code | return .continue
   let some (earlier, kept) := history.sameCode[state]? | return .continue

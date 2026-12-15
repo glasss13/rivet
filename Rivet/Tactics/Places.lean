@@ -1,28 +1,19 @@
 module
 public import Rivet.Laws.Regions
 public import Rivet.Tactics.Registers
--- Where bytes are, compared without arithmetic on the hypotheses. A region starts at a pointer: a root
--- where it was made, a region `r.at q n` at `q`. Two pointers that are one expression plus or minus literals
--- are a literal number of bytes apart, and so are two regions that start at them. Two ranges are asked one
--- thing: is one inside the other, or are they apart? A pointer is placed by a hypothesis `r.Has q n`, or a
--- region where it starts. What the kernel allows a region is a hypothesis, or an access it set; two regions are
--- apart by a hypothesis.
+-- Compare addresses by their literal offsets from a common base. Symbolic bounds need an explicit placement.
 public section
 namespace Rivet.Internal
 open Lean Meta
 
 namespace Places
 
--- The same as written, through `abbrev`s.
 meta def same (a b : Expr) : MetaM Bool :=
   if a == b then pure true else withNewMCtxDepth <| withReducible <| isDefEq a b
 
--- A comparison whose two natural numbers have already been compared.
 meta def leProof (a b : Expr) : Expr := mkApp3 (mkConst ``Nat.le_of_ble_eq_true) a b reflBoolTrue
 
--- A pointer as an expression plus a literal: the expression, the literal, and the proof of
--- `pointer = base + BitVec.ofNat 64 offset`. Literals added and subtracted fold; a literal pointer is
--- off `0#64`; any other pointer is itself plus zero. Its certificate composes the equations for the summands.
+-- Return the base, byte offset, and a proof that their sum is the pointer.
 meta partial def offset (pointer : Expr) : MetaM (Expr × Nat × Expr) := do
   let pointer ← instantiateMVars pointer
   if let some ⟨width, value⟩ ← getBitVecValue? pointer then
@@ -39,15 +30,13 @@ meta partial def offset (pointer : Expr) : MetaM (Expr × Nat × Expr) := do
     | HSub.hSub _ _ _ _ base literal => folded base literal ``Offset.sub (fun bytes value => bytes + (2^64 - value))
     | _ => pure none
   if let some found := found then return found
-  -- Through an `abbrev`: `frameBase a` may be `a.stackPointer - 16624#64`.
   if let some name := pointer.getAppFn.constName? then
     if (← isReducible name) && !(← isProjectionFn name) then
       if let some unfolded ← unfoldDefinition? pointer then
         return ← offset unfolded.headBeta
   return (pointer, 0, mkApp (mkConst ``Offset.refl) pointer)
 
--- How many bytes `pointer` is past `other`, as words, when both are off one expression: the number,
--- and the equation `pointer = other + BitVec.ofNat 64 distance`.
+-- The distance is unsigned, so a pointer eight bytes earlier has distance 2^64 − 8.
 meta def between? (pointer other : Expr) : MetaM (Option (Nat × Expr)) := do
   let (base, bytes, placed) ← offset pointer
   if ← same base other then return some (bytes, placed)
@@ -58,7 +47,6 @@ meta def between? (pointer other : Expr) : MetaM (Option (Nat × Expr)) := do
     placed, otherPlaced, mkRawNatLit distance, ← mkEqRefl (mkRawNatLit bytes)]
   return some (distance, proof)
 
--- The regions a statement names.
 meta def regions (type : Expr) : Array Expr :=
   match_expr type with
   | Region.Has r _ _ => #[r]
@@ -68,7 +56,6 @@ meta def regions (type : Expr) : Array Expr :=
   | Eq _ length _ => if length.isAppOfArity ``Region.length 1 then #[length.appArg!] else #[]
   | _ => #[]
 
--- Recover the constructor arguments as written, following only abbreviations.
 private meta def view? (ctor : Name) (arity : Nat) (region : Expr) : MetaM (Option (Array Expr)) := do
   let r ← whnfR (← instantiateMVars region)
   return if r.isAppOfArity ctor arity then some r.getAppArgs else none
@@ -77,18 +64,14 @@ meta def at? := view? ``Region.at 4
 
 meta def root? := view? ``Region.root 3
 
--- A region's length as its constructor was given it, and the certificate for that length.
 meta def length? (r : Expr) : MetaM (Option (Expr × Expr)) := do
   if let some args ← at? r then return some (args[2]!, mkAppN (mkConst ``Region.length_at) args)
   return (← root? r).map fun args => (args[1]!, mkAppN (mkConst ``Region.root_length) args)
 
--- The pointer a region starts at, by its constructor, and the certificate `r.base = pointer.toNat`.
 meta def start? (r : Expr) : MetaM (Option (Expr × Expr)) := do
   if let some args ← at? r then return some (args[1]!, mkAppN (mkConst ``Region.base_at) args)
   return (← root? r).map fun args => (args[0]!, mkAppN (mkConst ``Region.root_base) args)
 
--- Compare two regions that start one expression plus literals apart, applying the law to their offsets
--- and lengths.
 private meta def compareRanges (a b : Expr) (law : Name) (test : Nat → Nat → Nat → Nat → Bool) :
     MetaM (Option Expr) := do
   let (some (pointerA, baseA), some (pointerB, baseB)) := (← start? a, ← start? b) | return none
@@ -101,7 +84,6 @@ private meta def compareRanges (a b : Expr) (law : Name) (test : Nat → Nat →
   return some (mkAppN (mkConst law) #[a, b, pointerA, pointerB, startA, mkRawNatLit i, mkRawNatLit j,
     mkRawNatLit n, mkRawNatLit m, baseA, placedA, baseB, placedB, lengthA, lengthB, reflBoolTrue])
 
--- `a`'s bytes lie in `b`: a region at a pointer in `b`, or two regions compared by where they start.
 meta partial def inside? (a b : Expr) : MetaM (Option Expr) := do
   if ← same a b then return some (mkApp (mkConst ``Region.Inside.refl) a)
   if let some args ← at? a then
@@ -114,7 +96,6 @@ meta partial def inside? (a b : Expr) : MetaM (Option Expr) := do
     let distance := (i + (2^64 - j)) % 2^64
     distance + n ≤ m && distance < m
 
--- A region is placed where it starts: the place of each region and of the regions it is in.
 meta def ownPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
   let mut found : Array (Expr × Expr) := #[]
   for r in regions do
@@ -131,8 +112,6 @@ meta def ownPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
       region := next
   return found
 
--- `r.length ≤ size`: `size` bytes fill the region, by the length its constructor was given or a
--- hypothesis `r.length = size`.
 meta def fills? (known : Array (Expr × Expr)) (r size : Expr) : MetaM (Option Expr) := do
   let whole := mkApp (mkConst ``Region.length) r
   if ← same whole size then return some (mkApp (mkConst ``Nat.le_refl) whole)
@@ -175,7 +154,6 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
     found := found.push (mkAppN (mkConst ``Region.at) args, mkAppN (mkConst ``Region.has_at) args)
   return found
 
--- Containment in an updated range. A full-length slice can also be known by its parent.
 meta def insideSlice? (known : Array (Expr × Expr)) (r slice : Expr) : MetaM (Option Expr) := do
   if let some proof ← inside? r slice then return some proof
   let_expr Region.at parent pointer size placed := slice | return none
@@ -183,7 +161,6 @@ meta def insideSlice? (known : Array (Expr × Expr)) (r slice : Expr) : MetaM (O
   let some fills ← fills? known parent size | return none
   return some (mkApp7 (mkConst ``Region.Inside.at_of_full_length) r parent pointer size placed fills sub)
 
--- `r.Has pointer size`: a place of the access in bytes inside `r`.
 meta def has? (known : Array (Expr × Expr)) (r pointer size : Expr) : MetaM (Option Expr) := do
   let r ← instantiateMVars r
   for (region, proof) in ← places (known ++ (← ownPlaces #[r])) pointer size do
@@ -191,21 +168,20 @@ meta def has? (known : Array (Expr × Expr)) (r pointer size : Expr) : MetaM (Op
       return some (mkApp6 (mkConst ``Region.Has.inside) region r pointer size proof inside)
   return none
 
--- A law applied up to a `Bool` it asks be `true` or `false`: that `Bool` evaluated, when it is closed.
+-- Supply a law’s final Boolean premise only when it holds by reduction.
 meta def decided? (law : Expr) : MetaM (Option Expr) := do
   let .forallE _ domain _ _ ← whnf (← inferType law) | return none
   let some (_, value, wanted) := domain.eq? | return none
   unless (← whnfD value) == wanted do return none
   return some (mkApp law (← mkEqRefl wanted))
 
--- `(· == access)`.
 meta def equals (access : Expr) : MetaM Expr :=
   withLocalDeclD `a (mkConst ``Access) fun a => do mkLambdaFVars #[a] (← mkAppM ``BEq.beq #[a, access])
 
--- `r.Apart other`: compare literal offsets and lengths, use a hypothesis about enclosing regions
--- in either order, or find an empty region.
 meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option Expr) := do
-  let test i n j m := let distance := (j + (2^64 - i)) % 2^64; n ≤ distance && distance + m ≤ 2^64
+  let test i n j m :=
+    let distance := (j + (2^64 - i)) % 2^64
+    n ≤ distance && distance + m ≤ 2^64
   if let some proof ← compareRanges r other ``Region.Apart.of_start test then
     return some proof
   for (proof, type) in known do
@@ -221,9 +197,7 @@ meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option 
       return some (if flip then mkApp3 (mkConst ``Region.Apart.symm) a b apart else apart)
   return none
 
--- `kernel.All r test`: a hypothesis about a region `r` lies in, with a test that implies this one; or past
--- `setBreak`, which keeps every access; or past `setAccess`, when the access itself passes the test and
--- `earlier` does, or on a region `r` lies in or is apart from.
+-- Follow permission updates backwards until one covers the region or a hypothesis implies the test.
 meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : MetaM (Option Expr) := do
   let kernel ← instantiateMVars kernel
   for (proof, type) in known do
@@ -254,7 +228,6 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : Me
     return some (mkAppN (mkConst ``Kernel.All.setAccess_apart) #[earlier, q, r, pointer, size, access, test, placed, apart, holds])
   return none
 
--- Prefer a placement at the requested pointer to a list of unrelated regions.
 meta def nearby (known : Array (Expr × Expr)) (pointer : Expr) : MetaM MessageData := do
   let mut nearby := #[]
   for (_, type) in known do

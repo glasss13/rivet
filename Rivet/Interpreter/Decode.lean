@@ -112,7 +112,6 @@ def modRM (p : DecodePrefixes) (next : Nat → RM → Reply) : Reply :=
     let r := m / 8 % 8 + (p.rex / 4 % 2) * 8
     let low := m % 8
     let b := (p.rex % 2) * 8
-    -- `lock` needs a memory destination.
     if mode == 3 then if p.fs || p.lock then .reject else next r (.reg (low + b))
     else if low == 4 then byte fun sib =>
       let scale := match sib / 64 with | 0 => Scale.one | 1 => .two | 2 => .four | _ => .eight
@@ -183,7 +182,7 @@ def extended (p : DecodePrefixes) (b : Nat) : Reply :=
   else if b == 0xbd then pair p width true .bsr
   else if b == 0xb0 || b == 0xb1 then pair p (if b == 0xb0 then .byte else width) false .cmpxchg
   else if b == 0xb6 || b == 0xb7 then
-    -- A 32-bit destination already clears the upper half: `movzbq` is `movzbl`.
+    -- A 32-bit write already zeroes the upper half.
     guard (width != .word) <| modRM p fun r rm =>
       scalar p (if b == 0xb6 then .byte else .word) rm fun s => .done fun rip => .movzx (gpr32 r) (s rip)
   else if b == 0xbe || b == 0xbf then
@@ -243,9 +242,9 @@ def grouped (p : DecodePrefixes) (b : Nat) : Reply :=
       | _ => .reject
 
 def opcode (p : DecodePrefixes) (b : Nat) : Reply :=
+  let lockableBinary := b < 0x40 && b % 8 < 2 && b / 8 != 7
   if b == 0x0f then byte (extended p)
-  -- `lock` on an operation with a register source and a memory destination, which it writes.
-  else guard (!p.lock || (b < 0x40 && b % 8 < 2 && b / 8 != 7)) <|
+  else guard (!p.lock || lockableBinary) <|
   if b == 0x90 && p.rex % 2 == 0 && !p.rep && !p.repne then .done fun _ => .nop
   else guard (!p.repne && !p.segment && !p.addr32) <|
   let width := operandWidth p
@@ -281,7 +280,7 @@ def opcode (p : DecodePrefixes) (b : Nat) : Reply :=
     | 0x98 => guard (width == .qword && !p.fs) (.done fun _ => .movsx (.reg64 .rax) (.reg32 .eax))
     | 0x88 | 0x89 | 0x8a | 0x8b => pair p w (b ≥ 0x8a) .mov
     | 0x8d =>
-      -- `lea` computes the offset alone: a segment's base is never added.
+      -- LEA ignores the segment base.
       guard (!p.fs) <| modRM p fun r rm => match register p width r, rm with
         | some d, .mem addr => .done fun rip => .lea d (addr rip)
         | _, _ => .reject

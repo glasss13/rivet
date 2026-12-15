@@ -1,7 +1,6 @@
 module
 public import Rivet.Laws.Block
 public import Rivet.Tactics.Step
--- `rivet_known` closes a goal that, read back by the walk, is a hypothesis or has two equal sides.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -19,7 +18,6 @@ meta def diagnostic (message : MessageData) : MetaM MessageData := do
 meta def residual (type : Expr) : MessageData :=
   if let some (_, lhs, rhs) := type.eq? then indentD m!"{lhs} = {rhs}" else indentExpr type
 
--- `Changes.Covers c r`: a region the change lists that `r` lies in.
 meta def covers (c r : Expr) : MetaM (Option Expr) := do
   let listed ← listItems (mkApp (mkConst ``Changes.memory) c)
   let regionType := mkConst ``Region
@@ -33,8 +31,7 @@ meta def covers (c r : Expr) : MetaM (Option Expr) := do
     return some (← mkAppM ``Changes.Covers.inside #[member, inside])
   return none
 
--- `c.Same memory start`: every store between the two is placed in a region inside one the change lists,
--- and every region a nested block's change lists is. A start that a step made is read back as `memory` is.
+-- Each store or nested allowance needs a single enclosing region for automatic framing.
 meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr := do
   let history := scope.history
   if memory == start then return ← mkAppOptM ``Changes.Same.refl #[c, memory]
@@ -69,8 +66,7 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
         Could not find one listed region covering this allowance."
   throwError "the memory{indentExpr memory}\nis not traced back to the block's start."
 
--- `c.SameXmm state s`, with no vector register looked at: no step from `s` to `state` wrote one, and each
--- nested block's change lists only vector registers `c` lists.
+-- Try proving preservation for the entire vector register file before splitting it into registers.
 meta partial def sameXmm (history : History) (c state s : Expr) : MetaM (Option Expr) := do
   if state == s then return some (← mkAppOptM ``Changes.SameXmm.refl #[c, s])
   if let some (file, equation) := history.equations[mkApp (mkConst ``MachineState.xmmRegisters) state]? then
@@ -88,8 +84,6 @@ meta partial def sameXmm (history : History) (c state s : Expr) : MetaM (Option 
     return some (← mkAppM ``Changes.SameXmm.nested #[kept, ← mkEqRefl (mkConst ``Bool.false), ← mkDecideProof within, rest])
   return none
 
--- `∀ register, register ∉ c.… → …`, the statement of `SameExcept` for a register file: a case for each
--- register, closed if the change lists it and a part to prove if not.
 meta def unlisted (c : Expr) (listed : Name) (statement : Expr) : MetaM (Expr × Array (MVarId × Option MessageData)) := do
   let changed ← changedRegisters c listed
   let goal ← mkFreshExprSyntheticOpaqueMVar statement
@@ -109,14 +103,10 @@ meta def unlisted (c : Expr) (listed : Name) (statement : Expr) : MetaM (Expr ×
     if let some (leaf, note) := leaf then found := found.push (leaf, some note)
   return (goal, found)
 
--- A goal's parts, each with what it is for when that is not what it says.
 meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId × Option MessageData)) :=
     goal.withContext do
   let type ← whnfR (← instantiateMVars (← goal.getType))
   if type.isForall then return ← leaves scope (← goal.intro1P).2
-  -- `t.SameExcept s c`: each register and vector register outside `c` is as it was, each store is into a
-  -- region `c` lists, and the kernel and the files are as they were unless `c` lists them. Whatever `c`
-  -- is, the code of `t` is the code of `s`.
   if let some (t, s, c) := type.app3? ``MachineState.SameExcept then
     if t == s then
       goal.assign (← mkAppOptM ``MachineState.SameExcept.refl #[s, c])
@@ -140,7 +130,6 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
       catch error =>
         throwError "could not prove memory preservation automatically for{indentExpr c}\n{error.toMessageData}\n\
           If several regions cover the span, list the span too or supply `Block.done (kept := ...)` by hand."
-    -- The kernel or the files: as they were, unless the change lists them.
     let untouched (flag field : Name) (what : String) : MetaM (Expr × Option (MVarId × Option MessageData)) := do
       let listed := mkApp (mkConst flag) c
       let out ← mkEq listed (mkConst ``Bool.false)
@@ -157,12 +146,10 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
     goal.assign (← mkAppOptM ``MachineState.SameExcept.mk
       #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, guard files, code])
     return found ++ kernelLeaf.toArray ++ filesLeaf.toArray |>.push (code.mvarId!, none)
-  -- A place is one part: a lookup first, and its two bounds only when that finds nothing.
   if !type.isAppOf ``Region.Has && (← splits type) then
     return ← (← goal.constructor).toArray.flatMapM (leaves scope)
   return #[(← goal.replaceTargetDefEq type, none)]
 
--- Where each read of a part stopped short of the block's start.
 meta def stops (scope : Walk) (type : Expr) : MetaM (Option MessageData) := do
   let history := scope.history
   let reads ← IO.mkRef (#[] : Array Expr)
@@ -215,8 +202,6 @@ meta def stops (scope : Walk) (type : Expr) : MetaM (Option MessageData) := do
         nested block. A change says nothing of them: only the block's postcondition does."
   return if why.isEmpty then none else some (MessageData.joinSep why.toList "")
 
--- For an error only: what a statement is about: its variables, and the registers, reads and fields it
--- reads.
 meta def atomsOf (e : Expr) : MetaM (Array Expr) := do
   let env ← getEnv
   let isAtom (sub : Expr) : MetaM Bool := do
@@ -233,14 +218,13 @@ meta def atomsOf (e : Expr) : MetaM (Array Expr) := do
     if (← isAtom sub) && !(← found.get).contains sub then found.modify (·.push sub)
   found.get
 
--- For an error only: where two statements first differ.
 meta partial def differ (a b : Expr) : MetaM (Expr × Expr) := do
   if a.isApp && b.isApp && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs then
     let pairs ← (a.getAppArgs.zip b.getAppArgs).filterM fun (x, y) => return !(← withReducible <| isDefEq x y)
     if let #[(x, y)] := pairs then return ← differ x y
   return (a, b)
 
--- For an error only: a hypothesis that says `type` once definitions are unfolded. Never used to close.
+-- Only the diagnostic unfolds definitions to find near matches.
 meta def unfolded (type : Expr) (facts : Array (Expr × Expr)) : MetaM (Option MessageData) := do
   for (proof, part) in facts do
     unless part.getAppFn == type.getAppFn do continue
@@ -256,13 +240,10 @@ meta def unfolded (type : Expr) (facts : Array (Expr × Expr)) : MetaM (Option M
         `abbrev`s only: state both one way."
   return none
 
--- A part closes when it is a hypothesis or part of one, an instance of a general one, or has two
--- equal sides.
 meta def finish (w : Walk) (goal : MVarId) (facts : Array (Expr × Expr)) : TacticM Bool :=
     goal.withContext do
   if ← withReducible goal.assumptionCore then return true
   let type ← instantiateMVars (← goal.getType)
-  -- A place, what the kernel allows, and two regions apart: lookups.
   let found ← match_expr ← whnfR type with
     | Region.Has r pointer size => Places.has? (← w.places) r pointer size
     | Region.Apart r other => Places.apart? (← w.places) r other
@@ -275,10 +256,9 @@ meta def finish (w : Walk) (goal : MVarId) (facts : Array (Expr × Expr)) : Tact
     if ← withReducible <| isDefEq part type then
       goal.assign proof
       return true
-  -- Not full `rfl`: it unfolds word arithmetic. `x ≤ x` has two equal sides too.
+  -- Restrict unfolding to keep rfl from evaluating word arithmetic.
   if ← Step.closes (← `(tactic| with_reducible first | rfl | exact Nat.le_refl _ | exact BitVec.le_refl _)) goal then
     return true
-  -- Literals alone, however spelled (`4106#64 = 4106`): evaluated.
   if !type.hasFVar && !type.hasMVar then
     if ← Step.closes (← `(tactic| decide)) goal then return true
   for (proof, part) in facts do
@@ -287,7 +267,6 @@ meta def finish (w : Walk) (goal : MVarId) (facts : Array (Expr × Expr)) : Tact
       if ← Step.closes (← `(tactic| with_reducible apply $proof <;> with_reducible assumption)) goal then return true
   return false
 
--- A status asked for at one address, where the steps say the block is at another.
 meta def elsewhere (type : Expr) : MetaM (Option MessageData) := do
   let some (_, status, asked) := type.eq? | return none
   let some state := status.app1? ``MachineState.status | return none
@@ -308,8 +287,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       leaf.assign (← mkEqMPR (← result.getProof' type) (mkConst ``True.intro))
       return none
   if ← finish scope leaf facts then return none
-  -- `state.Holds code`: what a hypothesis says a state of the same code holds. The code as written
-  -- first: two codes at one address are not compared byte by byte.
+  -- Try syntactic equality first to avoid reducing entire code images.
   if let some (state, code) := type.app2? ``MachineState.Holds then
     let held ← scope.held state
     let found ← match held.find? (·.1 == code) with
@@ -319,7 +297,6 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       leaf.assign proof
       return none
     return some (← diagnostic m!"{indentExpr type}\nI could not establish that {← describe state} holds this code.")
-  -- `r.Same earlier later`: the region followed back from `later`.
   if let some (r, earlier, memory) := (← instantiateMVars (← leaf.getType)).app3? ``Region.Same then
     let mut final := memory
     let mut proof? := none
@@ -450,7 +427,6 @@ meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := st
     let goals := MessageData.joinSep shown.toList "\n"
     throwError (← diagnostic m!"rivet_known: unproved obligations{goals}{more}{hint}")
   start.assign (← instantiateMVars work)
-
 
 @[tactic rivetKnown] meta def evalRivetKnown : Tactic := fun _ => withMainContext <| reporting m!"rivet_known" do
   let start ← getMainGoal

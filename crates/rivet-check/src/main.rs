@@ -45,7 +45,6 @@ struct Request<'a> {
     inputs: &'a process::Inputs,
 }
 
-// The first step whose state the model computes differently, and whether its instruction decoded.
 #[derive(Deserialize)]
 struct Mismatch {
     step: usize,
@@ -54,7 +53,6 @@ struct Mismatch {
     memory: Option<u64>,
 }
 
-// The first mismatch, if any, and what the model wrote to descriptors 1 and 2 in the steps before it.
 #[derive(Deserialize)]
 struct Outcome {
     mismatch: Option<Mismatch>,

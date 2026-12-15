@@ -22,8 +22,6 @@ structure FileDescriptor where
   access : AccessMode
   deriving DecidableEq
 
--- A name and any number of descriptors can refer to the same contents. Closing a descriptor
--- removes only that reference. Unreachable file ids have no observable contents.
 structure FileSystem where
   names : Path → Option FileId
   contents : FileId → File
@@ -80,7 +78,7 @@ def put (fs : FileSystem) (fd : BitVec 32) (out : List (Fin 256)) : FileSystem :
     | .stream .. => updated
     | .regular .. => updated.setDescriptor fd (some { d with position := d.position + out.length })
 
--- SEEK_SET, SEEK_CUR and SEEK_END. Return the new position and descriptor.
+-- whence 0, 1 and 2 select SEEK_SET, SEEK_CUR and SEEK_END.
 def seek (fs : FileSystem) (fd : BitVec 32) (offset : Int) (whence : BitVec 32) :
     Option (Nat × FileDescriptor) :=
   match fs.descriptors fd with

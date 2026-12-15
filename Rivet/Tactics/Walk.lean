@@ -3,18 +3,13 @@ public import Rivet.Tactics.Fetch
 public import Rivet.Laws.Files
 public import Rivet.Tactics.Places
 public meta import Lean.Elab.Tactic.Simp
--- The walk: what a location of a later state holds. It goes back past each step, store and nested block
--- that could not have touched the location, to the one that could, which says what it holds, or to where
--- it stops: the block's start, or a nested block's end for what that block changed. There a fact says what
--- the location holds: an equation in scope `location = value`, as written. Every tactic reads back by it.
+-- Trace a read back to the last write or block that could have changed its value.
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
 
 namespace Step
 
--- Where a state is: a hypothesis `state.status = .running address`, or a record's field that says so.
--- The address as written, its value, and the proof.
 meta def findPc? (state : Expr) : MetaM (Option (Expr × Nat × Expr)) := do
   let stepped ← ReadBack.isStepState state
   if let some proof := (← getLCtx).findDeclRev? fun decl =>
@@ -29,7 +24,6 @@ meta def findPc? (state : Expr) : MetaM (Option (Expr × Nat × Expr)) := do
       let some (_, lhs, rhs) := part.eq? | continue
       unless lhs.isAppOfArity ``MachineState.status 1 && lhs.appArg! == state do continue
       unless rhs.isAppOfArity ``ExecutionStatus.running 1 do continue
-      -- A numeral, or a definition such as an imported `entry` that unfolds to one.
       let address := rhs.appArg!
       if let some pc ← Fetch.addressValue? address then return (address, pc, proof)
   return none
@@ -38,21 +32,18 @@ end Step
 
 namespace ReadBack
 
--- A state by its name, or by where it is when no step named it.
 meta def describe (state : Expr) : MetaM MessageData := do
   if let some id := state.fvarId? then
     unless ((← getLCtx).get! id).userName.hasMacroScopes do return m!"`{state}`"
   if let some (_, pc, _) ← Step.findPc? state then return m!"the state at 0x{Fetch.hex pc}"
   return m!"an unnamed state"
 
--- A store, for errors: its size, the instruction that made it, and where it wrote.
 meta def describeStore (history : History) (memory length base : Expr) : MetaM MessageData := do
   let mut by_ := m!""
   if let some (address, operation) := history.instructions[memory]? then
     if let some pc ← getNatValue? address then by_ := m!" by `{operation}` at 0x{Fetch.hex pc}"
   return m!"the store of {length} bytes{by_}, to{indentExpr base}\n"
 
--- A store: the memory before it, where it wrote, how many bytes, and which; behind its name when it has one.
 meta def store? (history : History) (memory : Expr) : MetaM (Option (Expr × Expr × Expr × Expr × Expr)) := do
   let (stored, fact?) ← match memory with
     | .fvar name => match history.stores[name]? with
@@ -62,8 +53,7 @@ meta def store? (history : History) (memory : Expr) : MetaM (Option (Expr × Exp
   let_expr Memory.storeBytes earlier base length bytes := stored | return none
   return some (earlier, base, length, bytes, ← fact?.elim (mkEqRefl memory) pure)
 
--- Distinguish known overlap from a failed disjointness lookup, including a nonempty
--- slice of a parent whose own pointer or size is unknown.
+-- A failed disjointness proof alone does not establish overlap.
 private meta def overlap (a b : Expr) : MetaM Bool := do
   let size (r : Expr) : MetaM (Option Nat) := do
     let some (n, _) ← Places.length? r | return none
@@ -110,7 +100,6 @@ private meta def bucket (lhs : Expr) :=
   else if keyedRead lhs then lhs.appFn!
   else lhs
 
--- `∀ region ∈ c.memory, motive region`, from a proof for each region; or the first region without one.
 meta def allRegions (c motive : Expr) (each : Expr → MetaM (Option Expr)) : MetaM (Expr ⊕ Expr) := do
   let regionType := mkConst ``Region
   let mut proof ← mkAppOptM ``List.forall_mem_nil #[regionType, motive]
@@ -122,7 +111,6 @@ meta def allRegions (c motive : Expr) (each : Expr → MetaM (Option Expr)) : Me
     rest ← mkAppM ``List.cons #[region, rest]
   return .inl proof
 
--- Whether a memory is a later one: a store's, or a later state's.
 meta def moves (history : History) (memory : Expr) : Bool :=
   match memory with
   | .fvar name => history.stores.contains name
@@ -130,9 +118,6 @@ meta def moves (history : History) (memory : Expr) : Bool :=
     | some state => mentions state history.later.contains
     | none => memory.isAppOfArity ``Memory.storeBytes 4
 
--- What a location is of: the state of a register or a vector register, its low bits as an instruction
--- reads them, its status, a flag, its kernel or its files, all of them or one entry; or the memory
--- of a read.
 meta def location? (e : Expr) : Option Expr :=
   let register (e : Expr) := (registerFile? e).isSome && (e.getArg! 1).isConst
   if register e then some (e.getArg! 0)
@@ -172,8 +157,6 @@ meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
 meta partial def Walk.placements (w : Walk) (p n : Expr) : MetaM (Array (Expr × Expr)) :=
   memo w.readPlaces (p, n) do Places.places (← w.places) p n
 
--- Extend equality on the region over a memory transition. When following the history,
--- each law receives the equality already proved up to its predecessor.
 meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) :
     MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) := do
   let next (earlier : Expr) (extend : Expr → Expr → MetaM Expr) :
@@ -323,7 +306,6 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
         if sub.appFn! != lhs.appFn! then
           let memory := sub.getArg! 0
           unless sub.isAppOfArity ``readPath 2 && moves w.history memory do continue
-          -- Compare the two bounded reads using the usual slice walk.
           let asSlice (m : Expr) := mkApp3 (mkConst ``readPath_eq_iff) m sub.appArg! rhs
           let prior := asSlice (lhs.getArg! 0)
           let current := asSlice memory
@@ -348,8 +330,6 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some (value, proof) ← w.concreteRead? word memory address size then
         return .visit { expr := value, proof? := some proof }
     return .continue)
-  -- An access set again on the same bytes replaces the first; an access set on a region that has it
-  -- already changes nothing.
   let procs := procs.addCore #[.const ``Kernel.setAccess 4, .star, .star, .star, .star] `rivetKernel true (.inl fun sub => do
     let_expr Kernel.setAccess kernel pointer size access := sub | return .continue
     if let some (earlier, first, firstSize, firstAccess) := kernel.app4? ``Kernel.setAccess then
@@ -412,8 +392,7 @@ meta def Walk.readBack (w : Walk) (goal : MVarId) (hypotheses : Array FVarId := 
 meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     (extra : Array (TSyntax `Lean.Parser.Tactic.simpLemma) := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
   let history ← History.read
-  -- Straight-line steps add equations for fresh states and memories while the user facts
-  -- used to place accesses and interpret reads stay in scope.
+  -- Steps can reuse the user facts and placements, but answers depend on the current history.
   if let some w := prior? then
     if history.lets == w.history.lets && history.users.isEqv w.history.users (·.fvarId == ·.fvarId) then
       return { w with history, answers := ← IO.mkRef {}, used := ← IO.mkRef #[] }
@@ -488,7 +467,6 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}
     used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }
 
--- The code `state` holds: what a hypothesis says a state of the same code holds. The code, and the proof.
 meta def Walk.held (w : Walk) (state : Expr) : MetaM (Array (Expr × Expr)) := do
   let code (state : Expr) := mkApp (mkConst ``MachineState.code) state
   let mine ← w.walk (code state)
@@ -498,8 +476,7 @@ meta def Walk.held (w : Walk) (state : Expr) : MetaM (Array (Expr × Expr)) := d
     let same ← mkEqTrans (← mine.getProof) (← mkEqSymm (← theirs.getProof))
     return some (held, mkApp5 (mkConst ``Internal.MachineState.Holds.of_eq) state holder held same holds)
 
--- For an error: the facts the walk of `asked` used that left a variable in `shown`, and the equations about
--- a location in either that are not facts.
+-- Replay without cached answers to collect the facts responsible for this result.
 meta def Walk.notes (w : Walk) (asked shown : Expr) : MetaM (Array MessageData) := do
   let fresh := { w with answers := ← IO.mkRef {}, used := ← IO.mkRef #[] }
   discard <| fresh.walk asked
