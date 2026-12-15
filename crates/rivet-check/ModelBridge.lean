@@ -72,6 +72,7 @@ structure Snapshot where
 
 structure Inputs where
   stdin : ByteArray
+  pipeStdout : Bool
   named : Array (ByteArray × Option ByteArray)
   deriving FromJson
 
@@ -197,9 +198,11 @@ def evaluate (request : Request) : Outcome := Id.run do
   let contents := stdio ++ named.map Prod.snd
   let files : FileSystem := {
     names := fun path => (named.findIdx? (·.1 == path)).map (· + stdio.size)
-    contents := fun id => .regular (contents[id]?.getD [])
+    contents := fun id =>
+      if id = 1 && request.inputs.pipeStdout then .stream [] [] else .regular (contents[id]?.getD [])
     descriptors := fun fd =>
       if fd = 0#32 then some ⟨0, 0, .readOnly⟩
+      else if fd = 1#32 && request.inputs.pipeStdout then some ⟨1, 0, .writeOnly⟩
       else if fd = 1#32 || fd = 2#32 then some ⟨fd.toNat, 0, .readWrite⟩
       else none }
   let mut current := machine mappings request.startBreak request.startBreak request.tid request.start files

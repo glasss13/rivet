@@ -23,6 +23,8 @@ What a proof does not cover:
 
 - The CPU and Linux. `cargo run -p rivet-check -- ./prog [args...]` checks `Starts` against a real
   launch of a static ELF and compares each modeled step with native execution.
+  The program sees a regular file on stdout by default. Use `--stdout pipe` before
+  `./prog` to check output through a pipe.
   For read-only `open`, put `--file PATH` before `./prog` for each exact pathname the program uses.
   The checker snapshots regular files before launch. Missing or inaccessible paths can only
   produce an error. Keep the paths and their contents stable during the run.
