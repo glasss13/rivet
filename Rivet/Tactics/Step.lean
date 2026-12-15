@@ -42,7 +42,7 @@ private meta def currentState (goal : MVarId) : MetaM Expr := do
 private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat) : MetaM (Expr × Expr) := do
   let mut failures := #[]
   for (code, holds) in ← scope.held state do
-    match ← Fetch.prove code pc with
+    match ← Fetch.prove code pc scope.page with
     | .ok (op, length, fetched) =>
       return (op, mkApp7 (mkConst ``Internal.MachineState.Holds.fetch) state code address length op holds fetched)
     | .error message => failures := failures.push (code, message)

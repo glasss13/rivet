@@ -80,6 +80,7 @@ private meta def overlap (a b : Expr) : MetaM Bool := do
   return distance < m || 2^64 - distance < n
 
 meta structure Walk where
+  page : IO.Ref (Option Fetch.CachedPage)
   history : History
   context : Simp.Context
   reductions : Simp.SimprocsArray
@@ -485,7 +486,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     candidates := candidates.insert key ((candidates[key]?.getD #[]).push (rank, source, lhs, rhs))
   return {
     history, context := ctx, reductions := simprocs, candidates, count := ordered.size, fields, loaded, concrete
-    answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none
+    page := ← IO.mkRef none, answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none
     regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}
     used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }
 
