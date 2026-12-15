@@ -50,6 +50,18 @@ def writable (fs : FileSystem) (fd : BitVec 32) : Bool :=
   | some ⟨_, _, .writeOnly⟩ | some ⟨_, _, .readWrite⟩ => true
   | _ => false
 
+def matchesFlags (fs : FileSystem) (fd command : BitVec 32) (flags : BitVec 64) : Bool :=
+  match fs.descriptors fd with
+  | none => false
+  | some d =>
+    if command == 1#32 then flags ≤ 1#64
+    else
+      let mode := match d.access with
+        | .readOnly => 0#64
+        | .writeOnly => 1#64
+        | .readWrite => 2#64
+      command == 3#32 && flags < 0x80000000#64 && (flags &&& 3#64) == mode
+
 def unread (fs : FileSystem) (fd : BitVec 32) : List (Fin 256) :=
   match fs.descriptors fd with
   | none => []

@@ -523,6 +523,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     let descriptor := (state.registers .rdi).setWidth 32
     let ebadf := 0xfffffffffffffff7#64
     let ioError := finish (if syscallError choice.returned then choice.returned else 0xfffffffffffffffb#64)
+    let queryError (fallback : BitVec 64) :=
+      finish (if syscallError choice.returned && choice.returned != ebadf then choice.returned else fallback)
     let invalidArgument := if syscallError choice.returned then choice.returned else 0xffffffffffffffea#64
     -- exit_group
     if state.registers .rax == 231#64 then { state with status := .exited ((state.registers .rdi).setWidth 8) }
@@ -744,8 +746,22 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       else if permits state.kernel Access.writable buffer 144 then
         if choice.returned == 0#64 && state.files.matchesStat descriptor buffer choice.bytes then
           { finish 0#64 with memory := state.memory.storeBytes buffer 144 choice.bytes }
-        else ioError
+        else queryError 0xfffffffffffffffb#64
       else { state with status := .fault }
+    -- fcntl supports F_GETFD and F_GETFL.
+    else if state.registers .rax == 72#64 then
+      let command := (state.registers .rsi).setWidth 32
+      if command = 1#32 ∨ command = 3#32 then
+        if state.files.descriptors descriptor = none then finish ebadf
+        else if state.files.matchesFlags descriptor command choice.returned then finish choice.returned
+        else queryError 0xfffffffffffffffb#64
+      else { state with status := .fault }
+    -- fadvise64
+    else if state.registers .rax == 221#64 then
+      if state.files.descriptors descriptor = none then finish ebadf
+      else if choice.returned = 0#64 ∧ 0 ≤ (state.registers .rdx).toInt ∧
+          (state.registers .r10).setWidth 32 ≤ 5#32 then finish 0#64
+      else queryError 0xffffffffffffffea#64
     -- clock_gettime supports CLOCK_REALTIME through CLOCK_BOOTTIME.
     else if state.registers .rax == 228#64 then
       let time := state.registers .rsi
