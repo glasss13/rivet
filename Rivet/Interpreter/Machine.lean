@@ -43,6 +43,15 @@ def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : Arbitrary
 def syscallError (returned : BitVec 64) : Bool :=
   0xfffffffffffff001#64 ≤ returned && returned != 0xffffffffffffffda#64
 
+def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 64) (bytes : Memory) : Bool :=
+  match fs.descriptors fd with
+  | none => false
+  | some d =>
+    let regular := (readLittleEndian bytes (buffer + 24#64) 4 &&& 0xf000#32) == 0x8000#32
+    match fs.contents d.file with
+    | .regular data => regular && (readLittleEndian bytes (buffer + 48#64) 8).toInt == (data.length : Int)
+    | .stream .. => !regular
+
 def readPath (memory : Memory) (pointer : BitVec 64) : Path :=
   (readSlice memory pointer 4096).takeWhile (· != 0)
 
@@ -726,6 +735,16 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             { finish choice.returned with
               files := state.files.setDescriptor fd (some ⟨id, 0, .readOnly⟩) }
           else failed
+      else { state with status := .fault }
+    -- fstat leaves metadata other than S_ISREG and regular file size to the kernel.
+    else if state.registers .rax == 5#64 then
+      let buffer := state.registers .rsi
+      if state.files.descriptors descriptor = none then
+        finish ebadf
+      else if permits state.kernel Access.writable buffer 144 then
+        if choice.returned == 0#64 && state.files.matchesStat descriptor buffer choice.bytes then
+          { finish 0#64 with memory := state.memory.storeBytes buffer 144 choice.bytes }
+        else ioError
       else { state with status := .fault }
     -- clock_gettime supports CLOCK_REALTIME through CLOCK_BOOTTIME.
     else if state.registers .rax == 228#64 then

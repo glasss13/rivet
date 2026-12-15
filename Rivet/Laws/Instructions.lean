@@ -1813,6 +1813,43 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffe#64, by decide, by simp [failed]⟩
 
+theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 5#64)
+    (file : (initial.registers .rdi).setWidth 32 = descriptor)
+    (writable : permits initial.kernel Access.writable (initial.registers .rsi) 144 = true) :
+    let buffer := initial.registers .rsi
+    Internal.Reaches initial { registers := [.rax, .rcx, .r11], memory := [Internal.Region.written buffer 144] } (fun final =>
+      (∃ rcx r11 bytes, initial.files.matchesStat descriptor buffer bytes = true ∧
+        final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          memory := initial.memory.storeBytes buffer 144 bytes
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+          (initial.files.descriptors descriptor = none → returned = 0xfffffffffffffff7#64)) ∧
+        final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
+    · exact fun code =>
+        ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
+          (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ _ => rfl, code⟩
+    · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
+        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  simp only [stepOp, number, file, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  split
+  · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by simp <;> decide, rfl⟩
+  rename_i present
+  simp only [present, false_implies, and_true]
+  split
+  · next ok => exact .inl ⟨choice.rcx, choice.r11, choice.bytes, (Bool.and_eq_true _ _ |>.mp ok).2, rfl⟩
+  · split
+    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, rfl⟩
+    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
+
 theorem Contract.sysClockGettime (address : BitVec 64) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
