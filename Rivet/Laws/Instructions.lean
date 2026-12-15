@@ -564,6 +564,18 @@ theorem Contract.mul (address : BitVec 64) (signed : Bool) (source : Reg) (initi
   rw [one fetched location choice]
   simp [stepOp, next, MachineState.writeRegister]
 
+theorem Contract.cqo (address : BitVec 64) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .cqo) :
+    Internal.Reaches initial { registers := [.rdx] } (· = {
+      initial.writeRegister .rdx ((initial.registers .rax).sshiftRight 63) with
+      status := .running (address + BitVec.ofNat 64 length) }) := by
+  apply Block.of_step (by rintro _ rfl; exact except_congr (write_except _ _ _))
+  intro choice
+  rw [one fetched location choice]
+  rfl
+
 theorem Contract.div (address : BitVec 64) (source : Operand) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
@@ -594,6 +606,44 @@ theorem Contract.div (address : BitVec 64) (source : Operand) (initial : Machine
   rw [hasWidth]
   simp only [Option.getD_some, encoded, readable, fits, decide_true, Bool.and_self, ↓reduceIte, next,
     MachineState.readOperand]
+
+theorem Contract.idiv (address : BitVec 64) (source : Operand) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length (.idiv source))
+    (width : Width := match source.width with
+      | some width => width
+      | none => .qword)
+    (hasWidth : source.width = some width)
+    (valid : width = .dword ∨ width = .qword)
+    (readable : initial.canRead source = true)
+    (nonzero : (initial.readOperand width source).toInt ≠ 0)
+    (fits :
+      let dividend := ((initial.registers .rdx).setWidth width.bits ++
+        (initial.registers .rax).setWidth width.bits).toInt
+      let quotient := dividend.tdiv (initial.readOperand width source).toInt
+      (BitVec.ofInt width.bits quotient).toInt = quotient) :
+    let dividend := ((initial.registers .rdx).setWidth width.bits ++
+      (initial.registers .rax).setWidth width.bits).toInt
+    let divisor := (initial.readOperand width source).toInt
+    let quotient := BitVec.ofInt width.bits (dividend.tdiv divisor)
+    let remainder := BitVec.ofInt width.bits (dividend.tmod divisor)
+    Internal.Reaches initial { registers := [.rax, .rdx] } (fun final => ∃ carry overflow sign zero : Bool,
+      final = { (initial.writeRegister .rax (quotient.setWidth 64)).writeRegister .rdx (remainder.setWidth 64) with
+        status := .running (address + BitVec.ofNat 64 length)
+        carryFlag := carry, overflowFlag := overflow, signFlag := sign, zeroFlag := zero }) := by
+  apply Block.of_step (by rintro _ ⟨_, _, _, _, rfl⟩; exact except_congr (write_write_except _ _ _ _ _))
+  intro choice
+  refine ⟨choice.carryFlag, choice.overflowFlag, choice.signFlag, choice.zeroFlag, ?_⟩
+  rw [one fetched location choice]
+  have encoded : (some width == some .dword || some width == some .qword) = true := by
+    rcases valid with rfl | rfl <;> rfl
+  simp only [stepOp]
+  unfold MachineState.readOperand at fits nonzero ⊢
+  rw [hasWidth, ite_eq_left]
+  · rfl
+  simp only [Option.getD_some, encoded, readable, Bool.and_eq_true, true_and, bne_iff_ne, beq_iff_eq]
+  exact ⟨nonzero, fits⟩
 
 theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
     (initial : MachineState)

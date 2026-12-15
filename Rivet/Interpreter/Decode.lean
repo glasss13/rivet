@@ -216,8 +216,9 @@ def grouped (p : DecodePrefixes) (b : Nat) : Reply :=
         .done fun rip => if ext == 2 then .call (target rip) else .jmp (target rip)
     else if b == 0xf7 && (ext == 4 || ext == 5) && w == .qword then
       match rm with | .reg n => .done fun _ => .mul (ext == 5) (gpr n) | _ => .reject
-    else if b == 0xf7 && ext == 6 then
-      guard (w != .word) <| scalar p w rm fun source => .done fun rip => .div (source rip)
+    else if b == 0xf7 && (ext == 6 || ext == 7) then
+      guard (w != .word) <| scalar p w rm fun source =>
+        .done fun rip => if ext == 6 then .div (source rip) else .idiv (source rip)
     else if b == 0xc0 || b == 0xc1 || b ≥ 0xd0 && b ≤ 0xd3 then
       match rm with
       | .reg n =>
@@ -278,6 +279,7 @@ def opcode (p : DecodePrefixes) (b : Nat) : Reply :=
       imm (if b == 0x68 then 4 else 1) true fun i => .done fun _ => .push (.immediate i)
     | 0x84 | 0x85 => pair p w false (.binary .test)
     | 0x98 => guard (width == .qword && !p.fs) (.done fun _ => .movsx (.reg64 .rax) (.reg32 .eax))
+    | 0x99 => guard (width == .qword && !p.fs) (.done fun _ => .cqo)
     | 0x88 | 0x89 | 0x8a | 0x8b => pair p w (b ≥ 0x8a) .mov
     | 0x8d =>
       -- LEA ignores the segment base.

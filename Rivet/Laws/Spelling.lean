@@ -49,6 +49,8 @@ attribute [rivet] Int.cast_ofNat_Int
 dsimproc [rivet] intAdd ((_ + _ : Int)) := Int.reduceAdd
 dsimproc [rivet] intSub ((_ - _ : Int)) := Int.reduceSub
 dsimproc [rivet] intMul ((_ * _ : Int)) := Int.reduceMul
+dsimproc [rivet] intTDiv (Int.tdiv _ _) := Int.reduceTDiv
+dsimproc [rivet] intTMod (Int.tmod _ _) := Int.reduceTMod
 dsimproc [rivet] intBEq ((_ : Int) == _) := Int.reduceBEq
 dsimproc [rivet] intBNe ((_ : Int) != _) := Int.reduceBNe
 dsimproc [rivet] intPow ((_ ^ _ : Int)) := Int.reducePow
