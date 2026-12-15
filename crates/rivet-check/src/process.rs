@@ -432,7 +432,7 @@ pub fn check(
                 let [rax, _, _, rdx, rsi, rdi, _, _, _, _, r10, ..] = snapshot.registers;
                 let allowed = bytes.starts_with(&[0x0f, 0x05])
                     && match rax {
-                        0 | 1 | 3 | 5 | 218 | 231 => true,
+                        0 | 1 | 3 | 5 | 218 | 221 | 231 => true,
                         2 => matches!(rsi as u32, 0 | 0x8000) && inputs.listed(&stack, rdi),
                         8 => rdx as u32 <= 2,
                         9 => {
@@ -445,6 +445,7 @@ pub fn check(
                         12 => true,
                         16 => rsi as u32 == 0x5413,
                         19 | 20 => rdx <= 1024,
+                        72 => matches!(rsi as u32, 1 | 3),
                         158 => rdi == 0x1002 && rsi < 0x7ffffffff000,
                         204 => rdi == 0,
                         228 => rdi as u32 <= 7,

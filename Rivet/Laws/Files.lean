@@ -23,7 +23,7 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
 
 attribute [rivet] List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2
-  FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesStat
+  FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFlags FileSystem.matchesStat
   FileSystem.put FileSystem.setFile FileSystem.setDescriptor
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 
