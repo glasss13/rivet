@@ -1,5 +1,6 @@
 module
 public import Rivet.Tactics.Fetch
+public import Rivet.Laws.Files
 public import Rivet.Tactics.Places
 public meta import Rivet.Tactics.Registers
 public meta import Lean
@@ -98,14 +99,15 @@ meta structure Walk where
 meta def caches (s : Simp.State) : Simp.State :=
   { cache := s.cache.switch, congrCache := s.congrCache, dsimpCache := s.dsimpCache }
 
--- Index path and file reads by the memory or table being read. The key can itself be a register or memory read.
+-- Index path reads by operation and file facts by table. The key can itself be a register or memory read.
 private meta def keyedRead (e : Expr) : Bool :=
   e.isAppOfArity ``readPath 2 ||
-  [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names].any (e.isAppOfArity · 2) &&
+  [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names, ``FileSystem.unread].any (e.isAppOfArity · 2) &&
     (e.getArg! 0).isAppOfArity ``MachineState.files 1
 
 private meta def bucket (lhs : Expr) :=
   if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
+  else if lhs.isAppOfArity ``readPath 2 then lhs.getAppFn
   else if keyedRead lhs then lhs.appFn!
   else lhs
 
@@ -271,7 +273,12 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
     return ← unchangedKernel w.history sub)
   let procs := procs.addCore #[.star] `rivetValue true (.inl fun sub => do
-    let some _ := location? sub | return .continue
+    -- Keep consume folded for unread_consume. Only projections need the updated tables.
+    if [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names].any sub.isAppOf && sub.isApp &&
+        (sub.getArg! 0).isAppOfArity ``FileSystem.consume 3 then
+      if let some fs ← withTransparency .default <| unfoldDefinition? (sub.getArg! 0) then
+        return .visit { expr := mkAppN sub.getAppFn (sub.getAppArgs.set! 0 fs) }
+    unless (location? sub).isSome || sub.isAppOfArity ``FileSystem.unread 2 do return .continue
     if sub.hasLooseBVars then return .continue
     let word := sub.isAppOfArity ``readLittleEndian 3
     if word || sub.isAppOfArity ``readSlice 3 then
@@ -309,11 +316,27 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
             (← length.getProof' size)
           proof ← mkEqTrans (← mkEqSymm eq) proof
       else if keyedRead lhs then
-        unless keyedRead sub && sub.appFn! == lhs.appFn! do continue
+        unless keyedRead sub do continue
         let key ← w.walk lhs.appArg! rank
         unless ← Places.same key.expr sub.appArg! do continue
         if let some equal := key.proof? then
           proof ← mkEqTrans (← mkEqSymm (← mkCongrArg lhs.appFn! equal)) proof
+        if sub.appFn! != lhs.appFn! then
+          let memory := sub.getArg! 0
+          unless sub.isAppOfArity ``readPath 2 && moves w.history memory do continue
+          let length ← mkAppM ``List.length #[rhs]
+          let size ← mkAppM ``Min.min #[← mkAppM ``HAdd.hAdd #[length, mkNatLit 1], mkNatLit 4096]
+          let bytes ← w.walk size rank
+          let some moved ← (← w.placements sub.appArg! bytes.expr).findSomeM? fun (r, placed) => do
+            let (earlier, some same) ← w.region r memory | return none
+            unless earlier == lhs.getArg! 0 do return none
+            let placed ← match bytes.proof? with
+              | none => pure placed
+              | some eq => mkEqMPR (← mkCongrArg (mkApp2 (mkConst ``Region.Has) r sub.appArg!) eq) placed
+            return some (mkAppN (mkConst ``Region.Same.readPath)
+              #[r, earlier, memory, sub.appArg!, rhs, same, placed, proof])
+            | continue
+          proof := moved
       else if keyedRead sub then
         continue
       let right ← w.walk rhs rank
@@ -323,6 +346,8 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       if let some equal := right.proof? then proof ← mkEqTrans proof equal
       w.used.modify (·.push (source, sub, right.expr))
       return .visit { expr := right.expr, proof? := some proof }
+    if sub.isAppOfArity ``FileSystem.unread 2 then
+      if let some value ← withTransparency .default <| unfoldDefinition? sub then return .visit { expr := value }
     if word || sub.isAppOfArity ``readSlice 3 then
       let #[memory, address, size] := sub.getAppArgs | unreachable!
       if let some (value, proof) ← w.concreteRead? word memory address size then

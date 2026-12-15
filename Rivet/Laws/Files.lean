@@ -1,7 +1,7 @@
 module
 public import Rivet.Interpreter.Machine
 public import Rivet.Laws.SimpSet
-public import Rivet.Laws.Memory
+public import Rivet.Laws.Regions
 @[expose] public section
 namespace Rivet
 
@@ -9,26 +9,47 @@ theorem readPath_of_readSlice {memory : Memory} {pointer : BitVec 64} {path : Pa
     (short : path.length < 4096) (nonzero : ∀ b ∈ path, b ≠ 0)
     (bytes : readSlice memory pointer (path.length + 1) = path ++ [0]) :
     readPath memory pointer = path := by
-  have untilZero (xs tail : Path) (nz : ∀ b ∈ xs, b ≠ 0) :
-      (xs ++ 0 :: tail).takeWhile (· != 0) = xs := by
-    induction xs with
-    | nil => simp
-    | cons x xs ih =>
-      simp only [List.forall_mem_cons] at nz
-      simp [nz.1, ih nz.2]
   unfold readPath
   rw [show 4096 = path.length + 1 + (4096 - (path.length + 1)) by omega,
-    readSlice_add, bytes, List.append_assoc]
-  exact untilZero path _ nonzero
+    readSlice_add, bytes, List.append_assoc, List.takeWhile_append_of_pos (by simpa using nonzero)]
+  simp
 
-attribute [rivet] File.isRegular.eq_1 File.isRegular.eq_2 File.unread.eq_1 File.unread.eq_2 File.consume.eq_1 File.consume.eq_2
-  FileSystem.unread FileSystem.readable FileSystem.writable FileSystem.seek
-  FileSystem.consume FileSystem.put FileSystem.transfer FileSystem.setDescriptor
-  Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
+theorem Region.Same.readPath {r : Region} {m m' : Memory} {p : BitVec 64} {path : Path}
+    (same : r.Same m m') (placed : r.Has p (min (path.length + 1) 4096))
+    (known : readPath m p = path) : readPath m' p = path := by
+  have headEq : (Rivet.readPath m' p).take (path.length + 1) = path := by
+    refine Eq.trans (b := (Rivet.readPath m p).take (path.length + 1)) ?_ ?_
+    · simp only [Rivet.readPath, List.take_takeWhile, Rivet.readSlice, ← List.map_take, List.take_range]
+      exact congrArg (List.takeWhile (· != 0)) (same.readSlice placed).symm
+    · rw [known, List.take_of_length_le (by omega)]
+  have lengths := congrArg List.length headEq
+  rw [List.length_take] at lengths
+  rwa [List.take_of_length_le (by omega)] at headEq
+
+attribute [rivet] List.length_nil List.length_cons
+attribute [rivet] File.unread.eq_1 File.unread.eq_2
+  FileSystem.readable FileSystem.writable FileSystem.seek
+  FileSystem.put FileSystem.setFile FileSystem.setDescriptor
+  List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
+
+@[rivet] theorem FileSystem.unread_consume (fs : FileSystem) (fd : BitVec 32) (n : Nat) :
+    (fs.consume fd n).unread fd = (fs.unread fd).drop n := by
+  cases eq : fs.descriptors fd with
+  | none => simp [consume, unread, eq]
+  | some d =>
+    cases h : fs.contents d.file <;> simp [consume, unread, eq, setFile, setDescriptor, h, File.unread]
+
+@[rivet] theorem FileSystem.consume_zero (fs : FileSystem) (fd : BitVec 32) : fs.consume fd 0 = fs := by
+  cases eq : fs.descriptors fd with
+  | none => simp [consume, eq]
+  | some d =>
+    cases h : fs.contents d.file <;> simp [consume, eq, h, setFile, setDescriptor] <;>
+      congr 1 <;> funext i <;> split <;> simp_all
 
 @[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := by simp [File.put]
 
-@[rivet] theorem File.put_put (f : File) (p : Nat) (a b : List (Fin 256)) : (f.put p a).put (p + a.length) b = f.put p (a ++ b) := by
+@[rivet] theorem File.put_put (f : File) (p : Nat) (a b : List (Fin 256)) :
+    (f.put p a).put (p + a.length) b = f.put p (a ++ b) := by
   by_cases ha : a = []
   · simp [File.put, ha]
   by_cases hb : b = []
@@ -43,14 +64,5 @@ attribute [rivet] File.isRegular.eq_1 File.isRegular.eq_2 File.unread.eq_1 File.
     subst hp
     simp [List.take_append, List.drop_append, List.drop_drop, Nat.add_assoc, List.take_of_length_le,
       List.drop_eq_nil_of_le]
-
-@[rivet] theorem File.consume_zero (f : File) : f.consume 0 = f := by cases f <;> simp [File.consume]
-
-@[rivet] theorem File.consume_consume (f : File) (a b : Nat) : (f.consume a).consume b = f.consume (a + b) := by
-  cases f <;> simp [File.consume]
-
-@[rivet] theorem File.unread_consume (f : File) (p n : Nat) :
-    (f.consume n).unread (p + n) = (f.unread p).drop n := by
-  cases f <;> simp [File.consume, File.unread]
 
 end Rivet
