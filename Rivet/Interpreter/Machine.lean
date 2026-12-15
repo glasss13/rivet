@@ -303,6 +303,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       overflowFlag := wide
       signFlag := choice.signFlag
       zeroFlag := choice.zeroFlag }
+  | .cqo => next nextAddress (state.writeRegister .rdx ((state.registers .rax).sshiftRight 63))
   -- The quotient fits exactly when the high half is below the divisor. This also rules out division by zero.
   | .div source =>
     let width := (source.width.getD .qword).bits
@@ -313,6 +314,24 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let dividend := high * 2^width + ((state.registers .rax).setWidth width).toNat
       next nextAddress { (state.writeRegister .rax (BitVec.ofNat 64 (dividend / divisor))).writeRegister .rdx
           (BitVec.ofNat 64 (dividend % divisor)) with
+        carryFlag := choice.carryFlag
+        overflowFlag := choice.overflowFlag
+        signFlag := choice.signFlag
+        zeroFlag := choice.zeroFlag }
+    else { state with status := .fault }
+  | .idiv source =>
+    let width := (source.width.getD .qword).bits
+    let high := (state.registers .rdx).setWidth width
+    let low := (state.registers .rax).setWidth width
+    let dividend := (high.append low).toInt
+    let divisor := ((state.readOperand64 source).setWidth width).toInt
+    let quotient := dividend.tdiv divisor
+    let result := BitVec.ofInt width quotient
+    if (source.width == some .dword || source.width == some .qword) && state.canRead source &&
+        divisor != 0 && result.toInt == quotient then
+      let remainder := BitVec.ofInt width (dividend.tmod divisor)
+      next nextAddress { (state.writeRegister .rax (result.setWidth 64)).writeRegister .rdx
+          (remainder.setWidth 64) with
         carryFlag := choice.carryFlag
         overflowFlag := choice.overflowFlag
         signFlag := choice.signFlag

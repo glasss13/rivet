@@ -212,7 +212,9 @@ inductive Op where
   | rotate (operation : RotateOp) (destination count : Operand)
   | imul (destination source : Operand) (immediate : Option Int)
   | mul (signed : Bool) (source : Reg)
+  | cqo
   | div (source : Operand)
+  | idiv (source : Operand)
   | tzcnt (destination source : Operand)
   | bsr (destination source : Operand)
   | bt (base index : Operand)
