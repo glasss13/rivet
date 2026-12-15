@@ -8,15 +8,11 @@ use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{sys::ptrace, unistd::Pid};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     ffi::{CString, OsString},
     fs::{self, File},
-    io::ErrorKind,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{FileExt, MetadataExt},
-    },
-    path::{Path, PathBuf},
+    io::ErrorKind::{NotADirectory, NotFound, PermissionDenied},
+    os::unix::{ffi::OsStrExt, fs::FileExt},
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -26,51 +22,38 @@ struct Bytes(#[serde(serialize_with = "native::hex")] Vec<u8>);
 #[derive(Serialize)]
 pub struct Inputs {
     stdin: Bytes,
-    names: Vec<(Bytes, Option<usize>)>,
-    contents: Vec<Bytes>,
+    named: Vec<(Bytes, Option<Bytes>)>,
 }
 
 impl Inputs {
-    pub fn snapshot(stdin: Vec<u8>, paths: &[PathBuf]) -> Result<Self> {
-        let mut names = Vec::new();
-        let mut contents = Vec::new();
-        let mut ids = HashMap::new();
+    pub fn snapshot(stdin: Vec<u8>, paths: &[OsString]) -> Result<Self> {
+        let mut named = Vec::new();
         for path in paths {
-            let name = Bytes(path.as_os_str().as_bytes().to_vec());
-            let metadata = match path.metadata() {
-                Ok(m) => m,
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    names.push((name, None));
-                    continue;
+            let path = Path::new(path);
+            let snapshot = path.metadata().and_then(|meta| {
+                if !meta.is_file() {
+                    return Err(std::io::Error::other("expected a regular file"));
                 }
-                Err(e) => return Err(e).with_context(|| format!("inspecting {}", path.display())),
+                fs::read(path)
+            });
+            let bytes = match snapshot {
+                Ok(data) => Some(Bytes(data)),
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory | PermissionDenied) => None,
+                Err(e) => {
+                    return Err(e).with_context(|| format!("snapshotting {}", path.display()));
+                }
             };
-            ensure!(
-                metadata.is_file(),
-                "{} is not a regular file",
-                path.display()
-            );
-            // Two names for one inode share one snapshot.
-            let id = *ids
-                .entry((metadata.dev(), metadata.ino()))
-                .or_insert(contents.len());
-            if id == contents.len() {
-                contents.push(Bytes(
-                    fs::read(path).with_context(|| format!("reading {}", path.display()))?,
-                ));
-            }
-            names.push((name, Some(id)));
+            named.push((Bytes(path.as_os_str().as_bytes().to_vec()), bytes));
         }
         Ok(Self {
             stdin: Bytes(stdin),
-            names,
-            contents,
+            named,
         })
     }
 
     fn listed(&self, memory: &File, pointer: u64) -> bool {
         let mut buffer = [0; 4096];
-        self.names.iter().any(|(Bytes(name), _)| {
+        self.named.iter().any(|(Bytes(name), _)| {
             let n = name.len();
             n < buffer.len()
                 && memory.read_exact_at(&mut buffer[..=n], pointer).is_ok()
@@ -501,7 +484,7 @@ pub fn check(
         }
         if let Some((step, rax, address)) = stopped_syscall {
             let hint = if rax == 2 {
-                " (open requires O_RDONLY and an exact path supplied with --file PATH)"
+                " (open requires O_RDONLY and a readable NUL-terminated pathname matching --file PATH)"
             } else {
                 ""
             };

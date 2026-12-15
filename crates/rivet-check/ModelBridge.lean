@@ -75,8 +75,7 @@ structure Snapshot where
 
 structure Inputs where
   stdin : ByteArray
-  names : Array (ByteArray × Option Nat)
-  contents : Array ByteArray
+  named : Array (ByteArray × Option ByteArray)
   deriving FromJson
 
 -- The memory Linux mapped, where the program break started, the state it started in, the state it
@@ -204,10 +203,10 @@ def evaluate (request : Request) : Outcome := Id.run do
   let mut mappings := request.mappings
   let bytes (data : ByteArray) := data.toList.map fun byte => Fin.ofNat 256 byte.toNat
   -- File ids 0, 1 and 2 are the child's initial memfds. Named files start at 3.
-  let contents := #[bytes request.inputs.stdin, [], []] ++ request.inputs.contents.map bytes
-  let names := request.inputs.names.map fun (name, id) => (bytes name, id.map (· + 3))
+  let named := request.inputs.named.filterMap fun (name, data) => data.map fun d => (bytes name, bytes d)
+  let contents := #[bytes request.inputs.stdin, [], []] ++ named.map Prod.snd
   let files : FileSystem := {
-    names := fun path => (names.find? (·.1 == path)).bind Prod.snd
+    names := fun path => (named.findIdx? (·.1 == path)).map (· + 3)
     contents := fun id => .regular (contents[id]?.getD [])
     descriptors := fun fd =>
       if fd = 0#32 then some ⟨0, 0, .readOnly⟩

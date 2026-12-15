@@ -153,8 +153,17 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
   let mut found := #[]
   for (proof, type) in known do
     let_expr Region.Has candidate at_ length := type | continue
-    let cover ← if (← same at_ pointer) && (← same length size) then do
+    let here ← same at_ pointer
+    let cover ← if here && (← same length size) then do
       pure proof
+    else if here && size.isAppOfArity ``Min.min 4 then do
+      let_expr Min.min _ _ a b := size | unreachable!
+      let le ← if ← same length a then pure ``Nat.min_le_left
+        else if ← same length b then pure ``Nat.min_le_right
+        else continue
+      let start ← mkAppM ``BitVec.toNat #[pointer]
+      let finish ← mkAppM ``Nat.add_le_add_left #[mkApp2 (mkConst le) a b, start]
+      mkAppM ``Region.Has.subrange #[proof, mkApp (mkConst ``Nat.le_refl) start, finish]
     else do
       let some bytes := bytes? | continue
       if bytes == 0 then continue

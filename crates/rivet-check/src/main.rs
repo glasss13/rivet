@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     io::{IsTerminal, Read},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, ExitCode, Stdio},
     time::Duration,
 };
@@ -25,9 +25,9 @@ struct Arguments {
     /// Address-space limit (RLIMIT_AS) in bytes applied to the checked program after exec.
     #[arg(long)]
     rlimit_as: Option<u64>,
-    /// Snapshot a regular file (or a missing path) for read-only open. Repeat for each exact path.
+    /// Snapshot an exact path for read-only open. Repeat for each regular file or unavailable path.
     #[arg(long, value_name = "PATH")]
-    file: Vec<PathBuf>,
+    file: Vec<OsString>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.
     #[arg(required = true, trailing_var_arg = true, value_name = "PROGRAM")]
     command: Vec<OsString>,

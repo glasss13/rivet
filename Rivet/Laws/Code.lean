@@ -145,44 +145,9 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   cases op
   case syscall =>
     simp only [stepOp]
-    refine Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-        Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-        Kept.ite (fun allowed => ⟨rfl, keptByte allowed⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+    refine Kept.ite (fun _ => ?_) fun _ => Kept.ite (fun _ => ?_) fun _ => Kept.ite (fun _ => ?_) fun _ =>
       Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
-      Kept.ite (fun _ => ?munmap) fun _ => Kept.ite (fun _ => ?brk) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-        Kept.ite (fun allowed => Kept.ite (fun _ =>
-        ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
-        fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-        Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-        Kept.ite (fun allowed => ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
-        fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-        Kept.ite (fun _ => ?lseek) fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
-        ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
-        fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      Kept.ite (fun _ => ?openFile) fun _ =>
-      Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
-        fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
-      ⟨rfl, fun _ => rfl⟩
-    case openFile =>
-      split
-      · split
-        · exact ⟨rfl, fun _ => rfl⟩
-        · exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩
-      · exact ⟨rfl, fun _ => rfl⟩
-    case lseek =>
-      split
-      · exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩
-      · exact ⟨rfl, fun _ => rfl⟩
+      Kept.ite (fun _ => ?munmap) fun _ => Kept.ite (fun _ => ?brk) fun _ => ?_
     case mmap =>
       split
       next access protection =>
@@ -214,6 +179,13 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
         have moves := (Bool.and_eq_true _ _ |>.mp moves).2
         exact ⟨accessKept plainKept moves (by simp [shrinks, Access.executable]),
           storeKept (bytes := fun _ => 0) plainKept moves⟩
+    all_goals repeat' first
+      | (apply Kept.ite <;> intro)
+      | exact ⟨rfl, fun _ => rfl⟩
+      | exact ⟨rfl, keptByte (by assumption)⟩
+      | exact ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
+      | exact ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
+      | split
   all_goals simp only [stepOp, MachineState.binary, next, MachineState.writeRegister, MachineState.writeMemory]
   all_goals repeat' first
     | exact ⟨rfl, fun _ => rfl⟩
