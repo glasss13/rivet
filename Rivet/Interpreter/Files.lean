@@ -20,6 +20,7 @@ structure FileDescriptor where
   file : FileId
   position : Nat
   access : AccessMode
+  deriving DecidableEq
 
 -- A name and any number of descriptors can refer to the same contents. Closing a descriptor
 -- removes only that reference. Unreachable file ids have no observable contents.
@@ -27,6 +28,10 @@ structure FileSystem where
   names : Path → Option FileId
   contents : FileId → File
   descriptors : BitVec 32 → Option FileDescriptor
+
+def File.isRegular : File → Bool
+  | .regular .. => true
+  | .stream .. => false
 
 def File.unread : File → Nat → List (Fin 256)
   | .stream unread _, _ => unread

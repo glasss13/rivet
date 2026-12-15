@@ -169,9 +169,16 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
         ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
+      Kept.ite (fun _ => ?openFile) fun _ =>
       Kept.ite (fun _ => Kept.ite (fun allowed => ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp allowed).2⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩) fun _ =>
       ⟨rfl, fun _ => rfl⟩
+    case openFile =>
+      split
+      · split
+        · exact ⟨rfl, fun _ => rfl⟩
+        · exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩
+      · exact ⟨rfl, fun _ => rfl⟩
     case lseek =>
       split
       · exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩

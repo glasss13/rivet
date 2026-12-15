@@ -98,14 +98,15 @@ meta structure Walk where
 meta def caches (s : Simp.State) : Simp.State :=
   { cache := s.cache.switch, congrCache := s.congrCache, dsimpCache := s.dsimpCache }
 
--- Index file facts by the table being read. The key can itself be a register or memory read.
-private meta def fileLookup (e : Expr) : Bool :=
+-- Index path and file reads by the memory or table being read. The key can itself be a register or memory read.
+private meta def keyedRead (e : Expr) : Bool :=
+  e.isAppOfArity ``readPath 2 ||
   [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names].any (e.isAppOfArity · 2) &&
     (e.getArg! 0).isAppOfArity ``MachineState.files 1
 
 private meta def bucket (lhs : Expr) :=
   if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 then lhs.getArg! 0
-  else if fileLookup lhs then lhs.appFn!
+  else if keyedRead lhs then lhs.appFn!
   else lhs
 
 -- `∀ region ∈ c.memory, motive region`, from a proof for each region; or the first region without one.
@@ -136,7 +137,8 @@ meta def location? (e : Expr) : Option Expr :=
   if register e then some (e.getArg! 0)
   else if e.isAppOfArity ``BitVec.setWidth 3 && register (e.getArg! 2) then some ((e.getArg! 2).getArg! 0)
   else if e.isAppOfArity ``readLittleEndian 3 || e.isAppOfArity ``readSlice 3 then some (e.getArg! 0)
-  else if fileLookup e then some (e.getArg! 0).appArg!
+  else if e.isAppOfArity ``readPath 2 then some (e.getArg! 0)
+  else if keyedRead e then some (e.getArg! 0).appArg!
   else if [``MachineState.status, ``MachineState.zeroFlag, ``MachineState.carryFlag, ``MachineState.signFlag,
       ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
   else none
@@ -306,13 +308,13 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
           let eq ← mkCongr (← mkCongrArg (mkApp lhs.getAppFn memory) (← pointer.getProof' addr))
             (← length.getProof' size)
           proof ← mkEqTrans (← mkEqSymm eq) proof
-      else if fileLookup lhs then
-        unless fileLookup sub && sub.appFn! == lhs.appFn! do continue
+      else if keyedRead lhs then
+        unless keyedRead sub && sub.appFn! == lhs.appFn! do continue
         let key ← w.walk lhs.appArg! rank
         unless ← Places.same key.expr sub.appArg! do continue
         if let some equal := key.proof? then
           proof ← mkEqTrans (← mkEqSymm (← mkCongrArg lhs.appFn! equal)) proof
-      else if fileLookup sub then
+      else if keyedRead sub then
         continue
       let right ← w.walk rhs rank
       if (right.expr.find? (· == sub)).isSome then
@@ -452,7 +454,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
         continue
       let candidate := (source, lhs, rhs)
       if lhs.isAppOfArity ``readLittleEndian 3 || lhs.isAppOfArity ``readSlice 3 ||
-          fileLookup lhs then reads := reads.push candidate
+          keyedRead lhs then reads := reads.push candidate
       else if lhs.isAppOfArity ``BitVec.setWidth 3 then low := low.push candidate
       else plain := plain.push candidate
   let mut candidates := {}

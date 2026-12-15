@@ -11,7 +11,7 @@ import all Rivet.Laws.Block
 -- call's, `Contract.sysExitGroup`, `Contract.sysWrite`, `Contract.sysRead`, `Contract.sysMmap`,
 -- `Contract.sysMprotect`, `Contract.sysMunmap`, `Contract.sysBrk`, `Contract.sysArchPrctl`,
 -- `Contract.sysSetTidAddress`, `Contract.sysIoctl`, `Contract.sysReadv`, `Contract.sysWritev`,
--- `Contract.sysLseek`, `Contract.sysSchedGetaffinity`, `Contract.sysClose` or `Contract.sysClockGettime`.
+-- `Contract.sysLseek`, `Contract.sysSchedGetaffinity`, `Contract.sysClose`, `Contract.sysOpen` or `Contract.sysClockGettime`.
 @[expose] public section
 namespace Rivet
 
@@ -1806,6 +1806,40 @@ theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initia
           Bool.false_eq_true, ↓reduceIte, Bool.or_true]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide,
         by simp [zero, Bool.eq_false_iff.mpr failed]⟩
+
+theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 2#64)
+    (named : readPath initial.memory (initial.registers .rdi) = path)
+    (flags : (initial.registers .rsi).setWidth 32 = 0#32 ∨ (initial.registers .rsi).setWidth 32 = 0x8000#32)
+    (readable : permits initial.kernel Access.readable (initial.registers .rdi) (min (path.length + 1) 4096) = true) :
+    Internal.Reaches initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+      (∃ rcx r11 returned id, (initial.files.names path = some id ∧ path ≠ [] ∧ path.length < 4096 ∧
+          (initial.files.contents id).isRegular = true ∧ returned < 0x80000000#64 ∧
+          initial.files.descriptors (returned.setWidth 32) = none) ∧
+        final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          files := initial.files.setDescriptor (returned.setWidth 32) (some ⟨id, 0, .readOnly⟩)
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64) ∧
+        final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
+      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+        fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  simp only [stepOp, number, named, flags, readable, next, BitVec.reduceBEq, Bool.false_eq_true, and_self, ↓reduceIte]
+  split
+  case' h_2 id found =>
+    split
+    next ok => exact .inl ⟨choice.rcx, choice.r11, choice.returned, id, ⟨found, ok⟩, rfl⟩
+  all_goals
+    by_cases failed : syscallError choice.returned = true
+    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [failed]⟩
+    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffe#64, by decide, by simp [failed]⟩
 
 -- A clock Linux always has, 0 to 7 (`CLOCK_REALTIME` to `CLOCK_BOOTTIME`): Linux writes some time to
 -- the 16-byte `struct timespec` at `rsi`, its nanoseconds below a second, and returns 0.

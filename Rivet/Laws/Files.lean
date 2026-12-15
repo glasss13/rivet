@@ -1,10 +1,27 @@
 module
 public import Rivet.Interpreter.Machine
 public import Rivet.Laws.SimpSet
+public import Rivet.Laws.Memory
 @[expose] public section
 namespace Rivet
 
-attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.consume.eq_1 File.consume.eq_2
+theorem readPath_of_readSlice {memory : Memory} {pointer : BitVec 64} {path : Path}
+    (short : path.length < 4096) (nonzero : ∀ b ∈ path, b ≠ 0)
+    (bytes : readSlice memory pointer (path.length + 1) = path ++ [0]) :
+    readPath memory pointer = path := by
+  have untilZero (xs tail : Path) (nz : ∀ b ∈ xs, b ≠ 0) :
+      (xs ++ 0 :: tail).takeWhile (· != 0) = xs := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      simp only [List.forall_mem_cons] at nz
+      simp [nz.1, ih nz.2]
+  unfold readPath
+  rw [show 4096 = path.length + 1 + (4096 - (path.length + 1)) by omega,
+    readSlice_add, bytes, List.append_assoc]
+  exact untilZero path _ nonzero
+
+attribute [rivet] File.isRegular.eq_1 File.isRegular.eq_2 File.unread.eq_1 File.unread.eq_2 File.consume.eq_1 File.consume.eq_2
   FileSystem.unread FileSystem.readable FileSystem.writable FileSystem.seek
   FileSystem.consume FileSystem.put FileSystem.transfer FileSystem.setDescriptor
   Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
