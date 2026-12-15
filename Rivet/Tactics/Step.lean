@@ -378,6 +378,13 @@ private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Nam
 
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
+  -- Width and validity checks usually depend only on the decoded operands.
+  let type ← instantiateMVars (← goal.getType)
+  unless type.hasFVar || type.hasMVar do
+    if let some (_, lhs, rhs) := type.eq? then
+      if ← isDefEq (← whnfD lhs) rhs then
+        goal.assign (← mkEqRefl rhs)
+        return none
   let (some reduced, _) ← simpTarget goal scope.context scope.reductions | return none
   let asked ← reduced.withContext do
     let some (_, lhs, _) := (← instantiateMVars (← reduced.getType)).eq? | return none
@@ -605,12 +612,23 @@ open Step in
   if pc == target then
     if named?.isSome then throwError "rivet_step to: the block is already at 0x{Fetch.hex target}, so no step is named"
     return
-  let pending := (← getGoals).erase goal
+  let mut pending := (← getGoals).erase goal
   let writes ← writeTheorems
   let mut scope ← ReadBack.Walk.make goal
+  -- Bound the depth of the nested continuation proof. Each chunk abstracts
+  -- only its own open goals, leaving earlier side conditions in place.
+  let mut start := goal
+  let mut length := 0
   repeat
-    if ← run scope writes named? none (some target) ((← getMainGoal) != goal) then
-      return ← closeStep goal ((← getGoals).filter (!pending.contains ·)).toArray
+    let reached ← run scope writes named? none (some target) ((← getMainGoal) != goal)
+    length := length + 1
+    if reached || length == 64 then
+      let opened := (← getGoals).filter (!pending.contains ·)
+      closeStep start opened.toArray
+      if reached then return
+      start ← getMainGoal
+      pending := pending ++ opened.erase start
+      length := 0
     scope ← ReadBack.Walk.make (← getMainGoal) (prior? := some scope)
 
 end Rivet.Internal
