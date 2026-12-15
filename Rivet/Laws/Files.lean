@@ -21,7 +21,7 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
     rw [List.length_take] at this
     rwa [List.take_of_length_le (by omega)] at h
 
-attribute [rivet] List.length_nil List.length_cons
+attribute [rivet] syscallError List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2
   FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFlags FileSystem.matchesStat
   FileSystem.put FileSystem.setFile FileSystem.setDescriptor

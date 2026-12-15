@@ -39,9 +39,9 @@ abbrev ArbitraryChoices := Nat → ArbitraryValues
 def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : ArbitraryChoices :=
   fun index => choices (count + index)
 
--- Implemented syscalls exclude ENOSYS (−38) from the Linux error range.
+-- Implemented syscalls exclude ENOSYS (−38) and run without signal interruptions (EINTR, −4).
 def syscallError (returned : BitVec 64) : Bool :=
-  0xfffffffffffff001#64 ≤ returned && returned != 0xffffffffffffffda#64
+  0xfffffffffffff001#64 ≤ returned && (returned != 0xffffffffffffffda#64 && returned != 0xfffffffffffffffc#64)
 
 def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 64) (bytes : Memory) : Bool :=
   match fs.descriptors fd with
@@ -55,7 +55,7 @@ def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 6
 def readPath (memory : Memory) (pointer : BitVec 64) : Path :=
   (readSlice memory pointer 4096).takeWhile (· != 0)
 
--- Assume writes return without a signal and make progress on nonempty buffers.
+-- Successful writes make progress on nonempty buffers.
 private def writeCount (count : Nat) (returned : BitVec 64) : Bool :=
   (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && (count == 0 || returned != 0#64))
 
