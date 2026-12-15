@@ -46,7 +46,7 @@ private meta def currentState (goal : MVarId) : MetaM Expr := do
 private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat) : MetaM (Expr × Expr) := do
   let mut failures := #[]
   for (code, holds) in ← scope.held state do
-    match ← Fetch.prove code pc scope.page with
+    match ← Fetch.prove code pc with
     | .ok (op, length, fetched) =>
       return (op, mkApp7 (mkConst ``Internal.MachineState.Holds.fetch) state code address length op holds fetched)
     | .error message => failures := failures.push (code, message)
@@ -380,28 +380,9 @@ private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Nam
   permit scope pc tag goal.mvarId! asked
   return goal
 
--- Register access obligations follow directly from the spelling lemmas.
-private meta def registerAccess? (type : Expr) : Option Expr := do
-  let some (_, lhs, rhs) := type.eq? | none
-  guard (rhs.isConstOf ``Bool.true)
-  let read := lhs.isAppOfArity ``MachineState.canRead 2
-  guard (read || lhs.isAppOfArity ``MachineState.canWrite 2)
-  let state := lhs.getArg! 0
-  let lemma ← match lhs.appArg!.getAppFn.constName? with
-    | some ``Operand.reg8 => some (if read then ``Internal.MachineState.canRead_reg8 else ``Internal.MachineState.canWrite_reg8)
-    | some ``Operand.reg16 => some (if read then ``Internal.MachineState.canRead_reg16 else ``Internal.MachineState.canWrite_reg16)
-    | some ``Operand.reg32 => some (if read then ``Internal.MachineState.canRead_reg32 else ``Internal.MachineState.canWrite_reg32)
-    | some ``Operand.reg64 => some (if read then ``Internal.MachineState.canRead_reg64 else ``Internal.MachineState.canWrite_reg64)
-    | some ``Operand.immediate => if read then some ``Internal.MachineState.canRead_immediate else none
-    | _ => none
-  return mkApp2 (mkConst lemma) state lhs.appArg!.appArg!
-
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
   let type ← instantiateMVars (← goal.getType)
-  if let some proof := registerAccess? type then
-    goal.assign proof
-    return none
   -- Width and validity checks usually depend only on the decoded operands.
   unless type.hasFVar || type.hasMVar do
     if let some (_, lhs, rhs) := type.eq? then
@@ -638,23 +619,12 @@ open Step in
   if pc == target then
     if named?.isSome then throwError "rivet_step to: the block is already at 0x{Fetch.hex target}, so no step is named"
     return
-  let mut pending := (← getGoals).erase goal
+  let pending := (← getGoals).erase goal
   let writes ← writeTheorems
   let mut scope ← ReadBack.Walk.make goal
-  -- Bound the depth of the nested continuation proof. Each chunk abstracts
-  -- only its own open goals, leaving earlier side conditions in place.
-  let mut start := goal
-  let mut length := 0
   repeat
-    let reached ← run scope writes named? none (some target) ((← getMainGoal) != goal)
-    length := length + 1
-    if reached || length == 64 then
-      let opened := (← getGoals).filter (!pending.contains ·)
-      closeStep start opened.toArray
-      if reached then return
-      start ← getMainGoal
-      pending := pending ++ opened.erase start
-      length := 0
+    if ← run scope writes named? none (some target) ((← getMainGoal) != goal) then
+      return ← closeStep goal ((← getGoals).filter (!pending.contains ·)).toArray
     scope ← ReadBack.Walk.make (← getMainGoal) (prior? := some scope)
 
 end Rivet.Internal

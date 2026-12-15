@@ -2,6 +2,7 @@ module
 public import Rivet.Tactics.Fetch
 public import Rivet.Laws.Files
 public import Rivet.Tactics.Places
+public meta import Lean.Elab.Tactic.Simp
 -- The walk: what a location of a later state holds. It goes back past each step, store and nested block
 -- that could not have touched the location, to the one that could, which says what it holds, or to where
 -- it stops: the block's start, or a nested block's end for what that block changed. There a fact says what
@@ -78,7 +79,6 @@ private meta def overlap (a b : Expr) : MetaM Bool := do
   return distance < m || 2^64 - distance < n
 
 meta structure Walk where
-  page : IO.Ref (Option Fetch.CachedPage)
   history : History
   context : Simp.Context
   reductions : Simp.SimprocsArray
@@ -164,22 +164,6 @@ private meta def evalBytes? (src : Expr) (addrVal : BitVec 64) (n : Nat) (partia
       return some bytes
     | return none
   return some (bytes, toExpr (bytes.toList.map (Fin.ofNat 256)))
-
--- The saved register file is a chain of writes with literal destinations.
--- At a literal read the tests compute definitionally.
-private meta def readRegister (chain reg : Expr) : MetaM Expr := do
-  let mut value := chain.beta #[reg]
-  let some name := reg.constName? | return value
-  unless (← getConstInfo name).isCtor do return value
-  while value.isAppOfArity ``ite 5 do
-    let some (ty, lhs, rhs) := (value.getArg! 1).eq? | break
-    let some name := rhs.constName? | break
-    unless lhs == reg && (← getConstInfo name).isCtor do break
-    let inst := if ty.isConstOf ``Reg then ``instDecidableEqReg else ``instDecidableEqXmm
-    unless (value.getArg! 2).isAppOfArity inst 2 do break
-    if reg == rhs then return value.getArg! 3
-    value := value.appArg!
-  return value
 
 mutual
 meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
@@ -282,7 +266,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     if let some (rhs, proof) := w.history.equations[sub]? then return .visit { expr := rhs, proof? := some proof }
     if (registerFile? sub).isSome then
       if let some (rhs, proof) := w.history.equations[sub.appFn!]? then
-        return .visit { expr := ← readRegister rhs sub.appArg!, proof? := some (← mkCongrFun proof sub.appArg!) }
+        return .visit { expr := rhs.beta #[sub.appArg!], proof? := some (← mkCongrFun proof sub.appArg!) }
     if (registerFile? sub).isSome then return ← unchangedRegister w.history sub
     if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
     if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
@@ -426,7 +410,7 @@ meta def Walk.readBack (w : Walk) (goal : MVarId) (hypotheses : Array FVarId := 
   return result.map (·.2)
 
 meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
-    (extra : Array Name := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
+    (extra : Array (TSyntax `Lean.Parser.Tactic.simpLemma) := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
   let history ← History.read
   -- Straight-line steps add equations for fresh states and memories while the user facts
   -- used to place accesses and interpret reads stay in scope.
@@ -440,12 +424,12 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     if mentions value aliases.contains || (value.find? (location? · |>.isSome)).isSome then
       aliases := aliases.insert id
       lets := lets.addLetDeclToUnfold id
-  -- Build the equivalent of `simp only [rivet, …]` without elaborating tactic syntax on each walk.
-  let some rules ← getSimpExtension? `rivet | throwError "missing rivet simp extension"
-  let some procs ← Simp.getSimprocExtension? `rivet | throwError "missing rivet simproc extension"
-  let base ← (#[``eq_self, ``iff_self] ++ extra).foldlM (·.addConst ·) ({} : SimpTheorems)
-  let ctx ← Simp.mkContext (simpTheorems := #[base, ← rules.getTheorems, lets]) (congrTheorems := ← getSimpCongrTheorems)
-  let simprocs := #[← procs.getSimprocs]
+  let all := #[← `(Lean.Parser.Tactic.simpLemma| rivet)] ++ extra
+  let saved ← getGoals
+  setGoals [goal]
+  let { ctx, simprocs, .. } ← try mkSimpContext (← `(tactic| simp only [$all,*])) (eraseLocal := false)
+    finally setGoals saved
+  let ctx := ctx.setSimpTheorems (ctx.simpTheorems.push lets)
   let mut plain := #[]
   let mut low := #[]
   let mut reads := #[]
@@ -500,7 +484,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     candidates := candidates.insert key ((candidates[key]?.getD #[]).push (rank, source, lhs, rhs))
   return {
     history, context := ctx, reductions := simprocs, candidates, count := ordered.size, fields, loaded, concrete
-    page := ← IO.mkRef none, answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none
+    answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none
     regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}
     used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }
 
