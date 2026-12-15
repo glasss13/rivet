@@ -383,7 +383,6 @@ private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Nam
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
   let type ← instantiateMVars (← goal.getType)
-  -- Width and validity checks usually depend only on the decoded operands.
   unless type.hasFVar || type.hasMVar do
     if let some (_, lhs, rhs) := type.eq? then
       if ← isDefEq (← whnfD lhs) rhs then
@@ -510,8 +509,6 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   let stepped ← continuations.mapIdxM fun i goal => goal.withContext <|
     withLocalDeclD `rivet_next (mkConst ``MachineState) fun state => do
     let block ← whnfR (← instantiateMVars (← goal.getType))
-    -- Select the successor before projecting fields. Simplifying a test such as
-    -- `true ∧ count = 0` first can hide the path proof and retain every prior write.
     let result := block.getArg! 3
     let (update, selected?) ← if branch?.isSome then do
       let (taken, path) ← match decidedBranch? with
@@ -530,7 +527,6 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     for ((field, name), i) in (fields.zip internal).zipIdx do
       let proj := mkConst (`Rivet.MachineState ++ field)
       let rhs := (← projectCore? update i).getD (mkApp proj update)
-      -- An inherited field already has its normal form in the walk.
       let (expanded, next) ← if rhs == mkApp proj old then
           pure (({ expr := rhs } : Simp.Result), updates)
         else simpCore rhs ctx scope.reductions (s := updates)

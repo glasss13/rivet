@@ -21,16 +21,12 @@ end Step
 
 namespace ReadBack
 
--- Register values share subexpressions. A tree traversal can take exponential
--- time even for a short sequence of additions using two registers.
 meta def mentions (e : Expr) (p : FVarId → Bool) : Bool :=
   (e.findExt? fun sub =>
     if !sub.hasFVar then .done
     else if sub.isFVar && p sub.fvarId! then .found
     else .visit).isSome
 
--- Clear the whole group at once, preserving dependencies. An open
--- metavariable can acquire local dependencies after this step.
 meta def clearFacts (goal : MVarId) (drop : Array FVarId) : MetaM MVarId := goal.withContext do
   if drop.isEmpty then return goal
   let ctx ← getLCtx
