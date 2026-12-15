@@ -3,7 +3,7 @@ public import Rivet.Laws.Changes
 public import Rivet.Laws.SimpSet
 public import Rivet.Loader.Starts
 public meta import Lean.Elab.Tactic.Basic
-public meta import Lean.Meta.Tactic.Simp
+public meta import Lean.Meta.Tactic.Simp.Main
 public meta import Lean.Meta.Tactic.Cleanup
 -- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `SameExcept`, and
 -- the states and hypotheses they make; and the read-back of registers, the kernel, the files and the code.

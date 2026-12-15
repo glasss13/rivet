@@ -2,8 +2,6 @@ module
 public import Rivet.Tactics.Fetch
 public import Rivet.Laws.Files
 public import Rivet.Tactics.Places
-public meta import Rivet.Tactics.Registers
-public meta import Lean.Elab.Tactic.Simp
 -- The walk: what a location of a later state holds. It goes back past each step, store and nested block
 -- that could not have touched the location, to the one that could, which says what it holds, or to where
 -- it stops: the block's start, or a nested block's end for what that block changed. There a fact says what
@@ -412,7 +410,7 @@ meta def Walk.readBack (w : Walk) (goal : MVarId) (hypotheses : Array FVarId := 
   return result.map (·.2)
 
 meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
-    (extra : Array (TSyntax `Lean.Parser.Tactic.simpLemma) := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
+    (extra : Array Name := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
   let history ← History.read
   -- Straight-line steps add equations for fresh states and memories while the user facts
   -- used to place accesses and interpret reads stay in scope.
@@ -426,12 +424,12 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     if mentions value aliases.contains || (value.find? (location? · |>.isSome)).isSome then
       aliases := aliases.insert id
       lets := lets.addLetDeclToUnfold id
-  let all := #[← `(Lean.Parser.Tactic.simpLemma| rivet)] ++ extra
-  let saved ← getGoals
-  setGoals [goal]
-  let { ctx, simprocs, .. } ← try mkSimpContext (← `(tactic| simp only [$all,*])) (eraseLocal := false)
-    finally setGoals saved
-  let ctx := ctx.setSimpTheorems (ctx.simpTheorems.push lets)
+  -- Build the equivalent of `simp only [rivet, …]` without elaborating tactic syntax on each walk.
+  let some rules ← getSimpExtension? `rivet | throwError "missing rivet simp extension"
+  let some procs ← Simp.getSimprocExtension? `rivet | throwError "missing rivet simproc extension"
+  let base ← (#[``eq_self, ``iff_self] ++ extra).foldlM (·.addConst ·) ({} : SimpTheorems)
+  let ctx ← Simp.mkContext (simpTheorems := #[base, ← rules.getTheorems, lets]) (congrTheorems := ← getSimpCongrTheorems)
+  let simprocs := #[← procs.getSimprocs]
   let mut plain := #[]
   let mut low := #[]
   let mut reads := #[]

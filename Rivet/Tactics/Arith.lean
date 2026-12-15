@@ -82,8 +82,7 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
     outer.assign (← mkAuxTheorem outerType (← instantiateMVars (mkMVar outer)) (zetaDelta := true))
   -- The goal and the facts it may use, read back and in the `rivet` set's form, as every value Rivet
   -- writes is.
-  let msb ← `(Lean.Parser.Tactic.simpLemma| BitVec.msb_eq_decide)
-  let scope ← Walk.make goal (except := given) (extra := #[msb])
+  let scope ← Walk.make goal (except := given) (extra := #[``BitVec.msb_eq_decide])
   let some read ← scope.readBack goal given | close; setGoals others; return
   goal := read
   let readType ← goal.withContext do instantiateMVars (← goal.getType)

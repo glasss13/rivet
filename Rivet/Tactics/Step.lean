@@ -4,6 +4,10 @@ public import Rivet.Laws.Spelling
 public import Rivet.Tactics.Fetch
 public import Rivet.Tactics.Walk
 public meta import Lean.Meta.Tactic.Rfl
+public meta import Lean.Meta.Tactic.Cases
+public meta import Lean.Meta.Tactic.Assumption
+public meta import Lean.Meta.Closure
+public meta import Lean.Elab.Tactic.ElabTerm
 -- `rivet_step`: executes one instruction of a `Block` goal through its contract.
 
 public section

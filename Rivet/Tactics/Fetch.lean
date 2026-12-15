@@ -2,7 +2,6 @@ module
 public import Rivet.Tactics.CodePage
 public meta import Rivet.Tactics.CodePage
 public meta import Lean.Elab.Tactic.Basic
-public meta import Lean.Meta.Tactic.Simp
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
