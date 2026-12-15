@@ -19,13 +19,15 @@ use std::{
 struct Bytes(#[serde(serialize_with = "native::hex")] Vec<u8>);
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Inputs {
     stdin: Bytes,
+    pipe_stdout: bool,
     named: Vec<(Bytes, Option<Bytes>)>,
 }
 
 impl Inputs {
-    pub fn snapshot(stdin: Vec<u8>, paths: &[OsString]) -> Result<Self> {
+    pub fn snapshot(stdin: Vec<u8>, paths: &[OsString], pipe_stdout: bool) -> Result<Self> {
         let mut named = Vec::new();
         for path in paths {
             let path = Path::new(path);
@@ -46,6 +48,7 @@ impl Inputs {
         }
         Ok(Self {
             stdin: Bytes(stdin),
+            pipe_stdout,
             named,
         })
     }
@@ -382,7 +385,7 @@ pub fn check(
         .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
         .collect::<Result<Vec<_>, _>>()?;
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
-    let mut child = TracedChild::start(&program, &args, &env, &inputs.stdin.0)
+    let mut child = TracedChild::start(&program, &args, &env, &inputs.stdin.0, inputs.pipe_stdout)
         .with_context(|| format!("starting {}", path.display()))?;
     // Starts models a launch without a vDSO, so libc must use syscalls.
     let stack = File::options()

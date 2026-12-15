@@ -147,11 +147,18 @@ pub struct TracedChild {
     pub pid: Pid,
     reaped: bool,
     stdout: File,
+    drain: Option<thread::JoinHandle<io::Result<u64>>>,
     stderr: File,
 }
 impl TracedChild {
     /// Stop at the ELF entry point with read-only stdin and only the three standard descriptors.
-    pub fn start(program: &CStr, args: &[CString], env: &[CString], stdin: &[u8]) -> Result<Self> {
+    pub fn start(
+        program: &CStr,
+        args: &[CString],
+        env: &[CString],
+        stdin: &[u8],
+        pipe_stdout: bool,
+    ) -> Result<Self> {
         let parent = getpid();
         let arguments: Vec<_> = std::iter::once(program.as_ptr())
             .chain(args.iter().map(|arg| arg.as_ptr()))
@@ -167,6 +174,10 @@ impl TracedChild {
         let input = File::open(format!("/proc/self/fd/{}", mem.as_raw_fd()))?;
         let stdout = memfd(c"stdout")?;
         let stderr = memfd(c"stderr")?;
+        let pipe = pipe_stdout.then(io::pipe).transpose()?;
+        let output = pipe
+            .as_ref()
+            .map_or(stdout.as_raw_fd(), |(_, writer)| writer.as_raw_fd());
         drop(mem);
         // SAFETY: the child only makes async-signal-safe syscalls, then stops/execs/exits.
         let pid = match unsafe { fork()? } {
@@ -182,7 +193,7 @@ impl TracedChild {
                 if nix::sys::prctl::set_pdeathsig(Signal::SIGKILL).is_err()
                     || getppid() != parent
                     || redirect(input.as_raw_fd(), 0)
-                    || redirect(stdout.as_raw_fd(), 1)
+                    || redirect(output, 1)
                     || redirect(stderr.as_raw_fd(), 2)
                     || libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) < 0
                     || ptrace::traceme().is_err()
@@ -198,6 +209,7 @@ impl TracedChild {
             pid,
             reaped: false,
             stdout,
+            drain: None,
             stderr,
         };
         ensure!(
@@ -205,6 +217,12 @@ impl TracedChild {
             "child did not enter tracing stop; check the program and ptrace permissions"
         );
         ptrace::setoptions(pid, ptrace::Options::PTRACE_O_EXITKILL)?;
+        if let Some((mut reader, writer)) = pipe {
+            drop(writer);
+            let mut capture = child.stdout.try_clone()?;
+            child.drain =
+                Some(thread::Builder::new().spawn(move || io::copy(&mut reader, &mut capture))?);
+        }
         Ok(child)
     }
 
@@ -378,6 +396,11 @@ impl TracedChild {
     /// Stop the child if needed and return (stdout, stderr).
     pub fn finish(mut self) -> Result<(Vec<u8>, Vec<u8>)> {
         self.end();
+        if let Some(drain) = self.drain.take() {
+            drain
+                .join()
+                .map_err(|_| anyhow::anyhow!("stdout reader panicked"))??;
+        }
         let read = |file: &mut File| -> io::Result<Vec<u8>> {
             file.rewind()?;
             let mut bytes = vec![];

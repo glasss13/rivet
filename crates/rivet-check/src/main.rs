@@ -17,6 +17,12 @@ use std::{
 };
 use subprocess::{Exec, Redirection};
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Stdout {
+    File,
+    Pipe,
+}
+
 #[derive(Parser)]
 #[command(about = "Compare Rivet's interpreter with native x86-64 execution")]
 struct Arguments {
@@ -25,6 +31,9 @@ struct Arguments {
     /// Address-space limit (RLIMIT_AS) in bytes applied to the checked program after exec.
     #[arg(long)]
     rlimit_as: Option<u64>,
+    /// Capture the program's stdout in a regular file or through a pipe.
+    #[arg(long, value_enum, default_value = "file")]
+    stdout: Stdout,
     /// Snapshot an exact path for read-only open. Repeat for each regular file or unavailable path.
     #[arg(long, value_name = "PATH")]
     file: Vec<OsString>,
@@ -121,7 +130,7 @@ fn run(args: Arguments) -> Result<u8> {
             .read_to_end(&mut stdin)
             .context("reading standard input")?;
     }
-    let inputs = process::Inputs::snapshot(stdin, &args.file)?;
+    let inputs = process::Inputs::snapshot(stdin, &args.file, args.stdout == Stdout::Pipe)?;
     let (program, program_args) = args.command.split_first().unwrap();
     Ok(
         match process::check(
