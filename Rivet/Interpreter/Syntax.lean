@@ -1,5 +1,4 @@
 module
-public import Std
 -- Instruction syntax: registers, operands, and operations.
 @[expose] public section
 namespace Rivet

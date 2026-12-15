@@ -1,7 +1,7 @@
 module
 public import Rivet.Interpreter.Decode
 public meta import Rivet.Interpreter.Decode
-public meta import Lean
+public meta import Lean.Elab.Tactic.Basic
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -38,7 +38,7 @@ deriving instance ToExpr for Op
 
 def prove (code : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr × Expr)) := withTransparency .all do
   let mut front : DecodeState := .opcode {}
-  let mut seen : Array String := #[]
+  let mut bytes := #[]
   for offset in [:15] do
     let bytePc := (pc + offset) % 2^64
     let atByte := toExpr (BitVec.ofNat 64 bytePc)
@@ -49,11 +49,11 @@ def prove (code : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr × 
       return .error m!"rivet_step: could not evaluate code byte at 0x{hex bytePc} (is `code` concrete?)"
     let some n ← getNatValue? (← whnf (mkApp2 (mkConst ``Fin.val) (mkNatLit 256) (found.getArg! 1)))
       | return .error m!"rivet_step: could not evaluate code byte at 0x{hex bytePc} (is `code` concrete?)"
-    seen := seen.push (if n < 16 then s!"0{hex n}" else hex n)
+    bytes := bytes.push n
     match feed front (Fin.ofNat 256 n) with
     | .reject =>
-      let bytes := " ".intercalate seen.toList
-      return .error m!"rivet_step: unsupported or invalid instruction at 0x{hex pc} (bytes: {bytes})"
+      let dump := " ".intercalate (bytes.toList.map fun b => if b < 16 then s!"0{hex b}" else hex b)
+      return .error m!"rivet_step: unsupported or invalid instruction at 0x{hex pc} (bytes: {dump})"
     | .more next => front := next
     | .done finish =>
       let op := finish (BitVec.ofNat 64 (pc + offset + 1))

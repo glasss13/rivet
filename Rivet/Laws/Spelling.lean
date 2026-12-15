@@ -1,7 +1,9 @@
 module
 public import Rivet.Laws.SimpSet
-meta import Lean
-public meta import Lean.Meta.Tactic.Grind.SimpUtil
+public meta import Lean.Meta.Tactic.Simp.BuiltinSimprocs.Core
+public meta import Lean.Meta.Tactic.Simp.BuiltinSimprocs.BitVec
+public meta import Lean.Meta.CtorRecognizer
+public meta import Lean.Meta.Sym.LitValues
 -- One spelling for what `rivet_step` states: conditions as comparisons, literal offsets
 -- folded, and register parts read back as the value written. Rivet's tactics use these through the
 -- `rivet` set; proofs never name them.
@@ -21,7 +23,12 @@ attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
 
 -- Skip writes to other registers by comparing visible constructors. Unfolding arbitrary
 -- equations here can recurse through large arithmetic expressions.
-simproc [rivet] distinctConstructors (_ = _) := Lean.Meta.Grind.reduceCtorEqCheap
+simproc [rivet] distinctConstructors (_ = _) := fun e => do
+  let_expr Eq _ lhs rhs := e | return .continue
+  let some left ← Lean.Meta.isConstructorApp? lhs | return .continue
+  let some right ← Lean.Meta.isConstructorApp? rhs | return .continue
+  if left.name == right.name then return .continue
+  reduceCtorEq e
 simproc ↓ [rivet] decidedIte (ite _ _ _) := reduceIte
 
 -- Literals are evaluated: `8 + 56`, `16 % 32`, `8 ≤ 56`, `3 + -1 : Int`, `1#64 = 0#64`, `(65546#32).toInt`.

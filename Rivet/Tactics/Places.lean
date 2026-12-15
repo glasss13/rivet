@@ -1,7 +1,6 @@
 module
 public import Rivet.Laws.Regions
 public import Rivet.Tactics.Registers
-public meta import Lean
 -- Where bytes are, compared without arithmetic on the hypotheses. A region starts at a pointer: a root
 -- where it was made, a region `r.at q n` at `q`. Two pointers that are one expression plus or minus literals
 -- are a literal number of bytes apart, and so are two regions that start at them. Two ranges are asked one

@@ -2,8 +2,7 @@ module
 public import Rivet.Tactics.Fetch
 public import Rivet.Laws.Files
 public import Rivet.Tactics.Places
-public meta import Rivet.Tactics.Registers
-public meta import Lean
+public meta import Lean.Elab.Tactic.Simp
 -- The walk: what a location of a later state holds. It goes back past each step, store and nested block
 -- that could not have touched the location, to the one that could, which says what it holds, or to where
 -- it stops: the block's start, or a nested block's end for what that block changed. There a fact says what
@@ -128,7 +127,7 @@ meta def moves (history : History) (memory : Expr) : Bool :=
   match memory with
   | .fvar name => history.stores.contains name
   | _ => match memory.app1? ``MachineState.memory with
-    | some state => state.hasAnyFVar history.later.contains
+    | some state => mentions state history.later.contains
     | none => memory.isAppOfArity ``Memory.storeBytes 4
 
 -- What a location is of: the state of a register or a vector register, its low bits as an instruction
@@ -422,7 +421,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
   let mut lets : SimpTheorems := {}
   for id in history.lets do
     let value ← instantiateMVars (← id.getDecl).value
-    if value.hasAnyFVar aliases.contains || (value.find? (location? · |>.isSome)).isSome then
+    if mentions value aliases.contains || (value.find? (location? · |>.isSome)).isSome then
       aliases := aliases.insert id
       lets := lets.addLetDeclToUnfold id
   let all := #[← `(Lean.Parser.Tactic.simpLemma| rivet)] ++ extra

@@ -2,7 +2,9 @@ module
 public import Rivet.Laws.Changes
 public import Rivet.Laws.SimpSet
 public import Rivet.Loader.Starts
-public meta import Lean
+public meta import Lean.Elab.Tactic.Basic
+public meta import Lean.Meta.Tactic.Simp.Main
+public meta import Lean.Meta.Tactic.Cleanup
 -- What the read-back finds in scope: the steps' facts, the stores', the nested blocks' `SameExcept`, and
 -- the states and hypotheses they make; and the read-back of registers, the kernel, the files and the code.
 public section
@@ -18,6 +20,19 @@ inductive StoredBy (memory : Memory) (address : Nat) (operation : Op) : Prop
 end Step
 
 namespace ReadBack
+
+meta def mentions (e : Expr) (p : FVarId → Bool) : Bool :=
+  (e.findExt? fun sub =>
+    if !sub.hasFVar then .done
+    else if sub.isFVar && p sub.fvarId! then .found
+    else .visit).isSome
+
+meta def clearFacts (goal : MVarId) (drop : Array FVarId) : MetaM MVarId := goal.withContext do
+  if drop.isEmpty then return goal
+  let ctx ← getLCtx
+  if (← goal.getType).hasMVar || ctx.any (fun d => d.type.hasMVar || (d.value? true).any Expr.hasMVar) then
+    return (← goal.tryClearMany' drop).1
+  return ← goal.cleanup (ctx.getFVarIds.filter (!drop.contains ·)) false
 
 meta partial def listItems (list : Expr) : MetaM (Array Expr) := do
   let list ← whnfD list
@@ -124,7 +139,7 @@ meta def openAbbrev (later : Std.HashSet FVarId) : Simp.DSimproc := fun e => do
   let some name := e.getAppFn.constName? | return .continue
   if (← isProjectionFn name) || !(← isReducible name) then return .continue
   let toState ← e.getAppArgs.anyM fun argument => do
-    if argument.hasAnyFVar later.contains then return true
+    if mentions argument later.contains then return true
     return argument.isFVar && (← inferType argument).isConstOf ``MachineState
   unless toState do return .continue
   let some unfolded ← unfoldDefinition? e | return .continue

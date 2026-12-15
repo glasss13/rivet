@@ -1,5 +1,5 @@
 module
-public meta import Lean
+public meta import Lean.Meta.Tactic.Simp.RegisterCommand
 -- The `rivet` simp set.
 public section
 

@@ -1,6 +1,5 @@
 module
 public import Rivet.Tactics.ReadBack
-public meta import Lean
 -- `rivet_call block args (name := proof)* (as q)?`: runs the block from the current state and goes on
 -- from its end with the postcondition and the change in scope.
 public section
