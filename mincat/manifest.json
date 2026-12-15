@@ -1,0 +1,17 @@
+{
+  "rivet_revision": "d03731a9e0ec24766b9ca06540dcc7a430a2629e",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "source": "mincat, static musl 1.2.6, musl-gcc -O2 -ffunction-sections -fdata-sections -static -no-pie -Wl,-z,noexecstack -Wl,--gc-sections, stripped",
+  "source_sha256": "b0685688ac3c1b0ae06f3212f27333159d227462363994381b9c32653557f4cf",
+  "elf_sha256": "a6df4da48c0daa963a6d47e58996b57e0672b8b6b2839b8733a8f7cb927a8395",
+  "unstripped_sha256": "a800c4ae13895f1564df3fa3742aebb2609a33480b950c446ce1e9a18c0e10d8",
+  "imported_image_sha256": "35f8d856ed148da86150bafb0be7867b130e889232ecca13e2ba2c91460e01c2",
+  "spec_sha256": "d4233ba505ad9e67ea1b4ab63e3a75c1c91146114b5fe606de03a5e2237333b4",
+  "entry": "0x4010f0",
+  "goal": "MinCat.copies : MinCat.Copies",
+  "permitted_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ]
+}

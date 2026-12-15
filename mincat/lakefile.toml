@@ -1,0 +1,10 @@
+name = "mincat"
+version = "0.1.0"
+defaultTargets = ["MinCat"]
+[[require]]
+name = "rivet"
+path = ".."
+[[lean_lib]]
+name = "MinCatImage"
+[[lean_lib]]
+name = "MinCat"
