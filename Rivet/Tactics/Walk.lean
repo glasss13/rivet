@@ -165,6 +165,22 @@ private meta def evalBytes? (src : Expr) (addrVal : BitVec 64) (n : Nat) (partia
     | return none
   return some (bytes, toExpr (bytes.toList.map (Fin.ofNat 256)))
 
+-- The saved register file is a chain of writes with literal destinations.
+-- At a literal read the tests compute definitionally.
+private meta def readRegister (chain reg : Expr) : MetaM Expr := do
+  let mut value := chain.beta #[reg]
+  let some name := reg.constName? | return value
+  unless (← getConstInfo name).isCtor do return value
+  while value.isAppOfArity ``ite 5 do
+    let some (ty, lhs, rhs) := (value.getArg! 1).eq? | break
+    let some name := rhs.constName? | break
+    unless lhs == reg && (← getConstInfo name).isCtor do break
+    let inst := if ty.isConstOf ``Reg then ``instDecidableEqReg else ``instDecidableEqXmm
+    unless (value.getArg! 2).isAppOfArity inst 2 do break
+    if reg == rhs then return value.getArg! 3
+    value := value.appArg!
+  return value
+
 mutual
 meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
   memo w.apartness (a, b) do Places.apart? (← w.places) a b
@@ -266,7 +282,7 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     if let some (rhs, proof) := w.history.equations[sub]? then return .visit { expr := rhs, proof? := some proof }
     if (registerFile? sub).isSome then
       if let some (rhs, proof) := w.history.equations[sub.appFn!]? then
-        return .visit { expr := rhs.beta #[sub.appArg!], proof? := some (← mkCongrFun proof sub.appArg!) }
+        return .visit { expr := ← readRegister rhs sub.appArg!, proof? := some (← mkCongrFun proof sub.appArg!) }
     if (registerFile? sub).isSome then return ← unchangedRegister w.history sub
     if sub.isAppOf ``MachineState.code then return ← unchangedCode w.history sub
     if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub

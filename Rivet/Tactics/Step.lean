@@ -380,10 +380,29 @@ private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Nam
   permit scope pc tag goal.mvarId! asked
   return goal
 
+-- Register access obligations follow directly from the spelling lemmas.
+private meta def registerAccess? (type : Expr) : Option Expr := do
+  let some (_, lhs, rhs) := type.eq? | none
+  guard (rhs.isConstOf ``Bool.true)
+  let read := lhs.isAppOfArity ``MachineState.canRead 2
+  guard (read || lhs.isAppOfArity ``MachineState.canWrite 2)
+  let state := lhs.getArg! 0
+  let lemma ← match lhs.appArg!.getAppFn.constName? with
+    | some ``Operand.reg8 => some (if read then ``Internal.MachineState.canRead_reg8 else ``Internal.MachineState.canWrite_reg8)
+    | some ``Operand.reg16 => some (if read then ``Internal.MachineState.canRead_reg16 else ``Internal.MachineState.canWrite_reg16)
+    | some ``Operand.reg32 => some (if read then ``Internal.MachineState.canRead_reg32 else ``Internal.MachineState.canWrite_reg32)
+    | some ``Operand.reg64 => some (if read then ``Internal.MachineState.canRead_reg64 else ``Internal.MachineState.canWrite_reg64)
+    | some ``Operand.immediate => if read then some ``Internal.MachineState.canRead_immediate else none
+    | _ => none
+  return mkApp2 (mkConst lemma) state lhs.appArg!.appArg!
+
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
   let tag ← goal.getTag
-  -- Width and validity checks usually depend only on the decoded operands.
   let type ← instantiateMVars (← goal.getType)
+  if let some proof := registerAccess? type then
+    goal.assign proof
+    return none
+  -- Width and validity checks usually depend only on the decoded operands.
   unless type.hasFVar || type.hasMVar do
     if let some (_, lhs, rhs) := type.eq? then
       if ← isDefEq (← whnfD lhs) rhs then
@@ -530,7 +549,10 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     for ((field, name), i) in (fields.zip internal).zipIdx do
       let proj := mkConst (`Rivet.MachineState ++ field)
       let rhs := (← projectCore? update i).getD (mkApp proj update)
-      let (expanded, next) ← simpCore rhs ctx scope.reductions (s := updates)
+      -- An inherited field already has its normal form in the walk.
+      let (expanded, next) ← if rhs == mkApp proj old then
+          pure (({ expr := rhs } : Simp.Result), updates)
+        else simpCore rhs ctx scope.reductions (s := updates)
       updates := ReadBack.caches next
       let lhs := mkApp proj state
       let result ← expanded.mkEqTrans (← checkpoint scope old lhs expanded.expr)
