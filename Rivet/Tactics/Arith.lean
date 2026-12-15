@@ -1,6 +1,5 @@
 module
 public import Rivet.Tactics.ReadBack
-public meta import Lean
 -- `rivet_arith [facts]`: proves an arithmetic goal about words and numbers with `lia` from the listed
 -- facts alone, within a fixed budget that `maxHeartbeats` does not change. The goal and the facts are
 -- read back to the block's start first, registers and memory.
@@ -95,8 +94,7 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
       if original.contains decl.fvarId && (← isProp decl.type) then return hidden.push decl.fvarId
       let .forallE _ domain _ _ ← whnfR (← instantiateMVars decl.type) | return hidden
       return if (← isProp decl.type) && !(← isProp domain) then hidden.push decl.fvarId else hidden
-  for fact in hidden.reverse do
-    goal ← goal.tryClear fact
+  goal ← clearFacts goal hidden
   setGoals [goal]
   let start ← IO.getNumHeartbeats
   let proved ← IO.mkRef false

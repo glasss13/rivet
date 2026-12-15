@@ -1,7 +1,8 @@
 module
 public import Rivet.Interpreter.Decode
 public meta import Rivet.Interpreter.Decode
-public meta import Lean
+public meta import Lean.Elab.Tactic.Basic
+public meta import Lean.Meta.Tactic.Simp
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic

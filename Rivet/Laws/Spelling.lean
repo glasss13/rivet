@@ -1,6 +1,7 @@
 module
 public import Rivet.Laws.SimpSet
-meta import Lean
+public meta import Lean.Meta.Tactic.Simp
+public meta import Lean.Meta.Sym.LitValues
 public meta import Lean.Meta.Tactic.Grind.SimpUtil
 -- One spelling for what `rivet_step` states: conditions as comparisons, literal offsets
 -- folded, and register parts read back as the value written. Rivet's tactics use these through the

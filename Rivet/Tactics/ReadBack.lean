@@ -1,7 +1,6 @@
 module
 public import Rivet.Laws.Block
 public import Rivet.Tactics.Step
-public meta import Lean
 -- `rivet_known` closes a goal that, read back by the walk, is a hypothesis or has two equal sides.
 public section
 namespace Rivet.Internal

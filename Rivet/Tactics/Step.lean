@@ -3,8 +3,8 @@ public import Rivet.Laws.Instructions
 public import Rivet.Laws.Spelling
 public import Rivet.Tactics.Fetch
 public import Rivet.Tactics.Walk
+public meta import Lean.Meta.Tactic.Rfl
 -- `rivet_step`: executes one instruction of a `Block` goal through its contract.
-public meta import Lean
 
 public section
 namespace Rivet.Internal
@@ -280,11 +280,7 @@ private meta def dropStates (goal : MVarId) (history : ReadBack.History) (replac
     remaining := unused
   let drop := remaining.flatMap fun subject =>
     #[subject] ++ (notes[subject]?.getD #[]).map (·.fvarId)
-  let ctx ← getLCtx
-  -- An open metavariable can acquire local dependencies after this step.
-  if (← goal.getType).hasMVar || ctx.any (fun d => d.type.hasMVar || (d.value? true).any Expr.hasMVar) then
-    return (← goal.tryClearMany' drop).1
-  return ← goal.cleanup (ctx.getFVarIds.filter (!drop.contains ·)) false
+  ReadBack.clearFacts goal drop
 
 private meta def checkpoint (w : ReadBack.Walk) (old lhs rhs : Expr) : MetaM Simp.Result := do
   let inherited := mkApp lhs.getAppFn old
@@ -309,7 +305,7 @@ private meta def checkpoint (w : ReadBack.Walk) (old lhs rhs : Expr) : MetaM Sim
         value ← value.mkEqTrans (← dedupe value.expr)
         return { expr := ← mkLambdaFVars args value.expr, proof? := some (← mkAppM ``funext #[← mkLambdaFVars args (← value.getProof' body)]) }
     else w.walk rhs
-  if (← ReadBack.isStepState old) && result.expr.containsFVar old.fvarId! then
+  if (← ReadBack.isStepState old) && ReadBack.mentions result.expr (· == old.fvarId!) then
     throwError "rivet_step: cannot state `{lhs}` without the earlier state `{old}`: {indentExpr result.expr}"
   return result
 
@@ -478,7 +474,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     | _ =>
       if let some remaining ← discharge scope pc side then unsolved := unsolved.push remaining
   -- A branch follows its condition when it reads back to `True` or `False`, and otherwise splits.
-  let mut decidedBranch? : Option Expr := none
+  let mut decidedBranch? : Option (Bool × Expr) := none
   let mut test? : Option Expr := none
   if let some (_, what, yes, no) := branch? then
     let block ← continuations[0]!.withContext do whnfR (← instantiateMVars (← continuations[0]!.getType))
@@ -486,9 +482,9 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     if condition?.isNone then
       let walked ← scope.walk test
       if walked.expr.isConstOf ``True then
-        decidedBranch? := some (← mkEqMPR (← walked.getProof' test) (mkConst ``True.intro))
+        decidedBranch? := some (true, ← mkEqMPR (← walked.getProof' test) (mkConst ``True.intro))
       else if walked.expr.isConstOf ``False then
-        decidedBranch? := some (Lean.mkLambda `h .default test (← mkEqMP (← walked.getProof' test) (.bvar 0)))
+        decidedBranch? := some (false, Lean.mkLambda `h .default test (← mkEqMP (← walked.getProof' test) (.bvar 0)))
       else
         throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
           decided:{indentExpr walked.expr}\n{splitHint yes no}"
@@ -500,19 +496,24 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     continuations := #[yes.mvarId, no.mvarId]
   let fields := getStructureFields (← getEnv) ``MachineState
   let internal := fields.map fun field => Name.mkSimple s!"rivet_fact_{field}"
-  let stepped ← continuations.mapM fun goal => goal.withContext <|
+  let stepped ← continuations.mapIdxM fun i goal => goal.withContext <|
     withLocalDeclD `rivet_next (mkConst ``MachineState) fun state => do
     let block ← whnfR (← instantiateMVars (← goal.getType))
-    let update := block.getArg! 3
+    -- Select the successor before projecting fields. Simplifying a test such as
+    -- `true ∧ count = 0` first can hide the path proof and retain every prior write.
+    let result := block.getArg! 3
+    let (update, selected?) ← if branch?.isSome then do
+      let (taken, path) ← match decidedBranch? with
+        | some choice => pure choice
+        | none => pure (i == 0, ← getFVarFromUserName `rivet_fact_path)
+      let_expr ite ty test inst yes no := result | unreachable!
+      let law := if taken then ``ite_eq_left else ``ite_eq_right
+      let eq := mkApp6 (mkConst law [Level.one]) test inst path ty yes no
+      pure (if taken then yes else no, some eq)
+    else pure (result, none)
     -- Share reductions across the projections. Spell register aliases before expanding a
     -- write, whose decidability instance retains the original register expression.
-    let mut thms := scope.context.simpTheorems.push writes
-    if let some decided := decidedBranch? then
-      thms := thms.push (← ({} : SimpTheorems).add (.other `_rivet_decided) #[] decided (post := false))
-    else if test?.isSome then
-      let path ← getFVarFromUserName `rivet_fact_path
-      thms := thms.push (← ({} : SimpTheorems).add (.fvar path.fvarId!) #[] path (post := false))
-    let ctx := scope.context.setSimpTheorems thms
+    let ctx := scope.context.setSimpTheorems (scope.context.simpTheorems.push writes)
     let mut updates : Simp.State := {}
     let mut projections : Array Hypothesis := #[]
     for ((field, name), i) in (fields.zip internal).zipIdx do
@@ -527,12 +528,15 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
         value := ← result.getProof }
     let code ← getFVarFromUserName `rivet_fact_code
     let some (_, _, rhs) := (← inferType code).eq? | unreachable!
+    let kept ← match selected? with
+      | none => pure code
+      | some eq => mkEqTrans (← mkEqSymm (← mkCongrArg (mkConst ``MachineState.code) eq)) code
     let lhs := mkApp (mkConst ``MachineState.code) state
     let result ← checkpoint scope old lhs rhs
     projections := projections.push {
       userName := `rivet_fact_code
       type := ← mkEq lhs result.expr
-      value := ← mkEqTrans code (← result.getProof' rhs) }
+      value := ← mkEqTrans kept (← result.getProof' rhs) }
     let mut replaced := #[state.fvarId!, code.fvarId!]
     if let some path := (← getLCtx).findFromUserName? `rivet_fact_path then
       let result ← scope.walk path.type
@@ -546,7 +550,9 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     let rule ← mkFreshExprSyntheticOpaqueMVar signature (← goal.getTag)
     let applied := mkAppN (mkApp (.bvar 0) update) (projections.map (·.value))
     let applied := Expr.letE `next signature rule applied false
-    goal.assign applied
+    goal.assign (← match selected? with
+      | none => pure applied
+      | some eq => mkEqMPR (← mkCongrArg block.appFn! eq) applied)
     let (_, goal) ← rule.mvarId!.introNP (projections.size + 1)
     dropStates goal scope.history replaced
   -- Normalize before naming the memory and state.
