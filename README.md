@@ -23,6 +23,9 @@ What a proof does not cover:
 
 - The CPU and Linux. `cargo run -p rivet-check -- ./prog [args...]` checks `Starts` against a real
   launch of a static ELF and compares each modeled step with native execution.
+  For read-only `open`, put `--file PATH` before `./prog` for each exact pathname the program uses.
+  The checker snapshots regular files before launch. Missing or inaccessible paths can only
+  produce an error. Keep the paths and their contents stable during the run.
 - Flags other than ZF, CF, SF and OF, instructions outside the supported subset, and concurrency.
 
 ## An example

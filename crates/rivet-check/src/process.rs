@@ -6,14 +6,62 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{sys::ptrace, unistd::Pid};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::{CString, OsString},
     fs::{self, File},
+    io::ErrorKind::{NotADirectory, NotFound, PermissionDenied},
     os::unix::{ffi::OsStrExt, fs::FileExt},
     path::Path,
     process::{Command, Stdio},
 };
+
+#[derive(Serialize)]
+struct Bytes(#[serde(serialize_with = "native::hex")] Vec<u8>);
+
+#[derive(Serialize)]
+pub struct Inputs {
+    stdin: Bytes,
+    named: Vec<(Bytes, Option<Bytes>)>,
+}
+
+impl Inputs {
+    pub fn snapshot(stdin: Vec<u8>, paths: &[OsString]) -> Result<Self> {
+        let mut named = Vec::new();
+        for path in paths {
+            let path = Path::new(path);
+            let snapshot = path.metadata().and_then(|meta| {
+                if !meta.is_file() {
+                    return Err(std::io::Error::other("expected a regular file"));
+                }
+                fs::read(path)
+            });
+            let bytes = match snapshot {
+                Ok(data) => Some(Bytes(data)),
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory | PermissionDenied) => None,
+                Err(e) => {
+                    return Err(e).with_context(|| format!("snapshotting {}", path.display()));
+                }
+            };
+            named.push((Bytes(path.as_os_str().as_bytes().to_vec()), bytes));
+        }
+        Ok(Self {
+            stdin: Bytes(stdin),
+            named,
+        })
+    }
+
+    fn listed(&self, memory: &File, pointer: u64) -> bool {
+        let mut buffer = [0; 4096];
+        self.named.iter().any(|(Bytes(name), _)| {
+            let n = name.len();
+            n < buffer.len()
+                && memory.read_exact_at(&mut buffer[..=n], pointer).is_ok()
+                && buffer[n] == 0
+                && buffer[..n] == **name
+        })
+    }
+}
 
 // `Rivet.Layout`, as Lean's `Exe.layout` reads it from the file.
 #[derive(Deserialize)]
@@ -291,7 +339,7 @@ pub fn check(
     model: &Path,
     path: &Path,
     args: &[OsString],
-    stdin: &[u8],
+    inputs: &Inputs,
     max_steps: usize,
     rlimit_as: Option<u64>,
 ) -> Result<Result<String, String>> {
@@ -338,7 +386,7 @@ pub fn check(
         .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
         .collect::<Result<Vec<_>, _>>()?;
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
-    let mut child = TracedChild::start(&program, &args, &env, stdin)
+    let mut child = TracedChild::start(&program, &args, &env, &inputs.stdin.0)
         .with_context(|| format!("starting {}", path.display()))?;
     // Linux maps a vDSO and names it in auxv as AT_SYSINFO_EHDR (33). `Starts` describes a launch
     // without one, as under `vdso=0`, so the entry becomes AT_IGNORE (1) and libc makes the syscall.
@@ -389,6 +437,7 @@ pub fn check(
                 let allowed = bytes.starts_with(&[0x0f, 0x05])
                     && match rax {
                         0 | 1 | 3 | 218 | 231 => true,
+                        2 => matches!(rsi as u32, 0 | 0x8000) && inputs.listed(&stack, rdi),
                         8 => rdx as u32 <= 2,
                         9 => {
                             matches!(r10, 0x22 | 0x32)
@@ -418,7 +467,7 @@ pub fn check(
     })?;
     let tid = child.pid.as_raw() as u64;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, start_break, tid, &native, &maps, stdin)?;
+    let outcome = evaluate(model, &mappings, start_break, tid, &native, &maps, inputs)?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
@@ -434,8 +483,13 @@ pub fn check(
             }
         }
         if let Some((step, rax, address)) = stopped_syscall {
+            let hint = if rax == 2 {
+                " (open requires O_RDONLY and a readable NUL-terminated pathname matching --file PATH)"
+            } else {
+                ""
+            };
             return Ok(Err(format!(
-                "UNSUPPORTED: step {step}: syscall {rax} at {address:#x}"
+                "UNSUPPORTED: step {step}: syscall {rax} at {address:#x}{hint}"
             )));
         }
         let steps = native.len() - 1;
