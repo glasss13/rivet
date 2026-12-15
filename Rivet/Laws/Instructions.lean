@@ -1212,7 +1212,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.put descriptor (readSlice initial.memory buffer returned.toNat)
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           (initial.files.writable descriptor = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1233,7 +1233,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
     simpa [access, writeCount, and_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, access] using failed, rfl⟩
+        by simpa [access] using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
 
 theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1257,7 +1257,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
             (bytesAt (unread.take returned.toNat) buffer initial.memory)
           files := initial.files.consume descriptor returned.toNat
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           (initial.files.readable descriptor = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1287,7 +1287,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     simpa [access, readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, access] using failed, rfl⟩
+        by simpa [access] using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
 
 theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (fixed : Bool) (initial : MachineState)
@@ -1310,7 +1310,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
           memory := initial.memory.storeBytes returned size (fun _ => 0)
           kernel := initial.kernel.setAccess returned size access
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64) ∧
+      (∃ rcx r11 returned, syscallError returned = true ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step fun _ _ code => Internal.MachineState.SameExcept.all code
@@ -1326,12 +1326,11 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
   by_cases allowed :
       mmapReturns initial.kernel fixed (initial.registers .rdi) size (initial.registers .r9) choice.returned
   · by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
-    · have err : choice.returned ≠ 0xffffffffffffffda#64 := by
-        simp [mmapReturns, syscallError, mmapFits, failed] at allowed
-        rcases allowed with h | h
-        · exact h
-        · exfalso; have := h.1.2; bv_omega
-      exact .inr ⟨choice.rcx, choice.r11, choice.returned, ⟨failed, err⟩, by simp [allowed, failed]⟩
+    · refine .inr ⟨choice.rcx, choice.r11, choice.returned, ?_, by simp [allowed, failed]⟩
+      simp [mmapReturns, mmapFits] at allowed
+      rcases allowed with err | h
+      · exact err
+      · have := h.1.2; bv_omega
     · simp only [allowed, failed, ↓reduceIte]
       simp [mmapReturns, syscallError, mmapFits, failed] at allowed
       obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, landed⟩ := allowed
@@ -1362,7 +1361,7 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : 
         final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
           kernel := initial.kernel.setAccess base 4096 access
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64) ∧
+      (∃ rcx r11 returned, syscallError returned = true ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step fun _ _ code => Internal.MachineState.SameExcept.all code
@@ -1373,7 +1372,7 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) (initial : 
   by_cases zero : choice.returned = 0#64
   · exact .inl ⟨choice.rcx, choice.r11, by simp [zero]⟩
   by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [zero, failed]⟩
+  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
 
 theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : MachineState)
@@ -1392,7 +1391,7 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : Machine
         final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
           kernel := initial.kernel.setAccess base size .unmapped
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64) ∧
+      (∃ rcx r11 returned, syscallError returned = true ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step fun _ _ code => Internal.MachineState.SameExcept.all code
@@ -1405,7 +1404,7 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (initial : Machine
   by_cases zero : choice.returned = 0#64
   · exact .inl ⟨choice.rcx, choice.r11, by simp [zero]⟩
   by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [zero, failed]⟩
+  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
 
 theorem Contract.sysBrk (address : BitVec 64) (initial : MachineState)
@@ -1500,7 +1499,7 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
         final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
           memory := initial.memory.storeBytes buffer 8 bytes
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           ((initial.files.descriptors ((initial.registers .rdi).setWidth 32)).isSome = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1520,7 +1519,7 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
   by_cases zero : choice.returned = 0#64
   · exact .inl ⟨choice.rcx, choice.r11, choice.bytes, trivial, by simp [zero]⟩
   by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError, access] using failed, by simp [zero, failed]⟩
+  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [zero, failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe7#64, by simp <;> decide, by simp [zero, failed]⟩
 
 theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1542,7 +1541,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.put descriptor (readSlices initial.memory slices returned.toNat)
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           ((initial.files.descriptors descriptor).isSome = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1567,7 +1566,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
     simpa [writeCount, and_assoc] using ok
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, access] using failed, rfl⟩
+        by simpa [access] using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
 
 theorem Contract.mov (address : BitVec 64) (destination source : Operand) (initial : MachineState)
@@ -1625,7 +1624,7 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
           memory := storeSlices initial.memory (unread.take returned.toNat) slices
           files := initial.files.consume descriptor returned.toNat
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           ((initial.files.descriptors descriptor).isSome = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1657,7 +1656,7 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
     simpa [readCount, and_assoc, or_assoc] using ok
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, access] using failed, rfl⟩
+        by simpa [access] using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
 
 theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1674,7 +1673,7 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initia
         final = { ((initial.writeRegister .rax (BitVec.ofNat 64 position)).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.setDescriptor descriptor (some moved)
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           ((initial.files.descriptors descriptor).isSome = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1694,11 +1693,11 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initia
     by_cases returned : choice.returned = BitVec.ofNat 64 position
     · exact .inl ⟨choice.rcx, choice.r11, position, moved, sought, by simp [returned]⟩
     by_cases failed : syscallError choice.returned = true
-    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError, access] using failed, by simp [returned, failed]⟩
+    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [returned, failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, by simp [returned, failed]⟩
   next =>
     by_cases failed : syscallError choice.returned = true
-    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError, access] using failed, by simp [failed]⟩
+    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe3#64, by simp <;> decide, by simp [failed]⟩
 
 theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineState)
@@ -1715,7 +1714,7 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineSta
         final = { ((initial.writeRegister .rax (BitVec.ofNat 64 written.length)).writeRegister .rcx rcx).writeRegister .r11 r11 with
           memory := initial.memory.storeBytes mask size (bytesAt written mask initial.memory)
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64) ∧
+      (∃ rcx r11 returned, syscallError returned = true ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
@@ -1741,7 +1740,7 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineSta
     simp [readSlice, written.1]
   simp only [success, Bool.false_eq_true, ↓reduceIte]
   by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [failed]⟩
+  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [failed]⟩
   · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffea#64, by decide, by simp [failed]⟩
 
 theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1755,7 +1754,7 @@ theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initia
         final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.setDescriptor descriptor none
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           (returned = 0xfffffffffffffff7#64 ↔ initial.files.descriptors descriptor = none)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.setDescriptor descriptor none
@@ -1774,7 +1773,7 @@ theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initia
     · exact .inl ⟨choice.rcx, choice.r11, rfl, by simp [zero]⟩
     by_cases failed : (syscallError choice.returned && choice.returned != 0xfffffffffffffff7#64) = true
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, and_assoc] using failed, by simp only [failed, Option.isNone_some,
+        by simpa using failed, by simp only [failed, Option.isNone_some,
           Bool.false_eq_true, ↓reduceIte, Bool.or_true]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide,
         by simp [zero, Bool.eq_false_iff.mpr failed]⟩
@@ -1794,7 +1793,7 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.setDescriptor (returned.setWidth 32) (some ⟨id, 0, .readOnly⟩)
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64) ∧
+      (∃ rcx r11 returned, syscallError returned = true ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
@@ -1810,7 +1809,7 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
     next ok => exact .inl ⟨choice.rcx, choice.r11, choice.returned, id, ⟨found, ok⟩, rfl⟩
   all_goals
     by_cases failed : syscallError choice.returned = true
-    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [syscallError] using failed, by simp [failed]⟩
+    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffe#64, by decide, by simp [failed]⟩
 
 theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1826,7 +1825,7 @@ theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) (initia
         final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
           memory := initial.memory.storeBytes buffer 144 bytes
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           (returned = 0xfffffffffffffff7#64 ↔ initial.files.descriptors descriptor = none)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1848,7 +1847,7 @@ theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) (initia
   · next ok => exact .inl ⟨choice.rcx, choice.r11, choice.bytes, (Bool.and_eq_true _ _ |>.mp ok).2, rfl⟩
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, and_assoc] using failed, rfl⟩
+        by simpa using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
 
 theorem Contract.sysFcntl (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1863,7 +1862,7 @@ theorem Contract.sysFcntl (address : BitVec 64) (descriptor : BitVec 32) (initia
         initial.files.matchesFlags descriptor ((initial.registers .rsi).setWidth 32) flags = true ∧
         final = { ((initial.writeRegister .rax flags).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           (returned = 0xfffffffffffffff7#64 ↔ initial.files.descriptors descriptor = none)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1882,7 +1881,7 @@ theorem Contract.sysFcntl (address : BitVec 64) (descriptor : BitVec 32) (initia
   · next ok => exact .inl ⟨choice.rcx, choice.r11, choice.returned, ok, rfl⟩
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, and_assoc] using failed, rfl⟩
+        by simpa using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
 
 theorem Contract.sysFadvise64 (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
@@ -1896,7 +1895,7 @@ theorem Contract.sysFadvise64 (address : BitVec 64) (descriptor : BitVec 32) (in
           (initial.registers .r10).setWidth 32 ≤ 5#32) ∧
         final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) }) ∨
-      (∃ rcx r11 returned, (0xfffffffffffff001#64 ≤ returned ∧ returned ≠ 0xffffffffffffffda#64 ∧
+      (∃ rcx r11 returned, (syscallError returned = true ∧
           (returned = 0xfffffffffffffff7#64 ↔ initial.files.descriptors descriptor = none)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
@@ -1915,7 +1914,7 @@ theorem Contract.sysFadvise64 (address : BitVec 64) (descriptor : BitVec 32) (in
   · next ok => exact .inl ⟨choice.rcx, choice.r11, ⟨present, ok.2⟩, rfl⟩
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [syscallError, and_assoc] using failed, rfl⟩
+        by simpa using failed, rfl⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffea#64, by decide, rfl⟩
 
 theorem Contract.sysClockGettime (address : BitVec 64) (initial : MachineState)
