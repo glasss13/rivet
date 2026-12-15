@@ -1,9 +1,27 @@
 module
 public import Rivet.Interpreter.Machine
 public import Rivet.Laws.SimpSet
+public import Rivet.Laws.Memory
 @[expose] public section
 namespace Rivet
 
+/-- To check a path, read through its terminator or the 4096-byte limit, whichever comes first. -/
+theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
+    readPath memory pointer = path ↔
+      (readSlice memory pointer (min (path.length + 1) 4096)).takeWhile (· != 0) = path := by
+  suffices ∀ xs : Path, xs = path ↔ xs.take (path.length + 1) = path by
+    simpa only [readPath, List.take_takeWhile, readSlice, ← List.map_take, List.take_range]
+      using this (readPath memory pointer)
+  intro xs
+  constructor
+  · rintro rfl
+    exact List.take_of_length_le (by omega)
+  · intro h
+    have := congrArg List.length h
+    rw [List.length_take] at this
+    rwa [List.take_of_length_le (by omega)] at h
+
+attribute [rivet] List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2
   FileSystem.readable FileSystem.writable FileSystem.seek
   FileSystem.put FileSystem.setFile FileSystem.setDescriptor
@@ -23,7 +41,7 @@ attribute [rivet] File.unread.eq_1 File.unread.eq_2
     cases h : fs.contents d.file <;> simp [consume, eq, h, setFile, setDescriptor] <;>
       congr 1 <;> funext i <;> split <;> simp_all
 
-@[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := by simp [File.put]
+@[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := rfl
 
 @[rivet] theorem File.put_put (f : File) (p : Nat) (a b : List (Fin 256)) :
     (f.put p a).put (p + a.length) b = f.put p (a ++ b) := by

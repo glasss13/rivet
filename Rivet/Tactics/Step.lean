@@ -58,7 +58,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
 -- tag of the goal where it succeeds.
 meta def syscalls : List (Nat × String × Name × Option Name) :=
   [(0, "read", ``Rivet.Contract.sysRead, some `read), (1, "write", ``Rivet.Contract.sysWrite, some `written),
-    (3, "close", ``Rivet.Contract.sysClose, some `closed),
+    (2, "open", ``Rivet.Contract.sysOpen, some `opened), (3, "close", ``Rivet.Contract.sysClose, some `closed),
     (8, "lseek", ``Rivet.Contract.sysLseek, some `sought), (9, "mmap", ``Rivet.Contract.sysMmap, some `mapped),
     (10, "mprotect", ``Rivet.Contract.sysMprotect, some `reprotected),
     (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped), (12, "brk", ``Rivet.Contract.sysBrk, some `moved),

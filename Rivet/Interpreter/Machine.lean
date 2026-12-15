@@ -46,6 +46,10 @@ def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : Arbitrary
 def syscallError (returned : BitVec 64) : Bool :=
   0xfffffffffffff001#64 ≤ returned && returned != 0xffffffffffffffda#64
 
+-- A path without a terminator in the first PATH_MAX bytes cannot be opened.
+def readPath (memory : Memory) (pointer : BitVec 64) : Path :=
+  (readSlice memory pointer 4096).takeWhile (· != 0)
+
 -- What a successful `write` of `count` bytes may return under Rivet's environment assumptions (no
 -- blocking forever, no `SIGPIPE`/`SIGXFSZ`, and no 0-byte return for `count > 0`): at most `count`
 -- and at most 0x7ffff000 bytes, nonzero unless `count` is zero.
@@ -742,6 +746,25 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         else if choice.returned == 0#64 || (syscallError choice.returned && choice.returned != 0xfffffffffffffff7#64)
           then choice.returned else 0xfffffffffffffffb#64
       { finish returned with files := state.files.setDescriptor fd none }
+    -- Linux open, number 2. O_RDONLY with optional O_LARGEFILE. Any free nonnegative
+    -- descriptor is allowed on success.
+    else if state.registers .rax == 2#64 then
+      let pointer := state.registers .rdi
+      let flags := (state.registers .rsi).setWidth 32
+      let path := readPath state.memory pointer
+      if (flags = 0#32 ∨ flags = 0x8000#32) ∧
+          permits state.kernel Access.readable pointer (min (path.length + 1) 4096) = true then
+        let failed := finish (if syscallError choice.returned then choice.returned else 0xfffffffffffffffe#64)
+        match state.files.names path with
+        | none => failed
+        | some id =>
+          let fd := choice.returned.setWidth 32
+          if path ≠ [] ∧ path.length < 4096 ∧
+              choice.returned < 0x80000000#64 ∧ state.files.descriptors fd = none then
+            { finish choice.returned with
+              files := state.files.setDescriptor fd (some ⟨id, 0, .readOnly⟩) }
+          else failed
+      else { state with status := .fault }
     -- Linux `clock_gettime`, number 228, of a clock Linux always has, 0 to 7 (`CLOCK_REALTIME` to
     -- `CLOCK_BOOTTIME`): some time in the 16-byte `struct timespec` at `rsi`, its nanoseconds below a
     -- second. An unwritable one faults, as for `read`.
