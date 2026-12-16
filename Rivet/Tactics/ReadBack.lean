@@ -18,7 +18,7 @@ meta def diagnostic (message : MessageData) : MetaM MessageData := do
 meta def residual (type : Expr) : MessageData :=
   if let some (_, lhs, rhs) := type.eq? then indentD m!"{lhs} = {rhs}" else indentExpr type
 
-meta def covers (c r : Expr) : MetaM (Option Expr) := do
+meta def covers (scope : Walk) (c r : Expr) : MetaM (Option Expr) := do
   let listed ← listItems (mkApp (mkConst ``Changes.memory) c)
   let regionType := mkConst ``Region
   for (item, index) in listed.zipIdx do
@@ -29,9 +29,9 @@ meta def covers (c r : Expr) : MetaM (Option Expr) := do
       proof ← mkAppOptM ``List.Mem.tail #[regionType, none, before, none, proof]
     let member ← mkExpectedTypeHint proof (← mkAppM ``Membership.mem #[mkApp (mkConst ``Changes.memory) c, item])
     return some (← mkAppM ``Changes.Covers.inside #[member, inside])
-  return none
+  return (← Places.fills? (← scope.places) r (mkRawNatLit 0)).map
+    (mkApp3 (mkConst ``Changes.Covers.of_empty) c r)
 
--- Each store or nested allowance needs a single enclosing region for automatic framing.
 meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr := do
   let history := scope.history
   if memory == start then return ← mkAppOptM ``Changes.Same.refl #[c, memory]
@@ -44,7 +44,7 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
     let some (first, _) := places[0]? | throwError "{← which}is not placed in a region."
     let mut found := none
     for (r, placed) in places do
-      if let some inside ← covers c r then found := some (r, placed, inside); break
+      if let some inside ← covers scope c r then found := some (r, placed, inside); break
     let some (r, placed, inside) := found
       | throwError "{← which}is into `{first}`. Could not find one listed region covering this write."
     let rest ← sameMemory scope c earlier start
@@ -56,7 +56,7 @@ meta partial def sameMemory (scope : Walk) (c memory start : Expr) : MetaM Expr 
     let motive := mkApp (mkConst ``Changes.Covers) c
     let mut missing := none
     for (earlier, inner, kept) in history.keptBy state do
-      match ← allRegions inner motive (covers c) with
+      match ← allRegions inner motive (covers scope c) with
       | .inl proof =>
         return ← mkAppOptM ``Changes.Same.nested #[c, inner, state, earlier, start, kept, ← mkEqRefl (mkConst ``Bool.false), proof,
           ← sameMemory scope c (mkApp (mkConst ``MachineState.memory) earlier) start]

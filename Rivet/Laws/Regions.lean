@@ -34,6 +34,9 @@ theorem Internal.Region.root_has (start : BitVec 64) (length : Nat)
   ⟨Nat.le_of_eq (Internal.Region.root_base ..),
     Nat.le_of_eq (by rw [Internal.Region.root_base, Internal.Region.root_length])⟩
 
+abbrev Region.emptyAt (pointer : BitVec 64) : Region :=
+  Internal.Region.root pointer 0 (Nat.le_of_lt pointer.isLt)
+
 @[no_expose] def Region.«at» (r : Region) (pointer : BitVec 64) (length : Nat)
     (placed : r.Has pointer length := by rivet_known) : Region :=
   { base := pointer.toNat, length, fits := placed.fits }
@@ -203,6 +206,9 @@ theorem Kernel.All.inside {kernel : Kernel} {a b : Region} {test : Access → Bo
   simp only [Region.Contains, Region.Inside] at *
   omega
 
+theorem Kernel.All.of_empty {kernel : Kernel} {r : Region} {test : Access → Bool} (empty : r.length ≤ 0) :
+    kernel.All r test := fun _ inside => absurd inside.1 (by have := inside.2; omega)
+
 theorem Kernel.All.weaken {kernel : Kernel} {r : Region} {test weaker : Access → Bool} (holds : kernel.All r test)
     (implies : [Access.unmapped, .protNone, .readOnly, .readExec, .readWrite].all (fun a => !test a || weaker a) = true) :
     kernel.All r weaker := by
@@ -325,10 +331,14 @@ def Changes.Same (c : Changes) (later earlier : Memory) : Prop :=
   ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) → later address = earlier address
 
 def Changes.Covers (c : Changes) (r : Region) : Prop :=
-  ∃ listed ∈ c.memory, Region.Inside r listed
+  ∀ address, r.Contains address → ∃ listed ∈ c.memory, listed.Contains address
 
 theorem Changes.Covers.inside {c : Changes} {a b : Region} (member : b ∈ c.memory) (inside : Region.Inside a b) :
-    Changes.Covers c a := ⟨b, member, inside⟩
+    Changes.Covers c a :=
+  fun _ within => ⟨b, member, Nat.le_trans inside.1 within.1, Nat.lt_of_lt_of_le within.2 inside.2⟩
+
+theorem Changes.Covers.of_empty {c : Changes} {r : Region} (empty : r.length ≤ 0) : Changes.Covers c r :=
+  fun _ inside => absurd inside.1 (by have := inside.2; omega)
 
 namespace Changes.Same
 
@@ -343,21 +353,20 @@ theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointe
     Changes.Same c later earlier := by
   subst later
   intro address outside
-  obtain ⟨listed, member, low, high⟩ := covers
-  have := outside listed member
-  have := placed.start
-  have := placed.finish
-  unfold Region.Contains at *
-  exact (ite_eq_right (by omega)).trans (rest address outside)
+  have start := placed.start
+  have finish := placed.finish
+  refine (ite_eq_right fun written => ?_).trans (rest address outside)
+  obtain ⟨listed, member, inside⟩ := covers address ⟨by omega, by omega⟩
+  exact outside listed member inside
 
 theorem nested {c inner : Changes} {t u : MachineState} {earlier : Memory} (kept : t.SameExcept u inner)
     (limited : inner.unrestricted = false) (within : ∀ range ∈ inner.memory, Changes.Covers c range) (rest : Changes.Same c u.memory earlier) :
     Changes.Same c t.memory earlier := by
   intro address outside
   refine (kept.sameMemory limited address ?_).trans (rest address outside)
-  intro range member
-  obtain ⟨listed, listedIn, low, high⟩ := within range member
-  exact fun h => outside listed listedIn ⟨Nat.le_trans low h.1, Nat.lt_of_lt_of_le h.2 high⟩
+  intro range member inside
+  obtain ⟨listed, listedIn, contains⟩ := within range member address inside
+  exact outside listed listedIn contains
 
 end Changes.Same
 
@@ -394,7 +403,7 @@ end Offset
 
 theorem Region.Has.cover {r : Region} {pointer inner : BitVec 64} {size less distance : Nat}
     (placed : r.Has pointer size) (place : inner = pointer + BitVec.ofNat 64 distance)
-    (inside : distance + less ≤ size) (positive : 0 < less) : r.Has inner less := by
+    (inside : distance + less ≤ size) (before : distance < size) : r.Has inner less := by
   subst place
   have := r.fits
   have := placed.start

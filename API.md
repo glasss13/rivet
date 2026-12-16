@@ -83,8 +83,12 @@ with the same change list using `last.trans first`.
 - `changes s pre` can use both the starting state and the proof of `requires`.
   List only the bytes that may change. A caller loses facts about the entire
   allowance unless the postcondition restores them.
-- The listed regions form a union. Automatic coverage looks for one enclosing
-  region per store or nested allowance. For a write spanning adjacent regions,
+- Use `Region.emptyAt p` for a zero-byte buffer with no parent. It needs no
+  permissions and allows no changes. `r.Has p 0` still requires `p` to lie
+  inside `r` or at its end.
+- The listed regions form a union. Automatic coverage skips known empty
+  allowances and looks for one enclosing region per remaining store or
+  nested allowance. For a write spanning adjacent regions,
   also list the combined span or supply `Block.done (kept := …)`.
 - Rivet compares literal offsets from a common base. Keep the same base expression
   across contracts. For variable offsets use `h.subrange`. Given `h : r.Has p n`,
