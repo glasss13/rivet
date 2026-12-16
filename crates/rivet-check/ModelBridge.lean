@@ -197,14 +197,29 @@ def evaluate (request : Request) : Outcome := Id.run do
   let stdio := #[bytes request.inputs.stdin, [], []]
   let contents := stdio ++ named.map Prod.snd
   let files : FileSystem := {
+    nextId := contents.size
     names := fun path => (named.findIdx? (·.1 == path)).map (· + stdio.size)
     contents := fun id =>
       if id = 1 && request.inputs.pipeStdout then .stream [] [] else .regular (contents[id]?.getD [])
     descriptors := fun fd =>
-      if fd = 0#32 then some ⟨0, 0, .readOnly⟩
-      else if fd = 1#32 && request.inputs.pipeStdout then some ⟨1, 0, .writeOnly⟩
-      else if fd = 1#32 || fd = 2#32 then some ⟨fd.toNat, 0, .readWrite⟩
-      else none }
+      if fd < 3#32 then
+        let mode : AccessMode := if fd = 0#32 then .readOnly
+          else if fd = 1#32 && request.inputs.pipeStdout then .writeOnly else .readWrite
+        some ⟨fd.toNat, 0, mode⟩
+      else none
+    name_lt := by
+      intro path id h
+      obtain ⟨index, eq, rfl⟩ := Option.map_eq_some_iff.mp h
+      rw [Array.size_append, Array.size_map, Nat.add_comm index]
+      exact Nat.add_lt_add_left (Array.findIdx?_eq_some_iff_findIdx_eq.mp eq).1 _
+    descriptor_lt := by
+      intro fd d h
+      split at h
+      · next lt =>
+        cases h
+        rw [Array.size_append]
+        exact Nat.lt_of_lt_of_le (show fd.toNat < 3 from lt) (Nat.le_add_right stdio.size _)
+      · contradiction }
   let mut current := machine mappings request.startBreak request.startBreak request.tid request.start files
   let mut mismatch := none
   for observed in request.steps, index in [1:request.steps.size + 1] do
@@ -230,6 +245,7 @@ def evaluate (request : Request) : Outcome := Id.run do
     mappings := settled
     current := machine mappings next.kernel.breakStart next.kernel.programBreak next.kernel.tid model next.files
   let contents : File → List Nat
+    | .pipe .. => []
     | .regular bytes | .stream _ bytes => bytes.map (·.val)
   return { mismatch
            stdout := contents (current.files.contents 1)

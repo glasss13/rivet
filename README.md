@@ -28,6 +28,9 @@ What a proof does not cover:
   For read-only `open`, put `--file PATH` before `./prog` for each exact pathname the program uses.
   The checker snapshots regular files before launch. Missing or inaccessible paths can only
   produce an error. Keep the paths and their contents stable during the run.
+- Blocking I/O. For pipes created by `pipe`, a positive read requires queued bytes or a closed
+  writer. A positive write requires an empty pipe, a live reader and at most 4096 bytes.
+  Rivet faults on other cases. External streams assume I/O completes.
 - Signal delivery. Modeled system calls never return `EINTR`.
 - Flags other than ZF, CF, SF and OF, instructions outside the supported subset, and concurrency.
 

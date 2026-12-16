@@ -63,6 +63,7 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
     (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped), (12, "brk", ``Rivet.Contract.sysBrk, some `moved),
     (16, "ioctl", ``Rivet.Contract.sysIoctl, some `ioctl),
     (19, "readv", ``Rivet.Contract.sysReadv, some `read), (20, "writev", ``Rivet.Contract.sysWritev, some `written),
+    (22, "pipe", ``Rivet.Contract.sysPipe, some `created),
     (72, "fcntl", ``Rivet.Contract.sysFcntl, some `flags),
     (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, none),
     (204, "sched_getaffinity", ``Rivet.Contract.sysSchedGetaffinity, some `affinity),

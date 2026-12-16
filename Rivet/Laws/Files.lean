@@ -22,9 +22,10 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
     rwa [List.take_of_length_le (by omega)] at h
 
 attribute [rivet] syscallError List.length_nil List.length_cons
-attribute [rivet] File.unread.eq_1 File.unread.eq_2
+attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
+  FileSystem.readReady FileSystem.writeReady
   FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFlags FileSystem.matchesStat
-  FileSystem.put FileSystem.setFile FileSystem.setDescriptor
+  FileSystem.put
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 
 @[rivet] theorem FileSystem.unread_consume (fs : FileSystem) (fd : BitVec 32) (n : Nat) :
@@ -39,7 +40,7 @@ attribute [rivet] File.unread.eq_1 File.unread.eq_2
   | none => simp [consume, eq]
   | some d =>
     cases h : fs.contents d.file <;> simp [consume, eq, h, setFile, setDescriptor] <;>
-      congr 1 <;> funext i <;> split <;> simp_all
+      congr 1 <;> first | exact Nat.max_eq_left (fs.descriptor_lt _ _ eq) | funext i <;> split <;> simp_all
 
 @[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := rfl
 
@@ -50,7 +51,7 @@ attribute [rivet] File.unread.eq_1 File.unread.eq_2
   by_cases hb : b = []
   · simp [File.put, hb]
   cases f with
-  | stream => simp [File.put, ha, hb]
+  | stream | pipe => simp [File.put, ha, hb]
   | regular bytes =>
     have hp : (bytes.take p ++ List.replicate (p - bytes.length) (0 : Fin 256)).length = p := by
       simp; omega

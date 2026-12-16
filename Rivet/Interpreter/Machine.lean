@@ -51,6 +51,7 @@ def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 6
     match fs.contents d.file with
     | .regular data => regular && (readLittleEndian bytes (buffer + 48#64) 8).toInt == (data.length : Int)
     | .stream .. => !regular
+    | .pipe .. => (readLittleEndian bytes (buffer + 24#64) 4 &&& 0xf000#32) == 0x1000#32
 
 def readPath (memory : Memory) (pointer : BitVec 64) : Path :=
   (readSlice memory pointer 4096).takeWhile (· != 0)
@@ -534,6 +535,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let count := state.registers .rdx
       if !state.files.writable descriptor then
         finish ebadf
+      else if !state.files.writeReady descriptor count.toNat then { state with status := .fault }
       else if permits state.kernel Access.readable buffer count.toNat then
         if writeCount count.toNat choice.returned then
           { finish choice.returned with
@@ -546,6 +548,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let count := state.registers .rdx
       if !state.files.readable descriptor then
         finish ebadf
+      else if !state.files.readReady descriptor count.toNat then { state with status := .fault }
       else if permits state.kernel Access.writable buffer count.toNat then
         let unread := state.files.unread descriptor
         if readCount unread.length count.toNat choice.returned then
@@ -666,7 +669,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       else if count ≤ 1024 && permits state.kernel Access.readable iov (16 * count) &&
           slices.all fun slice => permits state.kernel Access.readable slice.1 slice.2 then
         let total := (slices.map Prod.snd).sum
-        if state.files.writable descriptor && writeCount total choice.returned then
+        if !state.files.writeReady descriptor total then { state with status := .fault }
+        else if state.files.writable descriptor && writeCount total choice.returned then
           { finish choice.returned with
             files := state.files.put descriptor (readSlices state.memory slices choice.returned.toNat) }
         else ioError
@@ -682,7 +686,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           slices.all fun slice => permits state.kernel Access.writable slice.1 slice.2 then
         let total := (slices.map Prod.snd).sum
         let unread := state.files.unread descriptor
-        if state.files.readable descriptor && readCount unread.length total choice.returned then
+        if !state.files.readReady descriptor total then { state with status := .fault }
+        else if state.files.readable descriptor && readCount unread.length total choice.returned then
           let bytes := unread.take choice.returned.toNat
           { finish choice.returned with
             memory := storeSlices state.memory bytes slices
@@ -747,6 +752,19 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         if choice.returned == 0#64 && state.files.matchesStat descriptor buffer choice.bytes then
           { finish 0#64 with memory := state.memory.storeBytes buffer 144 choice.bytes }
         else queryError 0xfffffffffffffffb#64
+      else { state with status := .fault }
+    -- pipe
+    else if state.registers .rax == 22#64 then
+      let buffer := state.registers .rdi
+      let reader := readLittleEndian choice.bytes buffer 4
+      let writer := readLittleEndian choice.bytes (buffer + 4#64) 4
+      if permits state.kernel Access.writable buffer 8 then
+        if choice.returned == 0#64 && reader < 0x80000000#32 && writer < 0x80000000#32 &&
+            reader != writer && (state.files.descriptors reader).isNone && (state.files.descriptors writer).isNone then
+          { finish 0#64 with
+            memory := state.memory.storeBytes buffer 8 choice.bytes
+            files := state.files.newPipe reader writer }
+        else ioError
       else { state with status := .fault }
     -- fcntl supports F_GETFD and F_GETFL.
     else if state.registers .rax == 72#64 then
