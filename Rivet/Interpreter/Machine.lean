@@ -47,18 +47,19 @@ def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 6
   match fs.descriptors fd with
   | none => false
   | some d =>
-    let regular := (readLittleEndian bytes (buffer + 24#64) 4 &&& 0xf000#32) == 0x8000#32
+    let kind := readLittleEndian bytes (buffer + 24#64) 4 &&& 0xf000#32
     match fs.contents d.file with
-    | .regular data => regular && (readLittleEndian bytes (buffer + 48#64) 8).toInt == (data.length : Int)
-    | .stream .. => !regular
-    | .pipe .. => (readLittleEndian bytes (buffer + 24#64) 4 &&& 0xf000#32) == 0x1000#32
+    | .regular data => kind == 0x8000#32 && (readLittleEndian bytes (buffer + 48#64) 8).toInt == (data.length : Int)
+    | .stream .. => kind != 0x8000#32
+    | .pipe .. => kind == 0x1000#32
 
 def readPath (memory : Memory) (pointer : BitVec 64) : Path :=
   (readSlice memory pointer 4096).takeWhile (· != 0)
 
 -- Successful writes make progress on nonempty buffers.
-private def writeCount (count : Nat) (returned : BitVec 64) : Bool :=
-  (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && (count == 0 || returned != 0#64))
+private def writeCount (fs : FileSystem) (fd : BitVec 32) (count : Nat) (returned : BitVec 64) : Bool :=
+  returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && (count == 0 || returned != 0#64) &&
+    decide (fs.isPipe fd = true → returned.toNat = count)
 
 def iovecs (memory : Memory) (iov : BitVec 64) : Nat → List (BitVec 64 × Nat)
   | 0 => []
@@ -537,7 +538,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         finish ebadf
       else if !state.files.writeReady descriptor count.toNat then { state with status := .fault }
       else if permits state.kernel Access.readable buffer count.toNat then
-        if writeCount count.toNat choice.returned then
+        if writeCount state.files descriptor count.toNat choice.returned then
           { finish choice.returned with
             files := state.files.put descriptor (readSlice state.memory buffer choice.returned.toNat) }
         else ioError
@@ -670,7 +671,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           slices.all fun slice => permits state.kernel Access.readable slice.1 slice.2 then
         let total := (slices.map Prod.snd).sum
         if !state.files.writeReady descriptor total then { state with status := .fault }
-        else if state.files.writable descriptor && writeCount total choice.returned then
+        else if state.files.writable descriptor && writeCount state.files descriptor total choice.returned then
           { finish choice.returned with
             files := state.files.put descriptor (readSlices state.memory slices choice.returned.toNat) }
         else ioError
@@ -701,9 +702,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         finish ebadf
       else if whence ≤ 2#32 then
         match state.files.seek descriptor (state.registers .rsi).toInt whence with
-        | some (position, moved) =>
+        | some position =>
           if choice.returned == BitVec.ofNat 64 position then
-            { finish choice.returned with files := state.files.setDescriptor descriptor (some moved) }
+            { finish choice.returned with files := state.files.setPosition descriptor position }
           else ioError
         | none => finish (if syscallError choice.returned then choice.returned else 0xffffffffffffffe3#64)
       else { state with status := .fault }
@@ -724,7 +725,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let returned := if (state.files.descriptors descriptor).isNone then ebadf
         else if choice.returned == 0#64 || (syscallError choice.returned && choice.returned != ebadf)
           then choice.returned else 0xfffffffffffffffb#64
-      { finish returned with files := state.files.setDescriptor descriptor none }
+      { finish returned with files := state.files.close descriptor }
     -- open accepts O_RDONLY with optional O_LARGEFILE and may return any free nonnegative descriptor.
     else if state.registers .rax == 2#64 then
       let pointer := state.registers .rdi
@@ -735,15 +736,15 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let failed := finish (if syscallError choice.returned then choice.returned else 0xfffffffffffffffe#64)
         match state.files.names path with
         | none => failed
-        | some id =>
+        | some _ =>
           let fd := choice.returned.setWidth 32
           if path ≠ [] ∧ path.length < 4096 ∧
               choice.returned < 0x80000000#64 ∧ state.files.descriptors fd = none then
             { finish choice.returned with
-              files := state.files.setDescriptor fd (some ⟨id, 0, .readOnly⟩) }
+              files := state.files.openFile fd path }
           else failed
       else { state with status := .fault }
-    -- fstat leaves metadata other than S_ISREG and regular file size to the kernel.
+    -- fstat
     else if state.registers .rax == 5#64 then
       let buffer := state.registers .rsi
       if state.files.descriptors descriptor = none then
@@ -762,7 +763,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         if choice.returned == 0#64 && reader < 0x80000000#32 && writer < 0x80000000#32 &&
             reader != writer && (state.files.descriptors reader).isNone && (state.files.descriptors writer).isNone then
           { finish 0#64 with
-            memory := state.memory.storeBytes buffer 8 choice.bytes
+            memory := state.memory.storeBytes buffer 8 (littleEndianAt (writer ++ reader) buffer)
             files := state.files.newPipe reader writer }
         else ioError
       else { state with status := .fault }

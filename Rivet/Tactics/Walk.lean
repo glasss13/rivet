@@ -258,7 +258,8 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     -- Expanding a whole file system captures the previous state in its proof fields.
     if sub.isApp &&
         [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names, ``FileSystem.nextId].any sub.isAppOf &&
-        [``FileSystem.consume, ``FileSystem.setFile, ``FileSystem.setDescriptor, ``FileSystem.newPipe].any
+        [``FileSystem.consume, ``FileSystem.put, ``FileSystem.setFile, ``FileSystem.setDescriptor,
+          ``FileSystem.setPosition, ``FileSystem.close, ``FileSystem.openFile, ``FileSystem.newPipe].any
           (sub.getArg! 0).isAppOf then
       if let some fs ← withTransparency .default <| unfoldDefinition? (sub.getArg! 0) then
         return .visit { expr := mkAppN sub.getAppFn (sub.getAppArgs.set! 0 fs) }
