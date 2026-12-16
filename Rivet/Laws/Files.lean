@@ -30,24 +30,24 @@ attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
 
 attribute [rivet low] FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
 
-@[rivet] private theorem pipeReader (reader writer : BitVec 32) :
+@[rivet] theorem Internal.pipeReader (reader writer : BitVec 32) :
     @BitVec.extractLsb' 64 0 32 (writer ++ reader) = reader := BitVec.extractLsb'_append_eq_right
 
-@[rivet] private theorem pipeWriter (reader writer : BitVec 32) :
+@[rivet] theorem Internal.pipeWriter (reader writer : BitVec 32) :
     @BitVec.extractLsb' 64 32 32 (writer ++ reader) = writer := BitVec.extractLsb'_append_eq_left
 
-@[rivet] private theorem put_pipe (reader writer : BitVec 32) (queued out : Path) (position : Nat) :
+@[rivet] theorem Internal.put_pipe (reader writer : BitVec 32) (queued out : Path) (position : Nat) :
     (File.pipe reader writer queued).put position out = .pipe reader writer (queued ++ out) := by
   cases out <;> simp [File.put]
 
-@[rivet] private theorem readReady_zero (fs : FileSystem) (fd : BitVec 32) :
+@[rivet] theorem Internal.readReady_zero (fs : FileSystem) (fd : BitVec 32) :
     fs.readReady fd 0 = true := by
   unfold FileSystem.readReady
   split
   · split <;> rfl
   · rfl
 
-@[rivet] private theorem writeReady_zero (fs : FileSystem) (fd : BitVec 32) :
+@[rivet] theorem Internal.writeReady_zero (fs : FileSystem) (fd : BitVec 32) :
     fs.writeReady fd 0 = true := by
   unfold FileSystem.writeReady
   split
