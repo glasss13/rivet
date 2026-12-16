@@ -744,7 +744,6 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
               files := state.files.openFile fd path }
           else failed
       else { state with status := .fault }
-    -- fstat
     else if state.registers .rax == 5#64 then
       let buffer := state.registers .rsi
       if state.files.descriptors descriptor = none then
@@ -754,7 +753,6 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           { finish 0#64 with memory := state.memory.storeBytes buffer 144 choice.bytes }
         else queryError 0xfffffffffffffffb#64
       else { state with status := .fault }
-    -- pipe
     else if state.registers .rax == 22#64 then
       let buffer := state.registers .rdi
       let reader := readLittleEndian choice.bytes buffer 4

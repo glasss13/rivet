@@ -154,23 +154,22 @@ def isPipe (fs : FileSystem) (fd : BitVec 32) : Bool :=
     | _ => false
   | none => false
 
--- Readiness includes calls that return immediately with a descriptor error.
 def readReady (fs : FileSystem) (fd : BitVec 32) (count : Nat) : Bool :=
   match fs.descriptors fd with
   | some d => match fs.contents d.file with
     | .pipe _ writer queued =>
-      count == 0 || d.access == .writeOnly || !queued.isEmpty ||
-        (fs.descriptors writer).map (·.file) != some d.file
+      let writerClosed := (fs.descriptors writer).map (·.file) != some d.file
+      count == 0 || d.access == .writeOnly || !queued.isEmpty || writerClosed
     | _ => true
   | none => true
 
--- An empty pipe can accept one atomic write of at most PIPE_BUF bytes.
 def writeReady (fs : FileSystem) (fd : BitVec 32) (count : Nat) : Bool :=
   match fs.descriptors fd with
   | some d => match fs.contents d.file with
     | .pipe reader _ queued =>
-      count == 0 || d.access == .readOnly ||
-        queued.isEmpty && count ≤ 4096 && (fs.descriptors reader).map (·.file) == some d.file
+      let pipeBuf := 4096
+      let readerOpen := (fs.descriptors reader).map (·.file) == some d.file
+      count == 0 || d.access == .readOnly || (queued.isEmpty && count ≤ pipeBuf && readerOpen)
     | _ => true
   | none => true
 
