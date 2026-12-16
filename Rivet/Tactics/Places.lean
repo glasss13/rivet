@@ -144,12 +144,11 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
       mkAppM ``Region.Has.subrange #[proof, mkApp (mkConst ``Nat.le_refl) start, finish]
     else do
       let some bytes := bytes? | continue
-      if bytes == 0 then continue
       let some room := (← getNatValue? length) <|> (← getNatValue? (← whnfR length)) | continue
       let some (distance, place) ← between? pointer at_ | continue
-      unless distance + bytes ≤ room do continue
+      unless distance + bytes ≤ room && distance < room do continue
       pure <| mkAppN (mkConst ``Region.Has.cover) #[candidate, at_, pointer, length, size, mkRawNatLit distance,
-        proof, place, leProof (mkRawNatLit (distance + bytes)) length, leProof (mkRawNatLit 1) size]
+        proof, place, leProof (mkRawNatLit (distance + bytes)) length, leProof (mkRawNatLit (distance + 1)) length]
     let args := #[candidate, pointer, size, cover]
     found := found.push (mkAppN (mkConst ``Region.at) args, mkAppN (mkConst ``Region.has_at) args)
   return found
@@ -200,6 +199,8 @@ meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option 
 -- Follow permission updates backwards until one covers the region or a hypothesis implies the test.
 meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : MetaM (Option Expr) := do
   let kernel ← instantiateMVars kernel
+  if let some empty ← fills? known r (mkRawNatLit 0) then
+    return some (mkApp4 (mkConst ``Kernel.All.of_empty) kernel r test empty)
   for (proof, type) in known do
     let_expr Kernel.All other region given := type | continue
     unless ← same other kernel do continue
