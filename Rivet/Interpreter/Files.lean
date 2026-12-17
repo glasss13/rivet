@@ -56,17 +56,22 @@ def writable (fs : FileSystem) (fd : BitVec 32) : Bool :=
   | some ⟨_, _, .writeOnly⟩ | some ⟨_, _, .readWrite⟩ => true
   | _ => false
 
-def matchesFlags (fs : FileSystem) (fd command : BitVec 32) (flags : BitVec 64) : Bool :=
+def matchesFcntl (fs : FileSystem) (fd command arg : BitVec 32) (result : BitVec 64) : Bool :=
   match fs.descriptors fd with
   | none => false
   | some d =>
-    if command == 1#32 then flags ≤ 1#64
-    else
+    if command == 1#32 then result ≤ 1#64
+    else if command == 3#32 then
       let mode := match d.access with
         | .readOnly => 0#64
         | .writeOnly => 1#64
         | .readWrite => 2#64
-      command == 3#32 && flags < 0x80000000#64 && (flags &&& 3#64) == mode
+      result < 0x80000000#64 && (result &&& 3#64) == mode
+    else match fs.contents d.file with
+      | .regular .. => false
+      | .pipe .. | .stream .. =>
+        0#64 < result && result ≤ 0x80000000#64 &&
+          (command == 1032#32 || (command == 1031#32 && arg ≤ result.setWidth 32))
 
 def unread (fs : FileSystem) (fd : BitVec 32) : List (Fin 256) :=
   match fs.descriptors fd with
@@ -163,13 +168,13 @@ def readReady (fs : FileSystem) (fd : BitVec 32) (count : Nat) : Bool :=
     | _ => true
   | none => true
 
-def writeReady (fs : FileSystem) (fd : BitVec 32) (count : Nat) : Bool :=
+def writeReady (fs : FileSystem) (fd : BitVec 32) (count : Nat) (splice : Bool := false) : Bool :=
   match fs.descriptors fd with
   | some d => match fs.contents d.file with
     | .pipe reader _ queued =>
       let pipeBuf := 4096
       let readerOpen := (fs.descriptors reader).map (·.file) == some d.file
-      count == 0 || d.access == .readOnly || (queued.isEmpty && count ≤ pipeBuf && readerOpen)
+      count == 0 || d.access == .readOnly || (queued.isEmpty && readerOpen && (splice || count ≤ pipeBuf))
     | _ => true
   | none => true
 

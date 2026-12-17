@@ -765,13 +765,28 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             files := state.files.newPipe reader writer }
         else ioError
       else { state with status := .fault }
-    -- fcntl supports F_GETFD and F_GETFL.
     else if state.registers .rax == 72#64 then
       let command := (state.registers .rsi).setWidth 32
-      if command = 1#32 ∨ command = 3#32 then
+      let arg := (state.registers .rdx).setWidth 32
+      if command = 1#32 ∨ command = 3#32 ∨ command = 1031#32 ∨ command = 1032#32 then
         if state.files.descriptors descriptor = none then finish ebadf
-        else if state.files.matchesFlags descriptor command choice.returned then finish choice.returned
-        else queryError 0xfffffffffffffffb#64
+        else if state.files.matchesFcntl descriptor command arg choice.returned then finish choice.returned
+        else if syscallError choice.returned &&
+            decide (choice.returned = ebadf → command = 1031#32 ∨ command = 1032#32) then finish choice.returned
+        else finish 0xfffffffffffffffb#64
+      else { state with status := .fault }
+    else if state.registers .rax == 275#64 then
+      let target := (state.registers .rdx).setWidth 32
+      let count := (state.registers .r8).toNat
+      if state.registers .rsi = 0#64 ∧ state.registers .r10 = 0#64 ∧ (state.registers .r9).setWidth 32 = 0#32 ∧
+          (count == 0 || state.files.isPipe descriptor || state.files.isPipe target) ∧
+          state.files.readReady descriptor count ∧ state.files.writeReady target count (splice := true) then
+        let unread := state.files.unread descriptor
+        if (count == 0 || (state.files.readable descriptor && state.files.writable target)) &&
+            readCount unread.length count choice.returned then
+          let n := choice.returned.toNat
+          { finish choice.returned with files := (state.files.consume descriptor n).put target (unread.take n) }
+        else ioError
       else { state with status := .fault }
     -- fadvise64
     else if state.registers .rax == 221#64 then
