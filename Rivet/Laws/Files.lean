@@ -87,4 +87,50 @@ attribute [rivet low] FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
     simp [List.take_append, List.drop_append, List.drop_drop, Nat.add_assoc, List.take_of_length_le,
       List.drop_eq_nil_of_le]
 
+namespace Internal.FileSystem
+variable (fs : FileSystem) (fd : BitVec 32) (n : Nat) (bytes : Path)
+
+@[rivet] theorem consume_preserves :
+    (fs.consume fd n).names = fs.names ∧ (fs.consume fd n).nextId = fs.nextId := by
+  unfold FileSystem.consume
+  split
+  · exact ⟨rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl⟩
+
+@[rivet] theorem put_preserves :
+    (fs.put fd bytes).names = fs.names ∧ (fs.put fd bytes).nextId = fs.nextId := by
+  unfold FileSystem.put
+  split
+  · exact ⟨rfl, rfl⟩
+  · dsimp only; split <;> exact ⟨rfl, rfl⟩
+
+@[rivet] theorem put_nil : fs.put fd [] = fs := by
+  cases eq : fs.descriptors fd with
+  | none => simp [FileSystem.put, eq]
+  | some d =>
+    cases h : fs.contents d.file <;>
+      simp [FileSystem.put, eq, h, FileSystem.setFile, FileSystem.setPosition, FileSystem.setDescriptor] <;>
+      congr 1 <;> funext i <;> split <;> simp_all [File.put_nil]
+
+theorem fields {a b : FileSystem} (h : a = b) :
+    a.nextId = b.nextId ∧ a.names = b.names ∧ a.contents = b.contents ∧ a.descriptors = b.descriptors := by
+  cases h; exact ⟨rfl, rfl, rfl, rfl⟩
+
+@[rivet] abbrev setDescriptor (entry : Option FileDescriptor) (ok : ∀ d, entry = some d → d.file < fs.nextId) :=
+  fields (FileSystem.setDescriptor.eq_def fs fd entry ok)
+@[rivet] abbrev close := fields (FileSystem.close.eq_def fs fd)
+@[rivet] abbrev openFile := fields (FileSystem.openFile.eq_def fs fd bytes)
+@[rivet] abbrev setPosition := fields (FileSystem.setPosition.eq_def fs fd n)
+@[rivet] abbrev setFile (id : FileId) (file : File) := fields (FileSystem.setFile.eq_def fs id file)
+@[rivet] abbrev newPipe (r w : BitVec 32) := fields (FileSystem.newPipe.eq_def fs r w)
+
+@[rivet] abbrev contents_put := congrArg FileSystem.contents (FileSystem.put.eq_def fs fd bytes)
+@[rivet] abbrev descriptors_put := congrArg FileSystem.descriptors (FileSystem.put.eq_def fs fd bytes)
+@[rivet] abbrev contents_consume := congrArg FileSystem.contents (FileSystem.consume.eq_def fs fd n)
+@[rivet] abbrev descriptors_consume := congrArg FileSystem.descriptors (FileSystem.consume.eq_def fs fd n)
+
+@[rivet] theorem descriptor_setPosition (k : BitVec 32) :
+    (fs.setPosition fd n).descriptors k =
+      if k = fd then (fs.descriptors fd).map fun d => { d with position := n } else fs.descriptors k := rfl
+end Internal.FileSystem
 end Rivet
