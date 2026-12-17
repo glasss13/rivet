@@ -91,19 +91,21 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
   setGoals [goal]
   let start ← IO.getNumHeartbeats
   let proved ← IO.mkRef false
-  let attempt := withTheReader Core.Context
-    (fun context => { context.setOptions (maxHeartbeats.set context.options arithBudget) with
-      initHeartbeats := start
-      maxHeartbeats := arithBudget * 1000 })
+  let budget := arithBudget * 1000
+  let attempt := withTheReader Core.Context (fun ctx =>
+    if ctx.maxHeartbeats != 0 && ctx.initHeartbeats + ctx.maxHeartbeats ≤ start + budget then ctx
+    else { ctx.setOptions (maxHeartbeats.set ctx.options arithBudget) with
+      initHeartbeats := start, maxHeartbeats := budget })
     (do evalTactic (← `(tactic| lia +ac)); proved.set true; close)
-  try
-    tryCatchRuntimeEx attempt fun error => do
+  tryCatchRuntimeEx attempt
+    fun error => do
+      Core.checkMaxHeartbeats "rivet_arith"
       if error.isMaxRecDepth then throw error
       let label := if fieldName.isAnonymous then m!"rivet_arith" else m!"rivet_arith, field `{fieldName}`"
       let spent := (← IO.getNumHeartbeats) - start
       let target ← goal.withContext do diagnostic (residual readType)
       -- Lean can report a timeout as an ordinary solver failure.
-      if spent ≥ arithBudget * 1000 then
+      if spent ≥ budget then
         let stage := if ← proved.get then "checking the arithmetic proof" else "solving the arithmetic goal"
         throwError "{label}: reached the {arithBudget}-heartbeat budget while {stage}.{target}\n\
           List fewer facts or prove a smaller lemma. `maxHeartbeats` does not change this budget."
@@ -135,8 +137,6 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
           m!"\nSolver context and generated assumptions follow. An assignment may be spurious.{indentD report}"
         else m!"\nUse `set_option trace.Rivet.diagnostics true` for the solver report."
       throwError "{label}: {reason}{target}{← failureHints goal readType}{facts}{unused}{detail}"
-  finally
-    IO.setNumHeartbeats start
   setGoals others
 
 @[tactic rivetArith] meta def evalRivetArith : Tactic := fun stx => reporting m!"rivet_arith" (arith stx)
