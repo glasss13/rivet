@@ -1,0 +1,17 @@
+{
+  "rivet_revision": "2d9c743e20bc42ed93494749edd872bc5be764c3",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "source": "GNU coreutils 9.12 cat, static musl 1.2.6, non-PIE, stripped",
+  "source_sha256": "84bbbab93db1b5a5ff84f150677aa05234550dd56518125f0c39f91e82276a7b",
+  "elf_sha256": "da8fca28bfdaf19e065789049e8ec61f7b3e2dbbad965508703c2e164457c467",
+  "unstripped_sha256": "5053141053894d329ec9ca6de96d0fb6e1789a4afe28d67d7b72b769ee2d59d4",
+  "imported_image_sha256": "3ef9f9e742bcfdbe20fc046c12073047616b81ad5eced00e55ed3f444dcc45fe",
+  "spec_sha256": "a8f443040a203b601e45160a359cfcf760db42feab6b8083c553fd2f599c3951",
+  "entry": "0x4022ac",
+  "goal": "GnuCat.copies : GnuCat.Copies",
+  "permitted_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ]
+}
