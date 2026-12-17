@@ -255,14 +255,6 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     if sub.isAppOf ``MachineState.files then return ← unchangedFiles w.history sub
     return ← unchangedKernel w.history sub)
   let procs := procs.addCore #[.star] `rivetValue true (.inl fun sub => do
-    let fields := [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names, ``FileSystem.nextId]
-    if sub.isApp && fields.any sub.isAppOf then
-      let files := sub.getArg! 0
-      let updates := [``FileSystem.consume, ``FileSystem.put, ``FileSystem.setFile, ``FileSystem.setDescriptor,
-        ``FileSystem.setPosition, ``FileSystem.close, ``FileSystem.openFile, ``FileSystem.newPipe]
-      if updates.any files.isAppOf then
-        if let some updated ← withTransparency .default <| unfoldDefinition? files then
-          return .visit { expr := mkAppN sub.getAppFn (sub.getAppArgs.set! 0 updated) }
     unless (location? sub).isSome || sub.isAppOfArity ``FileSystem.unread 2 do return .continue
     if sub.hasLooseBVars then return .continue
     let word := sub.isAppOfArity ``readLittleEndian 3
