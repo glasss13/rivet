@@ -414,7 +414,7 @@ end Step
 syntax (name := rivetStep) "rivet_step" (" as " ident)? (" if " ident)? : tactic
 
 private meta def Step.writeTheorems : MetaM SimpTheorems :=
-  #[``MachineState.writeRegister, ``MachineState.writeMemory, ``Width.bits].foldlM SimpTheorems.addDeclToUnfold {}
+  #[``MachineState.writeRegister, ``MachineState.writeMemory].foldlM SimpTheorems.addDeclToUnfold {}
 
 open Step in
 private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named? condition? : Option Name)

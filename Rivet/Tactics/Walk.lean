@@ -327,10 +327,6 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     return .continue)
   let procs := procs.addCore #[.const ``Kernel.setAccess 4, .star, .star, .star, .star] `rivetKernel true (.inl fun sub => do
     let_expr Kernel.setAccess kernel pointer size access := sub | return .continue
-    if let some (earlier, first, firstSize, firstAccess) := kernel.app4? ``Kernel.setAccess then
-      if (← Places.same first pointer) && (← Places.same firstSize size) then
-        let proof := mkApp5 (mkConst ``Kernel.setAccess_overwrite) earlier pointer size firstAccess access
-        return .visit { expr := mkApp4 (mkConst ``Kernel.setAccess) earlier pointer size access, proof? := some proof }
     let known ← w.places
     let test ← Places.equals access
     for (q, placed) in ← w.placements pointer size do
