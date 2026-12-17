@@ -1,10 +1,10 @@
 module
 public import Rivet
-public import Json
-meta import JsonDeriving
+public import Lean.Data.Json
+meta import Lean.Elab.Deriving.FromToJson
 
 @[expose] public section
-open Rivet Json
+open Rivet Lean
 
 instance : FromJson (BitVec width) where
   fromJson? json := do
@@ -260,6 +260,6 @@ def layout (file : ByteArray) : Option Layout :=
 def main : List String → IO Unit
   | [path] => do IO.println (toJson (layout (← IO.FS.readBinFile path))).compress
   | _ => do
-    match (Json.parse (← (← IO.getStdin).getLine)).mapError toString >>= fromJson? with
+    match Json.parse (← (← IO.getStdin).getLine) >>= fromJson? with
     | .ok request => IO.println (toJson (evaluate request)).compress
     | .error message => throw (IO.userError s!"invalid model request: {message}")
