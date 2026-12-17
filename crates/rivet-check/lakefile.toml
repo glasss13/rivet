@@ -6,17 +6,6 @@ defaultTargets = ["model"]
 name = "rivet"
 path = "../.."
 
-[[require]]
-name = "json"
-git = "https://github.com/paulbutcher/lean-json.git"
-rev = "main"
-
-[[require]]
-name = "jsonDeriving"
-git = "https://github.com/paulbutcher/lean-json.git"
-rev = "main"
-subDir = "deriving"
-
 [[lean_exe]]
 name = "model"
 root = "ModelBridge"
