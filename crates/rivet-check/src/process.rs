@@ -432,7 +432,7 @@ pub fn check(
         if let Some(bytes) = exec_bytes(address) {
             let decoded = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode();
             if decoded.mnemonic() == Mnemonic::Syscall {
-                let [rax, _, _, rdx, rsi, rdi, _, _, _, _, r10, ..] = snapshot.registers;
+                let [rax, _, _, rdx, rsi, rdi, _, _, _, r9, r10, ..] = snapshot.registers;
                 let allowed = bytes.starts_with(&[0x0f, 0x05])
                     && match rax {
                         0 | 1 | 3 | 5 | 22 | 218 | 221 | 231 => true,
@@ -448,10 +448,11 @@ pub fn check(
                         12 => true,
                         16 => rsi as u32 == 0x5413,
                         19 | 20 => rdx <= 1024,
-                        72 => matches!(rsi as u32, 1 | 3),
+                        72 => matches!(rsi as u32, 1 | 3 | 1031 | 1032),
                         158 => rdi == 0x1002 && rsi < 0x7ffffffff000,
                         204 => rdi == 0,
                         228 => rdi as u32 <= 7,
+                        275 => rsi == 0 && r10 == 0 && r9 as u32 == 0,
                         _ => false,
                     };
                 if !allowed {

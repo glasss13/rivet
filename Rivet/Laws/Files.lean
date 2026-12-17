@@ -24,7 +24,7 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
 attribute [rivet] syscallError List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
   FileSystem.isPipe
-  FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFlags FileSystem.matchesStat
+  FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFcntl FileSystem.matchesStat
   Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 
@@ -48,7 +48,7 @@ attribute [rivet low] FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
   · rfl
 
 @[rivet] theorem Internal.writeReady_zero (fs : FileSystem) (fd : BitVec 32) :
-    fs.writeReady fd 0 = true := by
+    fs.writeReady fd 0 splice = true := by
   unfold FileSystem.writeReady
   split
   · split <;> rfl

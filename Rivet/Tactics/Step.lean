@@ -64,13 +64,14 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
     (16, "ioctl", ``Rivet.Contract.sysIoctl, some `ioctl),
     (19, "readv", ``Rivet.Contract.sysReadv, some `read), (20, "writev", ``Rivet.Contract.sysWritev, some `written),
     (22, "pipe", ``Rivet.Contract.sysPipe, some `created),
-    (72, "fcntl", ``Rivet.Contract.sysFcntl, some `flags),
+    (72, "fcntl", ``Rivet.Contract.sysFcntl, some `result),
     (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, none),
     (204, "sched_getaffinity", ``Rivet.Contract.sysSchedGetaffinity, some `affinity),
     (218, "set_tid_address", ``Rivet.Contract.sysSetTidAddress, none),
     (221, "fadvise64", ``Rivet.Contract.sysFadvise64, some `advised),
     (228, "clock_gettime", ``Rivet.Contract.sysClockGettime, none),
-    (231, "exit_group", ``Rivet.Contract.sysExitGroup, none)]
+    (231, "exit_group", ``Rivet.Contract.sysExitGroup, none),
+    (275, "splice", ``Rivet.Contract.sysSplice, some `spliced)]
 
 meta def branches : List (Name × String × Name × Name) :=
   [(``Rivet.Contract.jcc, "a conditional jump", `taken, `fallthrough),
