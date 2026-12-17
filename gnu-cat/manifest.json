@@ -1,0 +1,19 @@
+{
+  "rivet_revision": "9e9186d5ccc64364d12ff55e0307d9f133682dde",
+  "lean_toolchain": "leanprover/lean4:v4.37.0",
+  "source": "GNU coreutils 9.12 cat, static musl 1.2.6, non-PIE, stripped",
+  "source_sha256": "84bbbab93db1b5a5ff84f150677aa05234550dd56518125f0c39f91e82276a7b",
+  "elf_sha256": "6203bb65be844f9194909dd456632c78b79323c5ea2570fa83d007b20ed2cc0b",
+  "unstripped_sha256": "79467537622e19e779484701ab64021c8d0f05defd1d493e896a04bf28f6cc42",
+  "imported_image_sha256": "65ac32b22302a5e2f72196501b8a4c509d8da2b0147ace290484ab9924403b66",
+  "spec_sha256": "96806426da88effcdb3dbb97ab2f1a665959ec15df8cea6215d85aa3d00a651a",
+  "entry": "0x4022ac",
+  "goal": "GnuCat.copies : GnuCat.Copies",
+  "permitted_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "link_change": "GNU ld --sort-section=name",
+  "invocation": "cat PATH_1 ... PATH_N (N >= 1, subject to Starts)"
+}
