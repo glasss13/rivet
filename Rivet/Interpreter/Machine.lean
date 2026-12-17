@@ -726,7 +726,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         else if choice.returned == 0#64 || (syscallError choice.returned && choice.returned != ebadf)
           then choice.returned else 0xfffffffffffffffb#64
       { finish returned with files := state.files.close descriptor }
-    -- open accepts O_RDONLY with optional O_LARGEFILE and may return any free nonnegative descriptor.
+    -- open accepts O_RDONLY with optional O_LARGEFILE.
     else if state.registers .rax == 2#64 then
       let pointer := state.registers .rdi
       let flags := (state.registers .rsi).setWidth 32
@@ -739,7 +739,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         | some _ =>
           let fd := choice.returned.setWidth 32
           if path ≠ [] ∧ path.length < 4096 ∧
-              choice.returned < 0x80000000#64 ∧ state.files.descriptors fd = none then
+              choice.returned < 0x80000000#64 ∧ state.files.descriptors fd = none ∧
+              ∀ i < fd.toNat, state.files.descriptors (BitVec.ofNat 32 i) ≠ none then
             { finish choice.returned with
               files := state.files.openFile fd path }
           else failed
