@@ -1799,7 +1799,8 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
     Internal.Reaches initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned id, (initial.files.names path = some id ∧ path ≠ [] ∧ path.length < 4096 ∧
           returned < 0x80000000#64 ∧
-          initial.files.descriptors (returned.setWidth 32) = none) ∧
+          initial.files.descriptors (returned.setWidth 32) = none ∧
+          ∀ i < (returned.setWidth 32).toNat, initial.files.descriptors (BitVec.ofNat 32 i) ≠ none) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.openFile (returned.setWidth 32) path
           status := .running (address + BitVec.ofNat 64 length) }) ∨
