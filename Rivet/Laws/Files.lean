@@ -28,7 +28,7 @@ attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
   Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 
-attribute [rivet low] FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
+attribute [rivet low] FileSystem.distinctRegular.eq_def FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
 
 @[rivet] theorem Internal.pipeReader (reader writer : BitVec 32) :
     @BitVec.extractLsb' 64 0 32 (writer ++ reader) = reader := BitVec.extractLsb'_append_eq_right

@@ -71,7 +71,8 @@ meta def syscalls : List (Nat × String × Name × Option Name) :=
     (221, "fadvise64", ``Rivet.Contract.sysFadvise64, some `advised),
     (228, "clock_gettime", ``Rivet.Contract.sysClockGettime, none),
     (231, "exit_group", ``Rivet.Contract.sysExitGroup, none),
-    (275, "splice", ``Rivet.Contract.sysSplice, some `spliced)]
+    (275, "splice", ``Rivet.Contract.sysSplice, some `spliced),
+    (326, "copy_file_range", ``Rivet.Contract.sysCopyFileRange, some `copied)]
 
 meta def branches : List (Name × String × Name × Name) :=
   [(``Rivet.Contract.jcc, "a conditional jump", `taken, `fallthrough),

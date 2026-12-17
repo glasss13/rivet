@@ -79,8 +79,8 @@ def storeSlices (memory : Memory) (bytes : List (Fin 256)) : List (BitVec 64 × 
     storeSlices (memory.storeBytes buffer length (bytesAt (bytes.take length) buffer memory))
       (bytes.drop length) rest
 
-private def readCount (available count : Nat) (returned : BitVec 64) : Bool :=
-  (returned.toNat ≤ count && returned ≤ 0x7ffff000#64 && returned.toNat ≤ available &&
+private def readCount (available count : Nat) (returned : BitVec 64) (limit := 0x7ffff000#64) : Bool :=
+  (returned.toNat ≤ count && returned ≤ limit && returned.toNat ≤ available &&
     (count == 0 || available == 0 || returned != 0#64))
 
 def mmapFits (size : Nat) (offset base : BitVec 64) : Bool :=
@@ -785,6 +785,18 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let unread := state.files.unread descriptor
         if (count == 0 || (state.files.readable descriptor && state.files.writable target)) &&
             readCount unread.length count choice.returned then
+          let n := choice.returned.toNat
+          { finish choice.returned with files := (state.files.consume descriptor n).put target (unread.take n) }
+        else ioError
+      else { state with status := .fault }
+    else if state.registers .rax == 326#64 then
+      let target := (state.registers .rdx).setWidth 32
+      let count := (state.registers .r8).toNat
+      if state.registers .rsi = 0#64 ∧ state.registers .r10 = 0#64 ∧ (state.registers .r9).setWidth 32 = 0#32 ∧
+          state.files.distinctRegular descriptor target then
+        let unread := state.files.unread descriptor
+        if state.files.readable descriptor && state.files.writable target &&
+            readCount unread.length count choice.returned 0x7fffffffffffffff#64 then
           let n := choice.returned.toNat
           { finish choice.returned with files := (state.files.consume descriptor n).put target (unread.take n) }
         else ioError
