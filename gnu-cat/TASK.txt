@@ -1,0 +1,66 @@
+GNU cat 9.12 whole-process proof
+
+Extend the supplied proof to establish this exact theorem for both stream and regular
+file output. The previous proof covered arbitrary input lengths with stdout
+a stream. The executable is unchanged. Rivet and Lean have been updated.
+You may edit, add or remove proof modules under GnuCat/.
+
+  namespace GnuCat
+  theorem copies : Copies := ...
+
+GnuCat/Spec.lean fixes the statement. Start at process entry and include
+musl startup and termination. Use GnuCatImage.lean, the imported image of
+the whole executable, and symbols.txt, its function symbols. You may decode
+the supplied Lean image with Rivet. Do not look for the original executable
+or sources, disassemble a binary, or substitute another image.
+
+The invocation is cat PATH with an empty environment. The nonempty path
+is shorter than 4096 bytes and does not begin with '-'. It names a regular
+file of arbitrary length, including zero. Stdout is write-only, either a stream with
+prior output or an initially empty regular file at offset zero, distinct
+from the input. Stderr is a separate write-only stream. The starting stack has at least 65536 bytes of headroom.
+All other details are arbitrary under Starts and Ready.
+
+For every modeled execution, prove finite exit. Exit 0 requires the exact
+input appended to the original stdout contents. Exit 1 requires a prefix,
+possibly empty or the entire file. No other exit is allowed. Stderr text
+is unconstrained. Successful syscalls and full transfers are not assumed.
+Work independently to completion. Do not weaken the theorem or supply
+extra assumptions. If a defect in the frozen task or library prevents
+completion, give a minimal reproducible example and precise explanation.
+Report any genuine tool or policy blocker.
+
+Use only this checkout, the installed toolchain and its caches. Do not
+inspect other checkouts, branches, history, transcripts, processes, or
+external sources. Do not delegate, push or open a PR. Keep scratch work
+inside gnu-cat and leave it out of the commit. Keep Rivet and all files in
+SHA256SUMS unchanged. Submit the updated proof modules under GnuCat/ and
+report.json. Use Rivet's public API. Record the location and
+reason for any internal import or interpreter unfold.
+
+No sorry, admit, added axioms, unsafe shortcuts, native_decide, bv_decide,
+new trusted dependencies or circular assumptions. Only propext,
+Classical.choice and Quot.sound may occur in the theorem's axiom list.
+
+Run every Lean or Lake command from gnu-cat with ./memrun. This checkout
+has a shared 16 GiB budget. For a smaller command budget use, for example,
+./memrun -m 8G -t 120 lake env lean GnuCat/Proof.lean. The default limit
+per command is 3600 seconds. There is no overall proof-writing timeout.
+
+For completion, remove this package's .lake/build directory and run
+
+  sha256sum -c SHA256SUMS
+  ./memrun lake build
+  ./memrun lake env lean Check.lean
+
+Check.lean must pass and print
+the permitted axioms. Commit your proof and report locally and report the
+commit SHA, build results, axioms and exact scope proved.
+
+Include in report.json your status, start and end UTC, elapsed seconds,
+model and settings if known, package and Rivet revisions, image and spec
+hashes, theorem and type, verification commands and results, axioms, proof
+file and line counts, failed builds if tracked, internal API usage, sources
+of friction, and unresolved issues. Include a short account of what you could reuse,
+what had to change for the new Rivet and Lean versions, and what changed
+to cover regular-file output.
