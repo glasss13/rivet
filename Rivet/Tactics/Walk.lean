@@ -210,13 +210,12 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
     if stop.isSome then return (memory, none, stop)
   return (memory, none, none)
 
-private meta partial def Walk.concreteRead? (w : Walk) (word : Bool) (memory address size : Expr) :
+private meta partial def Walk.concreteRead? (w : Walk) (memory address size : Expr) :
     MetaM (Option (Expr × Expr)) := do
   let some ⟨64, addrVal⟩ ← getBitVecValue? address | return none
   let some n ← getNatValue? size | return none
-  unless n ≤ 64 do return none
+  unless n ≤ Internal.xmmBytes do return none
   let finish (bytes : Array Nat) (listExpr sliceProof : Expr) : MetaM (Expr × Expr) := do
-    if !word then return (listExpr, sliceProof)
     let bvExpr := toExpr (BitVec.ofNat (8 * n) (bytes.foldr (fun b acc => b + 256 * acc) 0))
     return (bvExpr, mkAppN (mkConst ``Internal.readLittleEndian_of_readSlice)
       #[memory, address, size, listExpr, sliceProof, bvExpr, ← mkEqRefl bvExpr])
@@ -320,17 +319,13 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
       return .visit { expr := right.expr, proof? := some proof }
     if sub.isAppOfArity ``FileSystem.unread 2 then
       if let some value ← withTransparency .default <| unfoldDefinition? sub then return .visit { expr := value }
-    if word || sub.isAppOfArity ``readSlice 3 then
+    if word then
       let #[memory, address, size] := sub.getAppArgs | unreachable!
-      if let some (value, proof) ← w.concreteRead? word memory address size then
+      if let some (value, proof) ← w.concreteRead? memory address size then
         return .visit { expr := value, proof? := some proof }
     return .continue)
   let procs := procs.addCore #[.const ``Kernel.setAccess 4, .star, .star, .star, .star] `rivetKernel true (.inl fun sub => do
     let_expr Kernel.setAccess kernel pointer size access := sub | return .continue
-    if let some (earlier, first, firstSize, firstAccess) := kernel.app4? ``Kernel.setAccess then
-      if (← Places.same first pointer) && (← Places.same firstSize size) then
-        let proof := mkApp5 (mkConst ``Kernel.setAccess_overwrite) earlier pointer size firstAccess access
-        return .visit { expr := mkApp4 (mkConst ``Kernel.setAccess) earlier pointer size access, proof? := some proof }
     let known ← w.places
     let test ← Places.equals access
     for (q, placed) in ← w.placements pointer size do

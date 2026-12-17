@@ -249,7 +249,7 @@ theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : B
 theorem Kernel.All.setBreak {kernel : Kernel} {r : Region} {test : Access → Bool} {target : BitVec 64}
     (holds : kernel.All r test) : (kernel.setBreak target).All r test := holds
 
-theorem Kernel.setAccess_overwrite (kernel : Kernel) (pointer : BitVec 64) (size : Nat) (first second : Access) :
+@[rivet] theorem Kernel.setAccess_overwrite (kernel : Kernel) (pointer : BitVec 64) (size : Nat) (first second : Access) :
     (kernel.setAccess pointer size first).setAccess pointer size second = kernel.setAccess pointer size second := by
   simp only [Kernel.setAccess]
   congr 1

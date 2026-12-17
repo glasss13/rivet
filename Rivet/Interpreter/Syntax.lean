@@ -82,6 +82,8 @@ inductive Xmm where
   | xmm8 | xmm9 | xmm10 | xmm11 | xmm12 | xmm13 | xmm14 | xmm15
   deriving DecidableEq
 
+abbrev Internal.xmmBytes : Nat := 16
+
 inductive XmmOp where
   | xorps | punpcklbw | pshufd (order : BitVec 8) | pshuflw (order : BitVec 8)
   deriving DecidableEq

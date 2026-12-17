@@ -234,17 +234,17 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   | .loadXmm aligned destination source =>
     let address := source.evaluate state.registers
     if aligned && address.toNat % 16 != 0 then { state with status := .fault }
-    else if permits state.kernel Access.readable address 16 then
-      let value := readLittleEndian state.memory address 16
+    else if permits state.kernel Access.readable address Internal.xmmBytes then
+      let value := readLittleEndian state.memory address Internal.xmmBytes
       next nextAddress { state with
         xmmRegisters := fun register => if register = destination then value else state.xmmRegisters register }
     else { state with status := .fault }
   | .storeXmm aligned destination source =>
     let address := destination.evaluate state.registers
     if aligned && address.toNat % 16 != 0 then { state with status := .fault }
-    else if permits state.kernel Access.writable address 16 then
+    else if permits state.kernel Access.writable address Internal.xmmBytes then
       let value := state.xmmRegisters source
-      next nextAddress { state with memory := state.memory.storeBytes address 16 (littleEndianAt value address) }
+      next nextAddress { state with memory := state.memory.storeBytes address Internal.xmmBytes (littleEndianAt value address) }
     else { state with status := .fault }
   | .binary operation destination source => state.binary operation destination source nextAddress
   | .shift operation destination count =>
