@@ -22,23 +22,50 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
     rwa [List.take_of_length_le (by omega)] at h
 
 attribute [rivet] syscallError List.length_nil List.length_cons
-attribute [rivet] File.unread.eq_1 File.unread.eq_2
+attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
+  FileSystem.isPipe
   FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFlags FileSystem.matchesStat
-  FileSystem.put FileSystem.setFile FileSystem.setDescriptor
+  Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
+
+attribute [rivet low] FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
+
+@[rivet] theorem Internal.pipeReader (reader writer : BitVec 32) :
+    @BitVec.extractLsb' 64 0 32 (writer ++ reader) = reader := BitVec.extractLsb'_append_eq_right
+
+@[rivet] theorem Internal.pipeWriter (reader writer : BitVec 32) :
+    @BitVec.extractLsb' 64 32 32 (writer ++ reader) = writer := BitVec.extractLsb'_append_eq_left
+
+@[rivet] theorem Internal.put_pipe (reader writer : BitVec 32) (queued out : Path) (position : Nat) :
+    (File.pipe reader writer queued).put position out = .pipe reader writer (queued ++ out) := by
+  cases out <;> simp [File.put]
+
+@[rivet] theorem Internal.readReady_zero (fs : FileSystem) (fd : BitVec 32) :
+    fs.readReady fd 0 = true := by
+  unfold FileSystem.readReady
+  split
+  · split <;> rfl
+  · rfl
+
+@[rivet] theorem Internal.writeReady_zero (fs : FileSystem) (fd : BitVec 32) :
+    fs.writeReady fd 0 = true := by
+  unfold FileSystem.writeReady
+  split
+  · split <;> rfl
+  · rfl
 
 @[rivet] theorem FileSystem.unread_consume (fs : FileSystem) (fd : BitVec 32) (n : Nat) :
     (fs.consume fd n).unread fd = (fs.unread fd).drop n := by
   cases eq : fs.descriptors fd with
   | none => simp [consume, unread, eq]
   | some d =>
-    cases h : fs.contents d.file <;> simp [consume, unread, eq, setFile, setDescriptor, h, File.unread]
+    cases h : fs.contents d.file <;> simp [consume, unread, eq, setFile, setPosition, setDescriptor, h, File.unread]
 
 @[rivet] theorem FileSystem.consume_zero (fs : FileSystem) (fd : BitVec 32) : fs.consume fd 0 = fs := by
   cases eq : fs.descriptors fd with
   | none => simp [consume, eq]
   | some d =>
-    cases h : fs.contents d.file <;> simp [consume, eq, h, setFile, setDescriptor] <;>
+    cases h : fs.contents d.file <;> simp [consume, eq, h, setFile, setPosition, setDescriptor] <;>
       congr 1 <;> funext i <;> split <;> simp_all
 
 @[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := rfl
@@ -50,7 +77,7 @@ attribute [rivet] File.unread.eq_1 File.unread.eq_2
   by_cases hb : b = []
   · simp [File.put, hb]
   cases f with
-  | stream => simp [File.put, ha, hb]
+  | stream | pipe => simp [File.put, ha, hb]
   | regular bytes =>
     have hp : (bytes.take p ++ List.replicate (p - bytes.length) (0 : Fin 256)).length = p := by
       simp; omega

@@ -1203,12 +1203,14 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 1#64)
     (named : (initial.registers .rdi).setWidth 32 = descriptor)
-    (readable : permits initial.kernel Access.readable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
+    (readable : permits initial.kernel Access.readable (initial.registers .rsi) (initial.registers .rdx).toNat = true)
+    (ready : initial.files.writeReady descriptor (initial.registers .rdx).toNat = true) :
     let buffer := initial.registers .rsi
     let count := initial.registers .rdx
     Internal.Reaches initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
-        (initial.files.writable descriptor = true ∧ returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ (count = 0#64 ∨ returned ≠ 0#64)) ∧
+        (initial.files.writable descriptor = true ∧ returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧
+          (count = 0#64 ∨ returned ≠ 0#64) ∧ (initial.files.isPipe descriptor = true → returned = count)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.put descriptor (readSlice initial.memory buffer returned.toNat)
           status := .running (address + BitVec.ofNat 64 length) }) ∨
@@ -1223,14 +1225,15 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
   intro choice
   rw [one fetched location choice]
   subst named
-  simp only [stepOp, number, readable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  simp only [stepOp, number, ready, Bool.not_true, readable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
   by_cases access : initial.files.writable ((initial.registers .rdi).setWidth 32) = true
   case neg => exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by simp [access] <;> decide, by simp [access]⟩
   simp only [access, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
-    simpa [access, writeCount, and_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
+    simp only [writeCount, Bool.and_eq_true, decide_eq_true_eq] at ok
+    simpa [access, and_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
         by simpa [access] using failed, rfl⟩
@@ -1242,7 +1245,8 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 0#64)
     (named : (initial.registers .rdi).setWidth 32 = descriptor)
-    (writable : permits initial.kernel Access.writable (initial.registers .rsi) (initial.registers .rdx).toNat = true) :
+    (writable : permits initial.kernel Access.writable (initial.registers .rsi) (initial.registers .rdx).toNat = true)
+    (ready : initial.files.readReady descriptor (initial.registers .rdx).toNat = true) :
     let buffer := initial.registers .rsi
     let count := initial.registers .rdx
     let unread := initial.files.unread descriptor
@@ -1272,7 +1276,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
   intro choice
   rw [one fetched location choice]
   subst named
-  simp only [stepOp, number, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  simp only [stepOp, number, ready, Bool.not_true, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
   by_cases access : initial.files.readable ((initial.registers .rdi).setWidth 32) = true
   case neg => exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by simp [access] <;> decide, by simp [access]⟩
   simp only [access, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -1532,12 +1536,15 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
     (table : permits initial.kernel Access.readable (initial.registers .rsi)
       (16 * (initial.registers .rdx).toNat) = true)
     (buffers : ((iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat).all fun slice =>
-      permits initial.kernel Access.readable slice.1 slice.2) = true) :
+      permits initial.kernel Access.readable slice.1 slice.2) = true)
+    (ready : initial.files.writeReady descriptor
+      ((iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat).map Prod.snd).sum = true) :
     let slices := iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat
     let total := (slices.map Prod.snd).sum
     Internal.Reaches initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
-        (initial.files.writable descriptor = true ∧ returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧ (total = 0 ∨ returned ≠ 0#64)) ∧
+        (initial.files.writable descriptor = true ∧ returned.toNat ≤ total ∧ returned ≤ 0x7ffff000#64 ∧
+          (total = 0 ∨ returned ≠ 0#64) ∧ (initial.files.isPipe descriptor = true → returned.toNat = total)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           files := initial.files.put descriptor (readSlices initial.memory slices returned.toNat)
           status := .running (address + BitVec.ofNat 64 length) }) ∨
@@ -1553,7 +1560,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
   rw [one fetched location choice]
   subst file
   have small : decide ((initial.registers .rdx).toNat ≤ 1024) = true := decide_eq_true count
-  simp only [stepOp, number, small, table, buffers, next, BitVec.reduceBEq, Bool.false_eq_true,
+  simp only [stepOp, number, ready, Bool.not_true, small, table, buffers, next, BitVec.reduceBEq, Bool.false_eq_true,
     Bool.and_self, ↓reduceIte]
   by_cases access : (initial.files.descriptors ((initial.registers .rdi).setWidth 32)).isSome = true
   case neg => exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by simp [access] <;> decide, by simp [access]⟩
@@ -1563,7 +1570,8 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
   split
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
-    simpa [writeCount, and_assoc] using ok
+    simp only [writeCount, Bool.and_eq_true, decide_eq_true_eq] at ok
+    simpa [and_assoc] using ok
   · split
     · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
         by simpa [access] using failed, rfl⟩
@@ -1610,7 +1618,9 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
     (table : permits initial.kernel Access.readable (initial.registers .rsi)
       (16 * (initial.registers .rdx).toNat) = true)
     (buffers : ((iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat).all fun slice =>
-      permits initial.kernel Access.writable slice.1 slice.2) = true) :
+      permits initial.kernel Access.writable slice.1 slice.2) = true)
+    (ready : initial.files.readReady descriptor
+      ((iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat).map Prod.snd).sum = true) :
     let slices := iovecs initial.memory (initial.registers .rsi) (initial.registers .rdx).toNat
     let total := (slices.map Prod.snd).sum
     let unread := initial.files.unread descriptor
@@ -1643,7 +1653,7 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
   rw [one fetched location choice]
   subst file
   have small : decide ((initial.registers .rdx).toNat ≤ 1024) = true := decide_eq_true count
-  simp only [stepOp, number, small, table, buffers, next, BitVec.reduceBEq, Bool.false_eq_true,
+  simp only [stepOp, number, ready, Bool.not_true, small, table, buffers, next, BitVec.reduceBEq, Bool.false_eq_true,
     Bool.and_self, ↓reduceIte]
   by_cases access : (initial.files.descriptors ((initial.registers .rdi).setWidth 32)).isSome = true
   case neg => exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by simp [access] <;> decide, by simp [access]⟩
@@ -1667,18 +1677,18 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initia
     (file : (initial.registers .rdi).setWidth 32 = descriptor)
     (whence : (initial.registers .rdx).setWidth 32 ≤ 2#32) :
     Internal.Reaches initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
-      (∃ rcx r11 position moved,
+      (∃ rcx r11 position,
         initial.files.seek descriptor (initial.registers .rsi).toInt ((initial.registers .rdx).setWidth 32) =
-          some (position, moved) ∧
+          some position ∧
         final = { ((initial.writeRegister .rax (BitVec.ofNat 64 position)).writeRegister .rcx rcx).writeRegister .r11 r11 with
-          files := initial.files.setDescriptor descriptor (some moved)
+          files := initial.files.setPosition descriptor position
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, (syscallError returned = true ∧
           ((initial.files.descriptors descriptor).isSome = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
-    rintro _ (⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
+    rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
       exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice
@@ -1689,9 +1699,9 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initia
   case neg => exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by simp [access] <;> decide, by simp [access]⟩
   simp only [access, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
-  next position moved sought =>
+  next position sought =>
     by_cases returned : choice.returned = BitVec.ofNat 64 position
-    · exact .inl ⟨choice.rcx, choice.r11, position, moved, sought, by simp [returned]⟩
+    · exact .inl ⟨choice.rcx, choice.r11, position, sought, by simp [returned]⟩
     by_cases failed : syscallError choice.returned = true
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [returned, failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, by simp [returned, failed]⟩
@@ -1752,12 +1762,12 @@ theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initia
     Internal.Reaches initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11, (initial.files.descriptors descriptor).isSome = true ∧
         final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
-          files := initial.files.setDescriptor descriptor none
+          files := initial.files.close descriptor
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, (syscallError returned = true ∧
           (returned = 0xfffffffffffffff7#64 ↔ initial.files.descriptors descriptor = none)) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
-          files := initial.files.setDescriptor descriptor none
+          files := initial.files.close descriptor
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
     rintro _ (⟨_, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) <;> exact fun code =>
@@ -1791,7 +1801,7 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
           returned < 0x80000000#64 ∧
           initial.files.descriptors (returned.setWidth 32) = none) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
-          files := initial.files.setDescriptor (returned.setWidth 32) (some ⟨id, 0, .readOnly⟩)
+          files := initial.files.openFile (returned.setWidth 32) path
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, syscallError returned = true ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
@@ -1811,6 +1821,45 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
     by_cases failed : syscallError choice.returned = true
     · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [failed]⟩
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffe#64, by decide, by simp [failed]⟩
+
+theorem Contract.sysPipe (address : BitVec 64) (initial : MachineState)
+    {length : Nat}
+    (location : initial.status = .running address)
+    (fetched : InstructionAt initial.code address length .syscall)
+    (number : initial.registers .rax = 22#64)
+    (writable : permits initial.kernel Access.writable (initial.registers .rdi) 8 = true) :
+    let buffer := initial.registers .rdi
+    Internal.Reaches initial { registers := [.rax, .rcx, .r11]
+                               memory := [Internal.Region.written buffer 8]
+                               files := true } (fun final =>
+      (∃ (rcx r11 : BitVec 64) (reader writer : BitVec 32),
+        (reader < 0x80000000#32 ∧ writer < 0x80000000#32 ∧ reader ≠ writer ∧
+          initial.files.descriptors reader = none ∧ initial.files.descriptors writer = none) ∧
+        final = { ((initial.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          memory := initial.memory.storeBytes buffer 8 (littleEndianAt (writer ++ reader) buffer)
+          files := initial.files.newPipe reader writer
+          status := .running (address + BitVec.ofNat 64 length) }) ∨
+      (∃ rcx r11 returned, syscallError returned = true ∧
+        final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          status := .running (address + BitVec.ofNat 64 length) })) := by
+  apply Block.of_step (by
+    rintro _ (⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
+    · exact fun code =>
+        ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
+          (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ out => by simp at out, code⟩
+    · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
+        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+  intro choice
+  rw [one fetched location choice]
+  simp only [stepOp, number, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  split
+  · next ok =>
+    refine .inl ⟨choice.rcx, choice.r11, _, _, ?_, rfl⟩
+    simp [and_assoc] at ok
+    exact ok.2
+  · split
+    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, rfl⟩
+    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
 
 theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) (initial : MachineState)
     {length : Nat}

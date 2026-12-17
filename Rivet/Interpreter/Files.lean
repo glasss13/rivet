@@ -7,6 +7,7 @@ abbrev Path := List (Fin 256)
 
 inductive File where
   | stream (unread written : List (Fin 256))
+  | pipe (reader writer : BitVec 32) (queued : List (Fin 256))
   | regular (bytes : List (Fin 256))
 
 inductive AccessMode where
@@ -23,17 +24,22 @@ structure FileDescriptor where
   deriving DecidableEq
 
 structure FileSystem where
+  nextId : FileId
   names : Path → Option FileId
   contents : FileId → File
   descriptors : BitVec 32 → Option FileDescriptor
+  name_lt : ∀ p id, names p = some id → id < nextId
+  descriptor_lt : ∀ fd d, descriptors fd = some d → d.file < nextId
 
 def File.unread : File → Nat → List (Fin 256)
   | .stream unread _, _ => unread
+  | .pipe _ _ q, _ => q
   | .regular bytes, position => bytes.drop position
 
 def File.put (file : File) (position : Nat) (out : List (Fin 256)) : File :=
   if out.isEmpty then file else match file with
   | .stream unread written => .stream unread (written ++ out)
+  | .pipe r w q => .pipe r w (q ++ out)
   | .regular bytes =>
     .regular (bytes.take position ++ List.replicate (position - bytes.length) 0 ++ out ++
       bytes.drop (position + out.length))
@@ -67,8 +73,30 @@ def unread (fs : FileSystem) (fd : BitVec 32) : List (Fin 256) :=
   | none => []
   | some d => (fs.contents d.file).unread d.position
 
-def setDescriptor (fs : FileSystem) (fd : BitVec 32) (entry : Option FileDescriptor) : FileSystem :=
-  { fs with descriptors := fun other => if other = fd then entry else fs.descriptors other }
+def setDescriptor (fs : FileSystem) (fd : BitVec 32) (entry : Option FileDescriptor)
+    (valid : ∀ d, entry = some d → d.file < fs.nextId) : FileSystem :=
+  { fs with
+    descriptors := fun other => if other = fd then entry else fs.descriptors other
+    descriptor_lt := by
+      intro other d e
+      split at e
+      · exact valid d e
+      · exact fs.descriptor_lt _ _ e }
+
+def close (fs : FileSystem) (fd : BitVec 32) : FileSystem :=
+  fs.setDescriptor fd none (by simp)
+
+def openFile (fs : FileSystem) (fd : BitVec 32) (path : Path) : FileSystem :=
+  fs.setDescriptor fd ((fs.names path).map fun id => ⟨id, 0, .readOnly⟩) (by
+    intro d e
+    obtain ⟨id, found, rfl⟩ := Option.map_eq_some_iff.mp e
+    exact fs.name_lt _ _ found)
+
+def setPosition (fs : FileSystem) (fd : BitVec 32) (position : Nat) : FileSystem :=
+  fs.setDescriptor fd ((fs.descriptors fd).map fun d => { d with position }) (by
+    intro d e
+    obtain ⟨old, found, rfl⟩ := Option.map_eq_some_iff.mp e
+    exact fs.descriptor_lt fd old found)
 
 def setFile (fs : FileSystem) (id : FileId) (file : File) : FileSystem :=
   { fs with contents := fun other => if other = id then file else fs.contents other }
@@ -77,8 +105,9 @@ def consume (fs : FileSystem) (fd : BitVec 32) (n : Nat) : FileSystem :=
   match fs.descriptors fd with
   | none => fs
   | some d => match fs.contents d.file with
+    | .pipe r w q => fs.setFile d.file (.pipe r w (q.drop n))
     | .stream unread written => fs.setFile d.file (.stream (unread.drop n) written)
-    | .regular .. => fs.setDescriptor fd (some { d with position := d.position + n })
+    | .regular .. => fs.setPosition fd (d.position + n)
 
 def put (fs : FileSystem) (fd : BitVec 32) (out : List (Fin 256)) : FileSystem :=
   match fs.descriptors fd with
@@ -87,21 +116,62 @@ def put (fs : FileSystem) (fd : BitVec 32) (out : List (Fin 256)) : FileSystem :
     let file := fs.contents d.file
     let updated := fs.setFile d.file (file.put d.position out)
     match file with
-    | .stream .. => updated
-    | .regular .. => updated.setDescriptor fd (some { d with position := d.position + out.length })
+    | .stream .. | .pipe .. => updated
+    | .regular .. => updated.setPosition fd (d.position + out.length)
 
 -- whence 0, 1 and 2 select SEEK_SET, SEEK_CUR and SEEK_END.
 def seek (fs : FileSystem) (fd : BitVec 32) (offset : Int) (whence : BitVec 32) :
-    Option (Nat × FileDescriptor) :=
+    Option Nat :=
   match fs.descriptors fd with
   | none => none
   | some d => match fs.contents d.file with
-    | .stream .. => none
+    | .stream .. | .pipe .. => none
     | .regular bytes =>
         let target := (if whence = 0#32 then 0 else if whence = 1#32 then d.position else bytes.length) + offset
         if whence ≤ 2#32 ∧ 0 ≤ target ∧ target < 2^63 then
-          some (target.toNat, { d with position := target.toNat })
+          some target.toNat
         else none
+
+def newPipe (fs : FileSystem) (reader writer : BitVec 32) : FileSystem :=
+  { fs with
+    nextId := fs.nextId + 1
+    contents := fun id => if id = fs.nextId then .pipe reader writer [] else fs.contents id
+    descriptors := fun fd =>
+      if fd = reader ∨ fd = writer then
+        some ⟨fs.nextId, 0, if fd = writer then .writeOnly else .readOnly⟩
+      else fs.descriptors fd
+    name_lt := fun _ _ h => Nat.lt_succ_of_lt (fs.name_lt _ _ h)
+    descriptor_lt := by
+      intro fd d h
+      split at h
+      · cases h; exact Nat.lt_succ_self _
+      · exact Nat.lt_succ_of_lt (fs.descriptor_lt _ _ h) }
+
+def isPipe (fs : FileSystem) (fd : BitVec 32) : Bool :=
+  match fs.descriptors fd with
+  | some d => match fs.contents d.file with
+    | .pipe .. => true
+    | _ => false
+  | none => false
+
+def readReady (fs : FileSystem) (fd : BitVec 32) (count : Nat) : Bool :=
+  match fs.descriptors fd with
+  | some d => match fs.contents d.file with
+    | .pipe _ writer queued =>
+      let writerClosed := (fs.descriptors writer).map (·.file) != some d.file
+      count == 0 || d.access == .writeOnly || !queued.isEmpty || writerClosed
+    | _ => true
+  | none => true
+
+def writeReady (fs : FileSystem) (fd : BitVec 32) (count : Nat) : Bool :=
+  match fs.descriptors fd with
+  | some d => match fs.contents d.file with
+    | .pipe reader _ queued =>
+      let pipeBuf := 4096
+      let readerOpen := (fs.descriptors reader).map (·.file) == some d.file
+      count == 0 || d.access == .readOnly || (queued.isEmpty && count ≤ pipeBuf && readerOpen)
+    | _ => true
+  | none => true
 
 end FileSystem
 end Rivet
