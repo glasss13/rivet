@@ -152,6 +152,14 @@ def newPipe (fs : FileSystem) (reader writer : BitVec 32) : FileSystem :=
       · cases h; exact Nat.lt_succ_self _
       · exact Nat.lt_succ_of_lt (fs.descriptor_lt _ _ h) }
 
+def distinctRegular (fs : FileSystem) (source target : BitVec 32) : Bool :=
+  match fs.descriptors source, fs.descriptors target with
+  | some src, some dst =>
+    match fs.contents src.file, fs.contents dst.file with
+    | .regular _, .regular _ => decide (src.file ≠ dst.file)
+    | _, _ => false
+  | _, _ => false
+
 def isPipe (fs : FileSystem) (fd : BitVec 32) : Bool :=
   match fs.descriptors fd with
   | some d => match fs.contents d.file with

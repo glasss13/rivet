@@ -452,7 +452,7 @@ pub fn check(
                         158 => rdi == 0x1002 && rsi < 0x7ffffffff000,
                         204 => rdi == 0,
                         228 => rdi as u32 <= 7,
-                        275 => rsi == 0 && r10 == 0 && r9 as u32 == 0,
+                        275 | 326 => rsi == 0 && r10 == 0 && r9 as u32 == 0,
                         _ => false,
                     };
                 if !allowed {
