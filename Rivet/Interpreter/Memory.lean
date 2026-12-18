@@ -9,10 +9,10 @@ def Memory.storeBytes (memory : Memory) (base : BitVec 64) (length : Nat) (bytes
   fun address =>
     if base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length then bytes address else memory address
 
-@[no_expose, irreducible] def littleEndianAt (value : BitVec n) (address : BitVec 64) : Memory :=
-  fun other => ⟨(value.toNat / 256^(other - address).toNat) % 256, Nat.mod_lt _ (by decide)⟩
+@[irreducible] def littleEndianAt (value : BitVec n) (address : BitVec 64) : Memory :=
+  fun other => ⟨(value.toNat >>> (8 * (other - address).toNat)) % 256, Nat.mod_lt _ (by decide)⟩
 
-@[no_expose, irreducible] def readLittleEndian (memory : Memory) (address : BitVec 64) (size : Nat) : BitVec (8 * size) :=
+@[irreducible] def readLittleEndian (memory : Memory) (address : BitVec 64) (size : Nat) : BitVec (8 * size) :=
   BitVec.ofNat (8 * size) ((List.range size).foldr
     (fun offset value => (memory (address + BitVec.ofNat 64 offset)).val + 256 * value) 0)
 
@@ -20,10 +20,6 @@ def readSlice (memory : Memory) (base : BitVec 64) (length : Nat) : List (Fin 25
   (List.range length).map fun offset => memory (base + BitVec.ofNat 64 offset)
 
 def bytesAt (bytes : List (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
-  fun address => bytes[(address - base).toNat]?.getD (rest address)
-
--- Convert to an array once per read so lookups take constant time.
-def Internal.arrayAt (bytes : Array (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
   fun address => bytes[(address - base).toNat]?.getD (rest address)
 
 inductive Access where

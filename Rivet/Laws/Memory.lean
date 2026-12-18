@@ -95,7 +95,7 @@ theorem readLittleEndian_littleEndianAt {value : BitVec n} {base address : BitVe
   apply BitVec.eq_of_toNat_eq
   simp only [readLittleEndian, BitVec.toNat_ofNat, BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
   rw [foldr_bytes (second := fun index => value.toNat / 256^(offset + index) % 256) (fun index bound => by
-    simp only [littleEndianAt]
+    simp only [littleEndianAt, Nat.shiftRight_eq_div_pow, Nat.pow_mul, show 2 ^ 8 = 256 by rfl]
     congr 3
     bv_omega)]
   rw [foldr_littleEndian, Nat.pow_mul, Nat.pow_mul]
