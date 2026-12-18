@@ -96,7 +96,7 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
     if ctx.maxHeartbeats != 0 && ctx.initHeartbeats + ctx.maxHeartbeats ≤ start + budget then ctx
     else { ctx.setOptions (maxHeartbeats.set ctx.options arithBudget) with
       initHeartbeats := start, maxHeartbeats := budget })
-    (do evalTactic (← `(tactic| lia +ac)); proved.set true; close)
+    (do evalTactic (← `(tactic| lia +ac +verbose)); proved.set true; close)
   tryCatchRuntimeEx attempt
     fun error => do
       Core.checkMaxHeartbeats "rivet_arith"

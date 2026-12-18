@@ -410,6 +410,7 @@ meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := st
     let scope ← index
     let facts := scope.fields
     for (leaf, note) in ← leaves scope work.mvarId! do
+      if ← leaf.isAssigned then continue
       let asked ← leaf.withContext do addMessageContext m!"{← instantiateMVars (← leaf.getType)}"
       let failure ← reporting m!"rivet_known: the part{indentD (note.getD asked)}\nwas not closed" do
         return ← close scope leaf facts note.isSome
