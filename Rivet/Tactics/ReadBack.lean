@@ -23,7 +23,7 @@ meta def covers (scope : Walk) (c r : Expr) : MetaM (Option Expr) := do
   let regionType := mkConst ``Region
   for (item, index) in listed.zipIdx do
     let region ← instantiateMVars item
-    let some inside ← Places.inside? r region | continue
+    let some inside ← Places.inside? r region (← scope.places) | continue
     let mut proof ← mkAppOptM ``List.Mem.head #[regionType, item, ← mkListLit regionType (listed.toList.drop (index + 1))]
     for before in (listed.toList.take index).reverse do
       proof ← mkAppOptM ``List.Mem.tail #[regionType, none, before, none, proof]
@@ -307,7 +307,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       for (proof, part) in facts do
         let some (other, from_, to_) := part.app3? ``Region.Same | continue
         if from_ == earlier && to_ == final then
-          if let some sub ← Places.inside? r other then
+          if let some sub ← Places.inside? r other (← scope.places) then
             next := earlier
             step? := some (mkApp6 (mkConst ``Region.Same.inside) r other earlier final proof sub)
             break
