@@ -66,10 +66,11 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
     else mkFreshUserName (if suffix.isEmpty then `s else `h)
   let call ← instantiateMVars (mkAppN given holes)
   let args := (← whnfR (← inferType call)).getAppArgs
+  let changes ← abstractNestedProofs args[1]! (cache := false)
   let postName ← name "_post"
   let rest ← main.withContext do
     withLocalDeclD (← name "") (mkConst ``MachineState) fun next => do
-    withLocalDeclD (← name "_kept") (mkApp3 (mkConst ``MachineState.SameExcept) next args[0]! args[1]!) fun kept => do
+    withLocalDeclD (← name "_kept") (mkApp3 (mkConst ``MachineState.SameExcept) next args[0]! changes) fun kept => do
     withLocalDeclD postName (args[2]!.beta #[next]) fun post => do
       let target := mkApp4 (mkConst ``Internal.Reaches) goalArgs[0]! goalArgs[1]! goalArgs[2]! next
       let rest ← mkFreshExprSyntheticOpaqueMVar target (← main.getTag)
