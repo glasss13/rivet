@@ -79,6 +79,10 @@ def storeSlices (memory : Memory) (bytes : List (Fin 256)) : List (BitVec 64 × 
     storeSlices (memory.storeBytes buffer length (bytesAt (bytes.take length) buffer memory))
       (bytes.drop length) rest
 
+-- Convert to an array once per read so lookups take constant time.
+private def Internal.arrayAt (bytes : Array (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
+  fun address => bytes[(address - base).toNat]?.getD (rest address)
+
 private def readCount (available count : Nat) (returned : BitVec 64) (limit := 0x7ffff000#64) : Bool :=
   (returned.toNat ≤ count && returned ≤ limit && returned.toNat ≤ available &&
     (count == 0 || available == 0 || returned != 0#64))

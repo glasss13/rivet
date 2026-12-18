@@ -36,7 +36,7 @@ private theorem MachineState.writeOperand64_setWidth (state : MachineState) (ope
         Nat.lt_of_lt_of_le (Nat.mod_lt _ (Nat.pow_pos (by decide))) (by cases width <;> decide)
       unfold littleEndianAt
       apply Fin.ext
-      simp only [BitVec.toNat_setWidth, bits]
+      simp only [BitVec.toNat_setWidth, bits, Nat.shiftRight_eq_div_pow, Nat.pow_mul, show 2 ^ 8 = 256 by rfl]
       rw [Nat.mod_eq_of_lt fits]
       generalize (other - address.evaluate state.registers).toNat = byte at offset ⊢
       obtain ⟨rest, split⟩ : ∃ rest, width.bytes = byte + (rest + 1) := ⟨width.bytes - byte - 1, by omega⟩

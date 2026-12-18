@@ -28,7 +28,10 @@ meta def mentions (e : Expr) (p : FVarId → Bool) : Bool :=
 meta def clearFacts (goal : MVarId) (drop : Array FVarId) : MetaM MVarId := goal.withContext do
   if drop.isEmpty then return goal
   let ctx ← getLCtx
-  if (← goal.getType).hasMVar || ctx.any (fun d => d.type.hasMVar || (d.value? true).any Expr.hasMVar) then
+  if (← instantiateMVars (← goal.getType)).hasMVar || (← ctx.anyM fun d => do
+      if (← instantiateMVars d.type).hasMVar then return true
+      if let some v := d.value? true then return (← instantiateMVars v).hasMVar
+      return false) then
     return (← goal.tryClearMany' drop).1
   return ← goal.cleanup (ctx.getFVarIds.filter (!drop.contains ·)) false
 
