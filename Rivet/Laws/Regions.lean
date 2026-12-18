@@ -144,11 +144,10 @@ def Region.Inside (inner outer : Region) : Prop :=
 
 theorem Region.Inside.refl (r : Region) : Region.Inside r r := ⟨Nat.le_refl _, Nat.le_refl _⟩
 
-theorem Region.Inside.at (r : Region) (pointer : BitVec 64) (length : Nat) (placed : r.Has pointer length) :
-    Region.Inside (r.at pointer length placed) r := by
-  have := placed.start
-  have := placed.finish
-  simp only [Region.Inside, Region.base_at, Region.length_at]; omega
+theorem Region.Inside.at (r : Region) (p : BitVec 64) (n : Nat) (placed : r.Has p n)
+    (outer : Region) (within : outer.Has p n) : Region.Inside (r.at p n placed) outer := by
+  simp only [Region.Inside, Region.base_at, Region.length_at]
+  exact ⟨within.start, within.finish⟩
 
 theorem Region.Inside.trans {a b c : Region} (first : Region.Inside a b) (second : Region.Inside b c) :
     Region.Inside a c := by

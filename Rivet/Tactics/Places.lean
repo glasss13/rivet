@@ -84,17 +84,36 @@ private meta def compareRanges (a b : Expr) (law : Name) (test : Nat → Nat →
   return some (mkAppN (mkConst law) #[a, b, pointerA, pointerB, startA, mkRawNatLit i, mkRawNatLit j,
     mkRawNatLit n, mkRawNatLit m, baseA, placedA, baseB, placedB, lengthA, lengthB, reflBoolTrue])
 
-meta partial def inside? (a b : Expr) : MetaM (Option Expr) := do
-  if ← same a b then return some (mkApp (mkConst ``Region.Inside.refl) a)
-  if let some args ← at? a then
-    let parent := args[0]!
-    let within := mkAppN (mkConst ``Region.Inside.at) args
-    if ← same parent b then return some within
-    if let some rest ← inside? parent b then
-      return some (mkApp5 (mkConst ``Region.Inside.trans) a parent b within rest)
-  compareRanges a b ``Region.Inside.of_start fun i n j m =>
+private meta def enclosures (known : Array (Expr × Expr)) (r : Expr) : MetaM (Array (Expr × Expr)) := do
+  let mut found := #[(r, mkApp (mkConst ``Region.Inside.refl) r)]
+  let mut i := 0
+  while i < found.size do
+    let (slice, sub) := found[i]!
+    i := i + 1
+    let some args ← at? slice | continue
+    let mut parents := #[(args[0]!, args[3]!)]
+    for (proof, type) in known do
+      let_expr Region.Has outer p n := type | continue
+      if p == args[1]! && n == args[2]! then parents := parents.push (outer, proof)
+    for (outer, proof) in parents do
+      if found.any (·.1 == outer) then continue
+      let inside := mkApp2 (mkAppN (mkConst ``Region.Inside.at) args) outer proof
+      found := found.push (outer, mkApp5 (mkConst ``Region.Inside.trans) r slice outer sub inside)
+  return found
+
+private meta def insideFrom? (a b : Expr) (options : Array (Expr × Expr)) : MetaM (Option Expr) := do
+  let test i n j m :=
     let distance := (i + (2^64 - j)) % 2^64
     distance + n ≤ m && distance < m
+  for (outer, sub) in options do
+    if ← same outer b then return some sub
+    if let some within ← compareRanges outer b ``Region.Inside.of_start test then
+      return some (mkApp5 (mkConst ``Region.Inside.trans) a outer b sub within)
+  return none
+
+meta def inside? (a b : Expr) (known : Array (Expr × Expr) := #[]) : MetaM (Option Expr) := do
+  if ← same a b then return some (mkApp (mkConst ``Region.Inside.refl) a)
+  insideFrom? a b (← enclosures known a)
 
 meta def ownPlaces (regions : Array Expr) : MetaM (Array (Expr × Expr)) := do
   let mut found : Array (Expr × Expr) := #[]
@@ -123,7 +142,6 @@ meta def fills? (known : Array (Expr × Expr)) (r size : Expr) : MetaM (Option E
       return some (mkApp3 (mkConst ``Nat.le_of_eq) whole size proof)
   return none
 
--- Each placement gives the exact slice. `inside?` can follow its parent.
 meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Array (Expr × Expr)) := do
   let pointer ← instantiateMVars pointer
   let size ← instantiateMVars size
@@ -154,16 +172,16 @@ meta def places (known : Array (Expr × Expr)) (pointer size : Expr) : MetaM (Ar
   return found
 
 meta def insideSlice? (known : Array (Expr × Expr)) (r slice : Expr) : MetaM (Option Expr) := do
-  if let some proof ← inside? r slice then return some proof
+  if let some proof ← inside? r slice known then return some proof
   let_expr Region.at parent pointer size placed := slice | return none
-  let some sub ← inside? r parent | return none
+  let some sub ← inside? r parent known | return none
   let some fills ← fills? known parent size | return none
   return some (mkApp7 (mkConst ``Region.Inside.at_of_full_length) r parent pointer size placed fills sub)
 
 meta def has? (known : Array (Expr × Expr)) (r pointer size : Expr) : MetaM (Option Expr) := do
   let r ← instantiateMVars r
   for (region, proof) in ← places (known ++ (← ownPlaces #[r])) pointer size do
-    if let some inside ← inside? region r then
+    if let some inside ← inside? region r known then
       return some (mkApp6 (mkConst ``Region.Has.inside) region r pointer size proof inside)
   return none
 
@@ -183,17 +201,24 @@ meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option 
     n ≤ distance && distance + m ≤ 2^64
   if let some proof ← compareRanges r other ``Region.Apart.of_start test then
     return some proof
+  let left ← enclosures known r
+  let right ← enclosures known other
   for (proof, type) in known do
     let_expr Region.Apart first second := type | continue
     for (a, b, flip) in [(first, second, false), (second, first, true)] do
-      let some left ← inside? r a | continue
-      let some right ← inside? other b | continue
+      let some firstInside ← insideFrom? r a left | continue
+      let some secondInside ← insideFrom? other b right | continue
       let apart := if flip then mkApp3 (mkConst ``Region.Apart.symm) first second proof else proof
-      return some (mkApp7 (mkConst ``Region.Apart.inside) r other a b apart left right)
+      return some (mkApp7 (mkConst ``Region.Apart.inside) r other a b apart firstInside secondInside)
   for (a, b, flip) in [(r, other, false), (other, r, true)] do
     if let some proof ← fills? known a (mkRawNatLit 0) then
       let apart := mkApp3 (mkConst ``Region.Apart.of_empty) a b proof
       return some (if flip then mkApp3 (mkConst ``Region.Apart.symm) a b apart else apart)
+  for (x, first) in left do
+    for (y, second) in right do
+      if x == r && y == other then continue
+      if let some apart ← compareRanges x y ``Region.Apart.of_start test then
+        return some (mkApp7 (mkConst ``Region.Apart.inside) r other x y apart first second)
   return none
 
 -- Follow permission updates backwards until one covers the region or a hypothesis implies the test.
@@ -204,7 +229,7 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : Me
   for (proof, type) in known do
     let_expr Kernel.All other region given := type | continue
     unless ← same other kernel do continue
-    let some inside ← inside? r region | continue
+    let some inside ← inside? r region known | continue
     let holds := mkApp6 (mkConst ``Kernel.All.inside) kernel r region given proof inside
     if ← same given test then return some holds
     if let some weaker ← decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, r, given, test, holds]) then
