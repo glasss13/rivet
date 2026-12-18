@@ -1,0 +1,19 @@
+{
+  "rivet_revision": "9e9186d5ccc64364d12ff55e0307d9f133682dde",
+  "lean_toolchain": "leanprover/lean4:v4.37.0",
+  "source": "GNU coreutils 9.12 base64, static musl 1.2.6, non-PIE, stripped",
+  "source_sha256": "dbc2f489541fefd297e8ca8bed7b20b44184044b674ce4cd522e1f12fc1fce92",
+  "base64_sha256": "415242710d7f1b2529b1855fd21aceb61dd166f2055e4e7ef025a9dd69215e42",
+  "elf_sha256": "7b4c25c67547b0ff2f4a0935d86551fc048588f047cf442ad36dc5574dac1ca3",
+  "unstripped_sha256": "7cfc76b771e82896b7f34b1ac58af937460499b8e4bbc33e65873ae3471cf85e",
+  "imported_image_sha256": "7b5897821f599c53546593a2d3c65cf0391436b6851a21a93d0be2a5933d4fbb",
+  "spec_sha256": "32290c31d21d4743760d7e19d8aa0495bd615e9d2ea8cbc6732392d3a379ebc2",
+  "entry": "0x4018b6",
+  "goal": "Base64Proof.encodes : Base64Proof.Encodes",
+  "permitted_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "invocation": "base64 (stdin, no options, empty environment)"
+}

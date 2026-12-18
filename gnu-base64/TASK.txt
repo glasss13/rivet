@@ -1,0 +1,67 @@
+GNU coreutils 9.12 base64, default encoder
+
+Prove the following exact theorem in Base64Proof/Proof.lean. You may add
+proof modules under Base64Proof/. Base64Proof/Spec.lean is frozen.
+
+  namespace Base64Proof
+  theorem encodes : Encodes := ...
+
+Start at process entry of the supplied static executable, with argv
+containing just base64 and with an empty environment. Include musl
+startup, all program paths in scope and termination. Base64Image.lean
+is the imported image. symbols.txt lists function addresses. You may
+decode this Lean image with Rivet. Do not seek out another executable,
+disassemble a binary, read external sources or substitute another image.
+
+Ready gives 64 KiB of stack headroom and three distinct streams. Stdin
+has arbitrary finite binary data, including empty input. Stdout and
+stderr may already contain output. Do not assume full transfers, a
+particular resource limit, or that allocation or I/O succeeds.
+
+Encodes is the conjunction of two obligations for all modeled runs.
+
+1. Every run exits finitely. Exit 0 appends exactly encoded input to
+   stdout. Exit 1 appends a prefix of the encoding of some input prefix.
+   A read failure can end a partial group early, so padding matters.
+   The actual encoding includes GNU line wrapping at 76 columns, with
+   a final newline for nonempty input. No other status is allowed.
+2. Every run reaches either correct success or an actual error return
+   at one of the specified sites. This rules out simply exiting 1.
+   FailedCall checks the program counter immediately after a syscall
+   and the raw return value in RAX. The sites in order are mmap,
+   mprotect, readv, read, writev and close. A failed terminal probe
+   or fadvise is insufficient. This second obligation can stop at
+   such an error, but the first still has to prove finite exit.
+
+Use only the assigned checkout, the installed toolchain and its caches.
+Work independently. Do not inspect other checkouts, branches, history,
+transcripts, processes or external sources. Do not delegate, push or
+open a PR. Keep scratch work in this checkout. Leave Rivet, the build
+configuration and all frozen inputs unchanged. Prefer the public API.
+Document any use of Rivet internals or interpreter unfolds.
+
+No sorry, admit, added axioms, unsafe shortcuts, native_decide,
+bv_decide, new trusted dependencies or circular assumptions. Only
+propext, Classical.choice and Quot.sound may occur in the axiom list.
+If the statement is false or blocked, present a precise reproducible
+demonstration. Do not weaken it.
+
+Run every Lake and Lean command from gnu-base64 through ./memrun.
+The checkout shares a 16 GiB memory budget. For a smaller command
+budget use ./memrun -m 8G -t 120 lake env lean Base64Proof/Proof.lean.
+The default per-command timeout is 3600 seconds. There is no overall
+proof-writing deadline.
+
+For completion remove only this package's .lake/build and run
+
+  sha256sum -c SHA256SUMS
+  ./memrun lake build
+  ./memrun lake env lean Check.lean
+
+Commit your proof modules and report.json locally. Report the commit,
+exact scope, checks, axioms and any unresolved issues. Include in
+report.json start and end UTC, elapsed seconds, model and settings if
+known, package and Rivet revisions, image and spec hashes, theorem
+and type, verification results, proof file and line counts, failed
+builds if tracked, internal API usage and friction. Explain how the
+two guarantees relate and where most of the effort went.

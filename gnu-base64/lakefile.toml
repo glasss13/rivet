@@ -1,0 +1,10 @@
+name = "gnubase64"
+version = "0.1.0"
+defaultTargets = ["Base64Proof"]
+[[require]]
+name = "rivet"
+path = ".."
+[[lean_lib]]
+name = "Base64Image"
+[[lean_lib]]
+name = "Base64Proof"
