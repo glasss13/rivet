@@ -1,6 +1,7 @@
 module
 public import Rivet.Laws.Instructions
 public import Rivet.Machine.Read
+public import Rivet.Machine.Time
 public import Rivet.Machine.Descriptor
 @[expose] public section
 namespace Rivet.Internal
@@ -267,6 +268,75 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     · refine .inr ⟨rcx,r11,r,error,?_⟩
       simp only [r, bad, Bool.not_true, Bool.false_eq_true, ↓reduceIte, FileSystem.put_nil]
       rfl
+
+theorem _root_.Rivet.Syscall.clock_gettime (pc : BitVec 64) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (number : s.registers .rax = 228#64)
+    (clock : (s.registers .rdi).setWidth 32 ≤ 7#32)
+    (nonzero : s.registers .rsi ≠ 0#64)
+    (writable : permits s.kernel Access.writable (s.registers .rsi) 16) :
+    let time := s.registers .rsi
+    Reaches s { registers := [.rax,.rcx,.r11], memory := [Rivet.Internal.Region.written time 16] } (fun final =>
+      ∃ rcx r11 bytes, (readLittleEndian bytes (time + 8#64) 8).toNat < 1000000000 ∧
+        final = { ((s.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          memory := s.memory.storeBytes time 16 bytes
+          status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
+  intro time
+  refine Syscall.prove location fetched decoded low ?_
+  intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
+  have gpr : u.gpr = (a.gpr.set .rcx rcx).set .r11 r11 := congrArg (fun z : Visible => z.gpr) entry
+  have lowTime : time.toNat ≤ taskSize := by
+    have ok := (permits_iff.mp writable).2 time (Nat.le_refl _) (by unfold time; omega)
+    apply Nat.le_of_lt
+    apply m.low
+    cases e : s.kernel.access time <;> simp [e,Access.writable,Access.readable] at ok ⊢
+  let id := Param.int.truncate (u.gpr.get .rdi)
+  refine time_wp (clock := id) (start := time) (m.system.passes _)
+    (by rw [gpr]; exact (m.regs .rax (by decide)).trans number)
+    (by rw [gpr]; change (a.gpr.get (reg .rdi)).setWidth 32 ≤ _; rwa [m.regs .rdi (by decide)])
+    rfl (by rw [gpr]; exact m.regs .rsi (by decide)) nonzero lowTime idle m.system.active
+    (m.bytes (k := .write) writable) (by simp [stream,readSlice])
+    trivial (fun _ _ => ⟨rfl,.inr rfl⟩) (fun _ _ => ⟨_,rfl,trivial⟩) ?_
+  intro reply fs fs' path accepted data out result len bound
+  refine ⟨trivial,?_⟩
+  let bytes := bytesAt (data.map BitVec.toFin) time s.memory
+  let t := { ((s.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
+    memory := s.memory.storeBytes time 16 bytes
+    status := .running (pc + BitVec.ofNat 64 bs.length) }
+  let after := v.answered 0 (timeRequest id) reply
+  suffices h : p.After x (visible (returned u 0#64))
+      {after with mem := v.kernel.space.store v.mem time.toNat data} by
+    obtain ⟨y,step,there⟩ := h
+    exact fun _ => .inl ⟨y,step,{plain with},idle,there⟩
+  have conv : (data.map BitVec.toFin).map BitVec.ofFin = data := by
+    rw [List.map_map]
+    exact List.map_id _
+  apply k
+  refine ⟨t,?_,?_,rcx,r11,bytes,?_,rfl⟩
+  · have vis : visible (returned u 0#64) = {visible u with toIntRegs := (visible u).set .rax 0#64} := rfl
+    rw [vis,entry]
+    have updated := m.toFlat.receive writable (data.map BitVec.toFin) (by simp [len])
+    rw [conv] at updated
+    refine ⟨⟨updated.apart,updated.low,updated.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
+    · intro g ne
+      cases g <;> first | rfl | contradiction | exact m.regs _ ne
+    · simp only [t,after,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
+        List.foldl_nil,timeRequest,updateFiles]
+      exact m.files
+  · have kept := storeKept 16 writable bytes
+    refine ⟨?_,kept.2,kept.3,kept.4,fun _ _ => rfl,kept.6⟩
+    intro _ g ne
+    simp at ne
+    simp [t,MachineState.writeRegister,ne]
+  · have encoded := read_bytes bytes (time + 8#64) (n := 8) (by decide)
+    have eq : stream bytes (time + 8#64) 8 = (data.drop 8).take 8 := by
+      simp only [bytes,stream,readSlice_bytesAt (base := time) (address := time + 8#64) (size := 8) 8 rfl (by decide),List.length_map,len,
+        List.drop_eq_nil_of_le (show (readSlice s.memory (time + 8#64) 8).length ≤ 16-8 by simp [readSlice]),List.append_nil,List.map_take,List.map_drop,conv]
+    rw [eq] at encoded
+    unfold u64At at bound
+    rw [encoded,ofBytes_toBytes (n := 8)] at bound
+    exact bound
 
 theorem _root_.Rivet.Syscall.read (pc : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
