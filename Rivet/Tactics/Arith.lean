@@ -1,4 +1,5 @@
 module
+public import Rivet.Laws.Arithmetic
 public import Rivet.Tactics.ReadBack
 public section
 namespace Rivet.Internal
@@ -75,8 +76,8 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
   let outerType ← goal.withContext do instantiateMVars (← goal.getType)
   let close : TacticM Unit := outer.withContext do
     outer.assign (← mkAuxTheorem outerType (← instantiateMVars (mkMVar outer)) (zetaDelta := true))
-  let msb ← `(Lean.Parser.Tactic.simpLemma| BitVec.msb_eq_decide)
-  let scope ← Walk.make goal (except := given) (extra := #[msb])
+  let simplifications ← `(Lean.Parser.Tactic.simpLemma| rivet_arith_simp)
+  let scope ← Walk.make goal (except := given) (extra := #[simplifications])
   let some read ← scope.readBack goal given | close; setGoals others; return
   goal := read
   let readType ← goal.withContext do instantiateMVars (← goal.getType)

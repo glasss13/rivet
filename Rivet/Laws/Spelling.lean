@@ -7,16 +7,21 @@ public meta import Lean.Meta.Sym.LitValues
 @[expose] public section
 namespace Rivet.Internal
 
-attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq
-  BitVec.xor_self BitVec.and_self BitVec.sub_self BitVec.setWidth_zero BitVec.sub_zero
-  BitVec.zero_add BitVec.one_mul BitVec.mul_one BitVec.lt_irrefl
-  and_self or_false false_or or_true true_or and_true true_and and_false false_and
-  not_true_eq_false not_false_eq_true eq_self
-  Bool.false_eq_true Bool.true_eq_false
-  decide_eq_true_eq decide_eq_false_iff_not beq_iff_eq beq_eq_false_iff_ne ne_eq Classical.not_not
-  Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true Bool.and_true BitVec.not_lt BitVec.not_le
-  true_implies false_implies Nat.add_zero
-  List.all_nil List.all_cons List.map_nil List.map_cons List.sum_nil List.sum_cons
+section Identities
+
+attribute [rivet] Nat.add_zero
+attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq BitVec.setWidth_zero
+  BitVec.extractLsb'_eq_self BitVec.ushiftRight_zero BitVec.shiftLeft_zero
+  BitVec.xor_self BitVec.and_self BitVec.sub_self BitVec.sub_zero
+  BitVec.zero_add BitVec.add_zero BitVec.one_mul BitVec.mul_one
+
+attribute [rivet] and_self or_false false_or or_true true_or and_true true_and and_false false_and
+  not_true_eq_false not_false_eq_true eq_self true_implies false_implies Classical.not_not
+  Bool.false_eq_true Bool.true_eq_false Bool.not_true Bool.not_false
+  Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true Bool.and_true
+  decide_eq_true_eq decide_eq_false_iff_not beq_iff_eq beq_eq_false_iff_ne ne_eq
+
+attribute [rivet] List.all_nil List.all_cons List.map_nil List.map_cons List.sum_nil List.sum_cons
 
 -- Unfolding constructor arguments can recurse through large arithmetic expressions.
 simproc [rivet] distinctConstructors (_ = _) := fun e => do
@@ -26,6 +31,10 @@ simproc [rivet] distinctConstructors (_ = _) := fun e => do
   if left.name == right.name then return .continue
   reduceCtorEq e
 simproc ↓ [rivet] decidedIte (ite _ _ _) := reduceIte
+
+end Identities
+
+section LiteralEvaluation
 
 dsimproc [rivet] natAdd ((_ + _ : Nat)) := Nat.reduceAdd
 dsimproc [rivet] natSub ((_ - _ : Nat)) := Nat.reduceSub
@@ -45,6 +54,7 @@ simproc [rivet] natEq ((_ : Nat) = _) := fun e => do
   let_expr Eq _ x y := e | return .continue
   let (some x, some y) := (← Lean.Meta.getNatValue? x, ← Lean.Meta.getNatValue? y) | return .continue
   Lean.Meta.Simp.evalPropStep e (x = y)
+
 attribute [rivet] Int.cast_ofNat_Int
 dsimproc [rivet] intAdd ((_ + _ : Int)) := Int.reduceAdd
 dsimproc [rivet] intSub ((_ - _ : Int)) := Int.reduceSub
@@ -57,6 +67,7 @@ dsimproc [rivet] intPow ((_ ^ _ : Int)) := Int.reducePow
 dsimproc [rivet] intToNat (Int.toNat _) := Int.reduceToNat
 simproc [rivet] intLe ((_ : Int) ≤ _) := Int.reduceLE
 simproc [rivet] intLt ((_ : Int) < _) := Int.reduceLT
+
 dsimproc [rivet] wordOfNat (BitVec.ofNat _ _) := BitVec.reduceOfNat
 dsimproc [rivet] wordAdd ((_ + _ : BitVec _)) := BitVec.reduceAdd
 dsimproc [rivet] wordSub ((_ - _ : BitVec _)) := BitVec.reduceSub
@@ -115,15 +126,13 @@ dsimproc [rivet] boolAnd (_ && _) := boolBin Bool.and
 dsimproc [rivet] boolOr (_ || _) := boolBin Bool.or
 dsimproc [rivet] boolBEq ((_ : Bool) == _) := boolBin (· == ·)
 dsimproc [rivet] boolBNe ((_ : Bool) != _) := boolBin (· != ·)
-attribute [rivet] Bool.not_true Bool.not_false
 
-attribute [rivet] BitVec.extractLsb'_eq_self
+end LiteralEvaluation
 
-attribute [rivet] BitVec.ushiftRight_zero BitVec.shiftLeft_zero
+section Displacements
 
 -- Rewrite negative displacements as subtraction before wordNeg folds the literal.
 attribute [rivet] BitVec.ofInt_ofNat BitVec.ofInt_neg BitVec.add_neg_eq_sub
-  BitVec.add_zero
 
 @[rivet ↓] theorem add_ofInt_neg (x : BitVec w) (n : Int) :
     x + BitVec.ofInt w (-n) = x - BitVec.ofInt w n := by
@@ -139,6 +148,35 @@ attribute [rivet] BitVec.ofInt_ofNat BitVec.ofInt_neg BitVec.add_neg_eq_sub
   rw [← Int.neg_ofNat_succ, BitVec.ofInt_neg, BitVec.sub_eq_add_neg, BitVec.neg_neg, BitVec.ofInt_natCast]
 @[rivet ↓] theorem add_neg_sub (x y : BitVec w) : x + -y = x - y :=
   BitVec.add_neg_eq_sub
+
+@[rivet] theorem sub_ofNat_sub_ofNat (x : BitVec w) (a b : Nat) :
+    x - BitVec.ofNat w a - BitVec.ofNat w b = x - BitVec.ofNat w (a + b) := by
+  rw [BitVec.sub_sub, BitVec.ofNat_add_ofNat]
+@[rivet] theorem add_ofNat_add_ofNat (x : BitVec w) (a b : Nat) :
+    x + BitVec.ofNat w a + BitVec.ofNat w b = x + BitVec.ofNat w (a + b) := by
+  rw [BitVec.add_assoc, BitVec.ofNat_add_ofNat]
+@[rivet] theorem add_ofNat_sub_ofNat_of_le (x : BitVec w) {a b : Nat} (le : b ≤ a) :
+    x + BitVec.ofNat w a - BitVec.ofNat w b = x + BitVec.ofNat w (a - b) := by
+  rw [← Nat.sub_add_cancel le, ← BitVec.ofNat_add_ofNat, ← BitVec.add_assoc, BitVec.add_sub_cancel,
+    Nat.add_sub_cancel]
+@[rivet] theorem add_ofNat_sub_ofNat_of_ge (x : BitVec w) {a b : Nat} (ge : a ≤ b) :
+    x + BitVec.ofNat w a - BitVec.ofNat w b = x - BitVec.ofNat w (b - a) := by
+  rw [← Nat.sub_add_cancel ge, ← BitVec.ofNat_add_ofNat, Nat.add_sub_cancel]
+  grind
+@[rivet] theorem sub_ofNat_add_ofNat_of_le (x : BitVec w) {a b : Nat} (le : b ≤ a) :
+    x - BitVec.ofNat w a + BitVec.ofNat w b = x - BitVec.ofNat w (a - b) := by
+  rw [← Nat.sub_add_cancel le, ← BitVec.ofNat_add_ofNat, Nat.add_sub_cancel]
+  grind
+@[rivet] theorem sub_ofNat_add_ofNat_of_ge (x : BitVec w) {a b : Nat} (ge : a ≤ b) :
+    x - BitVec.ofNat w a + BitVec.ofNat w b = x + BitVec.ofNat w (b - a) := by
+  rw [← Nat.sub_add_cancel ge, ← BitVec.ofNat_add_ofNat, Nat.add_sub_cancel]
+  grind
+
+end Displacements
+
+section Comparisons
+
+attribute [rivet] BitVec.lt_irrefl BitVec.not_lt BitVec.not_le
 
 @[rivet] theorem le_and_ne_iff_lt {a b : BitVec w} : (b ≤ a ∧ ¬a = b) ↔ b < a := by
   bv_omega
@@ -185,28 +223,9 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
     (y.toInt ≤ c ∧ ¬x = y) ↔ y.toInt < c := by
   subst value; exact toInt_le_and_ne_iff_lt
 
-@[rivet] theorem sub_ofNat_sub_ofNat (x : BitVec w) (a b : Nat) :
-    x - BitVec.ofNat w a - BitVec.ofNat w b = x - BitVec.ofNat w (a + b) := by
-  rw [BitVec.sub_sub, BitVec.ofNat_add_ofNat]
-@[rivet] theorem add_ofNat_add_ofNat (x : BitVec w) (a b : Nat) :
-    x + BitVec.ofNat w a + BitVec.ofNat w b = x + BitVec.ofNat w (a + b) := by
-  rw [BitVec.add_assoc, BitVec.ofNat_add_ofNat]
-@[rivet] theorem add_ofNat_sub_ofNat_of_le (x : BitVec w) {a b : Nat} (le : b ≤ a) :
-    x + BitVec.ofNat w a - BitVec.ofNat w b = x + BitVec.ofNat w (a - b) := by
-  rw [← Nat.sub_add_cancel le, ← BitVec.ofNat_add_ofNat, ← BitVec.add_assoc, BitVec.add_sub_cancel,
-    Nat.add_sub_cancel]
-@[rivet] theorem add_ofNat_sub_ofNat_of_ge (x : BitVec w) {a b : Nat} (ge : a ≤ b) :
-    x + BitVec.ofNat w a - BitVec.ofNat w b = x - BitVec.ofNat w (b - a) := by
-  rw [← Nat.sub_add_cancel ge, ← BitVec.ofNat_add_ofNat, Nat.add_sub_cancel]
-  grind
-@[rivet] theorem sub_ofNat_add_ofNat_of_le (x : BitVec w) {a b : Nat} (le : b ≤ a) :
-    x - BitVec.ofNat w a + BitVec.ofNat w b = x - BitVec.ofNat w (a - b) := by
-  rw [← Nat.sub_add_cancel le, ← BitVec.ofNat_add_ofNat, Nat.add_sub_cancel]
-  grind
-@[rivet] theorem sub_ofNat_add_ofNat_of_ge (x : BitVec w) {a b : Nat} (ge : a ≤ b) :
-    x - BitVec.ofNat w a + BitVec.ofNat w b = x + BitVec.ofNat w (b - a) := by
-  rw [← Nat.sub_add_cancel ge, ← BitVec.ofNat_add_ofNat, Nat.add_sub_cancel]
-  grind
+end Comparisons
+
+section PartialRegisters
 
 @[rivet] theorem read_low_byte (register : BitVec 64) (value : BitVec 8) :
     (register &&& 0xffffffffffffff00#64 ||| value.setWidth 64).setWidth 8 = value := by
@@ -232,5 +251,7 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
     exact this i size
   simp only [BitVec.getElem_or, BitVec.getElem_and, mask, BitVec.getElem_setWidth]
   by_cases high : 16 ≤ i <;> simp [high, BitVec.getLsbD_of_ge]
+
+end PartialRegisters
 
 end Rivet.Internal
