@@ -93,7 +93,8 @@ inductive Program.Steps (x : σ) (a : Visible) (v : View interface State) : Prop
       (computes : ∀ onFault j saved,
         let s : WpEnv := ⟨h, v.kernel.space, f, onFault, ⟨h.cfg.cpu j, saved⟩⟩
         Ordinary h saved → visible saved.user = a → s.Restarts ⟨saved, v.mem, false⟩ →
-        (∀ mem, p.At x a {v with mem} → s.Restarts ⟨saved,mem,false⟩) →
+        (∀ flags mem, p.At x {a with flags} {v with mem} →
+          s.Restarts ⟨{saved with flags},mem,false⟩) →
         Visible.updates s insn {a with rip := next} ⟨saved, v.mem, false⟩ fun b m =>
           p.After x b { v with mem := m }) : Steps x a v
   | call {bytes : List Byte} {next : U64}

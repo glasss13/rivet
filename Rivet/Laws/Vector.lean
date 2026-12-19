@@ -239,14 +239,14 @@ theorem Contract.storeXmm (pc : U64) (alignment : Insn.Alignment) (lane : Insn.L
       orig.code.congr (fun _ u _ _ ok => out u (fun h => (good u ok).2 (writes u h)))
     refine .compute (insn := .simdMove (.movStore alignment lane .legacy d.address (xmmIndex src)))
       (next := pc + BitVec.ofNat 64 bs.length) ⟨code,orig.low,orig.decodes,orig.next,orig.inSubset⟩ ?_
-    intro f j saved env o _ _ retry r ord now
+    intro f j saved env o initial _ retry r ord now
     have regsv := congrArg Visible.toIntRegs now
     have vec : r.vec = b.vec := congrArg Visible.vec now
     have ptr := Displacement.effective (env := env.env) m valid r regsv
     have bound := writeLow m.toFlat 16 writable
     obtain ⟨old,held,size⟩ := refresh room mem
     have restart : ∀ mem', Outside loc mem mem' → env.Restarts ⟨saved,mem',false⟩ :=
-      fun mem' h => retry _ (again _ _ ⟨rfl,mem',fun i ni => (h i ni).trans (out i ni),rfl⟩)
+      fun mem' h => retry saved.flags mem' (again _ _ ⟨by rw [← initial]; rfl,mem',fun i ni => (h i ni).trans (out i ni),rfl⟩)
     refine .bind (.done (sseEnabled ord) (.bind (.done (alignedMove ord (d.flat r) ptr lane.size aligned)
       (.bind (.done rfl ?_)))))
     refine .bind (.done rfl (.bind (.done rfl (.bind (.done ptr ?_)))))
