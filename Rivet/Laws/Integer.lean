@@ -6,13 +6,11 @@ open X86 X86.User X86.User.Linux X86.User.WpEnv
 set_option maxHeartbeats 1800000
 set_option maxRecDepth 4096
 
-@[rivet] def flags {n} (op : Insn.AluOp) (x y z : Bits n) : Bool × Bool :=
-  match op with
-  | .add => ((Insn.addFlags x y z defaultFlags).cf, (Insn.addFlags x y z defaultFlags).of)
-  | .sub => ((Insn.subFlags x y z defaultFlags).cf, (Insn.subFlags x y z defaultFlags).of)
-  | _ => (false,false)
+@[rivet] def aluFlags {n} (op : Insn.AluOp) (x y z : Bits n) : Flags :=
+  match op.flags x y z with
+  | .exact set | .leaving set .. => set defaultFlags
 
-attribute [rivet] Insn.AluOp.apply
+attribute [rivet] Insn.AluOp.apply Insn.AluOp.flags Insn.logicFlags
 
 attribute [rivet] Size32Up.bits Size32Up.size Size.bits
 
@@ -24,8 +22,8 @@ theorem computes_alu {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : InstrSt
     (k : let x := (a.gpr.get (reg g)).setWidth w.bits
          let y := (src.read (fun r => a.gpr.get (reg r))).setWidth w.bits
          let z := op.apply x y
-         ∀ f : Flags, f.zf = (z == 0#w.bits) → f.cf = (flags op x y z).1 →
-           f.sf = Bits.msb z → f.of = (flags op x y z).2 →
+         ∀ f : Flags, f.zf = (z == 0#w.bits) → f.cf = (aluFlags op x y z).cf →
+           f.sf = Bits.msb z → f.of = (aluFlags op x y z).of →
            Q {a.set (reg g) (z.setWidth 64) with flags := f} state.mem) :
     env.Computes (arith w op g src) a state Q := by
   rintro r _ rfl
@@ -41,8 +39,8 @@ theorem computes_alu {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : InstrSt
   all_goals cases w <;> cases src <;> refine ⟨trivial, fun free _ => ?_⟩
   all_goals cases free
   all_goals first
-    | exact ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩
-    | exact ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩⟩
+    | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩ <;> rfl
+    | refine ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
 
 theorem Contract.alu (pc : BitVec 64) (w : Size32Up) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -53,7 +51,7 @@ theorem Contract.alu (pc : BitVec 64) (w : Size32Up) (op : Insn.AluOp) (g : Rive
     let z := op.apply x y
     Reaches s {registers := [g]} (· = { s.writeRegister g (z.setWidth 64) with
       status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := z == 0#w.bits,
-      signFlag := Bits.msb z, carryFlag := (flags op x y z).1, overflowFlag := (flags op x y z).2 }) := by
+      signFlag := Bits.msb z, carryFlag := (aluFlags op x y z).cf, overflowFlag := (aluFlags op x y z).of }) := by
   intro x y z
   refine one location fetched decoded low ?_ ?_
   · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
@@ -73,12 +71,7 @@ attribute [rivet] Insn.ShiftOp.apply Insn.PlainShift.op Insn.ShiftOp.carry Insn.
     Bits.field n 0 k = (n.setWidth k).toNat := by
   simp [Bits.field, Bits.slice, Bits.zext]
 
-@[rivet] def shiftOverflow {m} (op : Insn.PlainShift) (count : Nat) (x z : Bits m) (old free : Bool) :=
-  if count == 0 then old else if count == 1 then
-    match op with
-    | .sar => free
-    | _ => Bits.msb x != Bits.msb z
-  else free
+attribute [rivet] Insn.movedFlags
 
 def shift (w : Size32Up) (op : Insn.PlainShift) (g : Rivet.Reg) (n : BitVec 8) : Instr :=
   .shift (.shift op.op w.size (.inPlace (.reg (.low (reg g)))) (.imm n) .set)
@@ -91,7 +84,8 @@ theorem computes_shift {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : Instr
          ∀ f : Flags, f.zf = (if count == 0 then a.flags.zf else z == 0#w.bits) →
            f.cf = (if count == 0 then a.flags.cf else op.op.carry x z count) →
            f.sf = (if count == 0 then a.flags.sf else Bits.msb z) →
-           f.of = shiftOverflow op count x z a.flags.of f.of →
+           f.of = (if count == 0 then a.flags.of else if count == 1 then
+             (Insn.movedFlags x z (op.op.carry x z count) a.flags).of else f.of) →
            Q {a.set (reg g) (z.setWidth 64) with flags := f} state.mem) :
     env.Computes (shift w op g n) a state Q := by
   rintro r _ rfl
@@ -115,9 +109,9 @@ theorem computes_shift {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : Instr
     all_goals try refine ⟨trivial,fun loose _ => ?_⟩; cases loose
     all_goals try refine ⟨trivial,fun free _ => ?_⟩; cases free
     all_goals first
-      | exact ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩
-      | exact ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩⟩
-      | exact ⟨trivial, fun _ _ => ⟨trivial,fun _ _ => ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩⟩⟩
+      | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩ <;> rfl
+      | refine ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
+      | refine ⟨trivial, fun _ _ => ⟨trivial,fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩⟩⟩ <;> rfl
 
 theorem Contract.shift (pc : BitVec 64) (w : Size32Up) (op : Insn.PlainShift) (g : Rivet.Reg)
     (n : BitVec 8) (s : MachineState) {bs : List Byte}
@@ -132,7 +126,8 @@ theorem Contract.shift (pc : BitVec 64) (w : Size32Up) (op : Insn.PlainShift) (g
       zeroFlag := if count == 0 then s.zeroFlag else z == 0#w.bits,
       signFlag := if count == 0 then s.signFlag else Bits.msb z,
       carryFlag := if count == 0 then s.carryFlag else op.op.carry x z count,
-      overflowFlag := shiftOverflow op count x z s.overflowFlag free }) := by
+      overflowFlag := if count == 0 then s.overflowFlag else if count == 1 then
+        (Insn.movedFlags x z (op.op.carry x z count) defaultFlags).of else free }) := by
   intro x count z
   refine oneOf location fetched decoded low ?_
   intro X a v m f j saved env o eq restarts r ord now

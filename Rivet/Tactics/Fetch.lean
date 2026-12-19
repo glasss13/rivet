@@ -23,6 +23,7 @@ meta def addressValue? (address : Expr) : MetaM (Option Nat) := do
 meta section
 deriving instance ToExpr for Reg
 deriving instance ToExpr for X86.Insn.Cond
+deriving instance ToExpr for X86.Insn.Scale
 
 def propose (code : Expr) (pc : Nat) : MetaM (Except MessageData (X86.Instr × Expr)) := withTransparency .all do
   let mut bytes := #[]

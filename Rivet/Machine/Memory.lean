@@ -1,5 +1,5 @@
 module
-public import X86Proof.Output
+public import X86User.Abi.Sysno
 @[expose] public section
 namespace Rivet
 
@@ -49,13 +49,10 @@ structure Kernel where
   passes : X86.User.Sysno → Prop := fun _ => False
   inherited : Nat → Prop := fun _ => False
 
-private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) : Nat → Nat → Bool
-  | _, 0 => true
-  | offset, remaining + 1 =>
-    test (kernel.access (base + BitVec.ofNat 64 offset)) && allPermitted kernel test base (offset + 1) remaining
-
-@[no_expose, irreducible] def permits (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) (length : Nat) : Bool :=
-  base.toNat + length ≤ 2^64 && allPermitted kernel test base 0 length
+def permits (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) (length : Nat) : Prop :=
+  base.toNat + length ≤ 2^64 ∧
+    ∀ address : BitVec 64, base.toNat ≤ address.toNat → address.toNat < base.toNat + length →
+      test (kernel.access address) = true
 
 structure Region where
   private mk ::

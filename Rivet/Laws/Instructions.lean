@@ -226,15 +226,11 @@ def Displacement.valid : Displacement → Prop
 
 instance (d : Displacement) : Decidable d.valid := by cases d <;> unfold Displacement.valid <;> infer_instance
 
-@[rivet] def factor : Insn.Scale → U64
-  | .x1 => 1#64
-  | .x2 => 2#64
-  | .x4 => 4#64
-  | .x8 => 8#64
+attribute [rivet] Insn.Scale.shift
 
 @[rivet] def Displacement.pointer (s : MachineState) (base : Rivet.Reg) : Displacement → U64
   | .plain d => s.registers base + d
-  | .indexed i scale d => s.registers base + s.registers i * factor scale + d
+  | .indexed i scale d => s.registers base + s.registers i * (1#64 <<< scale.shift) + d
 
 theorem Displacement.flat (d : Displacement) (base : Rivet.Reg) (r : Regs) :
     Segmentation.longModeBase r (d.address base).seg = 0#64 := by
@@ -251,28 +247,28 @@ theorem Displacement.effective {X s a v base d} (m : Matches X s a v) (rb : base
     rfl
   | indexed i scale d =>
     simp [Insn.effectiveAddress, address, Insn.AddrOrigin.value, Bits.zext, pure, pointer]
-    rw [← m.regs base rb, ← m.regs i valid, ← registers, ← show BitVec.twoPow 64 scale.shift = factor scale by cases scale <;> rfl, ← BitVec.shiftLeft_eq_mul_twoPow]
+    rw [← m.regs base rb, ← m.regs i valid, ← registers, ← BitVec.twoPow_eq, ← BitVec.shiftLeft_eq_mul_twoPow]
     rfl
 
 theorem readLow {s : MachineState} {X v} (flat : Flat X s v) {p : BitVec 64}
     (per : permits s.kernel Access.readable p 8) : p.toNat + 8 ≤ 2 ^ 47 := by
-  obtain ⟨fits,allowed⟩ := Rivet.Internal.permits_iff.mp per
+  have ⟨fits,allowed⟩ := per
   have last : (p + 7#64).toNat = p.toNat + 7 := by bv_omega
   have bound := flat.low _ (allowed (p+7#64) (by omega) (by omega))
   omega
 
 theorem writeLow {s : MachineState} {X v} (flat : Flat X s v) {p : BitVec 64}
     (per : permits s.kernel Access.writable p 8) : p.toNat + 8 ≤ 2 ^ 47 := by
-  obtain ⟨fits,allowed⟩ := Rivet.Internal.permits_iff.mp per
+  have ⟨fits,allowed⟩ := per
   apply readLow flat
-  refine Rivet.Internal.permits_iff.mpr ⟨fits,fun q l u => ?_⟩
+  refine ⟨fits,fun q l u => ?_⟩
   have ok := allowed q l u
   cases e : s.kernel.access q <;> simp [e, Access.writable, Access.readable] at ok ⊢
 
 theorem writeKept {s : MachineState} {p : BitVec 64}
     (per : permits s.kernel Access.writable p 8) (val : U64) :
     (s.writeMemory p val).SameExcept s {memory := [Rivet.Internal.Region.written p 8]} := by
-  obtain ⟨fits, allowed⟩ := Rivet.Internal.permits_iff.mp per
+  have ⟨fits, allowed⟩ := per
   refine ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, ?_, fun _ _ => rfl, fun _ _ => rfl, ?_⟩
   · intro _ q away
     have out := away _ (List.mem_singleton_self _)

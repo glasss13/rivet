@@ -101,12 +101,7 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | _ => throwError unsupported
   let disp (index : Option X86.Insn.Index) (d : BitVec 64) : MetaM Expr := do
     let some i := index | return mkApp (mkConst ``Displacement.plain) (toExpr d)
-    let scale := match i.scale with
-      | .x1 => ``X86.Insn.Scale.x1
-      | .x2 => ``X86.Insn.Scale.x2
-      | .x4 => ``X86.Insn.Scale.x4
-      | .x8 => ``X86.Insn.Scale.x8
-    return mkApp3 (mkConst ``Displacement.indexed) (← gpr i.reg) (mkConst scale) (toExpr d)
+    return mkApp3 (mkConst ``Displacement.indexed) (← gpr i.reg) (toExpr i.scale) (toExpr d)
   match op with
   | .move .nop => return (``Contract.nop, #[])
   | .arithmetic (.cmp .b64 (.reg (.low r) src)) => return (``Contract.cmp, #[← gpr r, ← operand src])
@@ -405,7 +400,7 @@ private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : 
   let walked ← scope.walk asked
   let_expr permits kernel test pointer size := walked.expr
     | throwError "rivet_step: the access `{tag}` of {at_} reads back as{indentExpr walked.expr}"
-  let granted (proof : Expr) := do goal.assign (← mkEqTrans (← walked.getProof) proof)
+  let granted (proof : Expr) := do goal.assign (← mkEqMPR (← walked.getProof' asked) proof)
   if (← getNatValue? size) == some 0 then
     return ← granted (mkApp3 (mkConst ``Internal.permits_zero) kernel test pointer)
   let known ← scope.places
@@ -426,10 +421,9 @@ private meta partial def permitAll (scope : ReadBack.Walk) (pc : Nat) (tag : Nam
   if let some (left, right) := type.and? then
     let (some first, some second) := (← permitAll scope pc tag left, ← permitAll scope pc tag right) | return none
     return mkApp4 (mkConst ``And.intro) left right first second
-  let some (_, asked, granted) := type.eq? | return none
-  unless asked.isAppOfArity ``permits 4 && granted.isConstOf ``Bool.true do return none
+  unless type.isAppOfArity ``permits 4 do return none
   let goal ← mkFreshExprMVar type
-  permit scope pc tag goal.mvarId! asked
+  permit scope pc tag goal.mvarId! type
   return goal
 
 private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : TacticM (Option MVarId) := do
@@ -441,10 +435,8 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
         goal.assign (← mkEqRefl rhs)
         return none
   let (some reduced, _) ← simpTarget goal scope.context scope.reductions | return none
-  let asked ← reduced.withContext do
-    let some (_, lhs, _) := (← instantiateMVars (← reduced.getType)).eq? | return none
-    return if lhs.isAppOfArity ``permits 4 then some lhs else none
-  if let some asked := asked then
+  let asked ← instantiateMVars (← reduced.getType)
+  if asked.isAppOfArity ``permits 4 then
     permit scope pc tag reduced asked
     return none
   let plain (g : MVarId) : TacticM Bool := do

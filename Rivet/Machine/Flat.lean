@@ -87,7 +87,7 @@ variable {X : Context} {s : MachineState} {a : Visible} {v : V} {p : BitVec 64} 
 
 theorem Flat.bytes (h : Flat X s v) {n} (per : permits s.kernel (access k) p n) :
     PointsTo v.kernel.space X.footprint v.mem k p.toNat (stream s.memory p n) := by
-  obtain ⟨fits, allowed⟩ := Rivet.Internal.permits_iff.mp per
+  have ⟨fits, allowed⟩ := per
   constructor
   intro i b hit
   have hi := (List.getElem?_eq_some_iff.mp hit).choose
@@ -116,7 +116,7 @@ theorem Flat.write (h : Flat X s v) (per : permits s.kernel Access.writable p 8)
   rw [Rivet.Memory.storeBytes]
   split
   next inside =>
-    obtain ⟨fits, allowed⟩ := Rivet.Internal.permits_iff.mp per
+    have ⟨fits, allowed⟩ := per
     have w := h.word (k := .write) per
     have after := w.store (bytes := val.toBytes) w h.apart (Nat.le_refl 8)
     rw [length_toBytes, List.drop_eq_nil_of_le (Nat.le_refl 8), List.append_nil] at after

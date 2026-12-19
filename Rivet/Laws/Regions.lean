@@ -207,8 +207,7 @@ theorem Kernel.All.weaken {kernel : Kernel} {r : Region} {test weaker : Access â
   cases h : kernel.access address <;> simp_all
 
 theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access â†’ Bool} {pointer : BitVec 64} {size : Nat}
-    (holds : kernel.All r test) (placed : r.Has pointer size) : permits kernel test pointer size = true := by
-  rw [permits_iff]
+    (holds : kernel.All r test) (placed : r.Has pointer size) : permits kernel test pointer size := by
   have := r.fits
   have := placed.start
   have := placed.finish
