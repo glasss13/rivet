@@ -2,7 +2,7 @@ module
 public import Rivet.Laws.Division
 public import Rivet.Laws.Bits
 public import Rivet.Laws.Operands
-public import Rivet.Laws.Modify
+public import Rivet.Laws.Exchange
 public import Rivet.Laws.Vector
 public import Rivet.Laws.String
 public import Rivet.Laws.Syscalls
@@ -192,8 +192,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .pshuflw => pure ``VectorOp.pshuflw
       | _ => throwError unsupported
     vector (mkApp (mkConst kind) (toExpr (order : BitVec 8))) dst src
-  | .exchange (.cmpxchg sz (.mem .locked addr) (.low src)) =>
-    return (``Contract.cmpxchg, #[mkConst (size sz), ← address addr, ← gpr src])
+  | .exchange (.cmpxchg sz (.mem l addr) (.low src)) =>
+    return (``Contract.cmpxchg, #[mkConst (size sz), lock l, ← address addr, ← gpr src])
   | .stack (.leave .b64) => return (``Contract.leave, #[])
   | .arithmetic (.div sign sz src .set) =>
     return (``Contract.div, #[mkConst (signed sign), mkConst (← wide sz), ← source src])
