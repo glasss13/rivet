@@ -160,6 +160,56 @@ theorem Contract.testMem (pc : BitVec 64) (w : Size) (d : Displacement) (src : I
   intro f df zf n o c
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,zf,c,n,o,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
 
+theorem Contract.pushMem (pc : BitVec 64) (d : Displacement) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.stack (.push .b64 (.mem d.address))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (valid : d.valid)
+    (readable : permits s.kernel Access.readable (d.pointer s (pc + BitVec.ofNat 64 bs.length)) 8)
+    (writable : permits s.kernel Access.writable (s.registers .rsp - 8#64) 8) :
+    let value := readLittleEndian s.memory (d.pointer s (pc + BitVec.ofNat 64 bs.length)) 8
+    let p := s.registers .rsp - 8#64
+    Reaches s {registers := [.rsp], memory := [Rivet.Internal.Region.written p 8]}
+      (· = { (s.writeMemory p .qword value).writeRegister .rsp p with
+        status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
+  intro value p
+  have kept := writeKept 8 writable value
+  refine one location fetched decoded low ⟨?_, kept.2, kept.3, kept.4, kept.5, kept.6⟩ ?_
+  · intro _ r ne
+    simp [MachineState.writeRegister, MachineState.writeMemory, show r ≠ .rsp by simpa using ne]
+  intro X a v m f j saved env o _ rst
+  have room := m.toFlat.word (k := .write) writable
+  have ok := m.toFlat.write (by decide) writable value
+  have addr : a.gpr.get .rsp = p + 8#64 := (m.regs .rsp (by decide)).trans (by unfold p; bv_omega)
+  refine computes_push (value := value) o.user rst (writeLow m.toFlat 8 writable) m.apart addr room rfl ?_ ?_
+  · intro r ord now P k
+    exact readOperand o.user rst ord (d.flat r) (Displacement.effective m valid r now) .b64
+      (readLow m.toFlat readable) (m.word (k := .read) readable) k
+  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
+
+theorem Contract.setccMem (pc : U64) (cc : Insn.Cond) (supported : usesParity cc = false)
+    (d : Displacement) (s : MachineState) {bs : List Byte}
+    (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.bitOps (.setcc cc (.mem d.address))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (valid : d.valid)
+    (writable : permits s.kernel Access.writable (d.pointer s (pc + BitVec.ofNat 64 bs.length)) 1) :
+    let p := d.pointer s (pc + BitVec.ofNat 64 bs.length)
+    let value := Bits.ofBool 8 (cc.holds (branchFlags s))
+    Reaches s {memory := [Rivet.Internal.Region.written p 1]}
+      (· = {s.writeMemory p .byte value with status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
+  intro p value
+  have kept := writeKept 1 writable value
+  refine one location fetched decoded low ⟨kept.1,kept.2,kept.3,kept.4,kept.5,kept.6⟩ ?_
+  intro X a v m f j saved env o _ rst r ord now
+  have ok := m.toFlat.write (by decide) writable value
+  have eq : cc.holds r.flags = cc.holds (branchFlags s) := by
+    rw [show r.flags = a.flags from congrArg IntRegs.flags now]
+    cases cc <;> simp [usesParity, Insn.Cond.holds, branchFlags, m.zf, m.cf, m.ov, m.sf] at supported ⊢
+  refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done (Displacement.effective m valid r now) ?_))))))
+  refine .storeSlot o.user rst (by decide) (writeLow m.toFlat 1 writable) m.apart ord
+    (m.word (k := .write) writable) (by rw [length_toBytes]) (Names.flat (d.flat r)) ⟨rfl,intRegs r.user,rfl,?_⟩
+  rw [eq,now]
+  exact ⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+
 inductive Source
   | reg (g : Rivet.Reg)
   | mem (d : Displacement)

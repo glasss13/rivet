@@ -120,13 +120,14 @@ theorem Contract.movd (pc : U64) (w : Size32Up) (dst : Xmm) (src : Rivet.Reg) (s
   cases w <;> exact xmmWrite k
 
 inductive VectorOp
-  | xorps
+  | xorps | pxor
   | punpcklbw
   | pshufd (order : Byte)
   | pshuflw (order : Byte)
   | copy (alignment : Insn.Alignment) (lane : Insn.Lane)
 
 def VectorOp.instruction (dst src : VReg) : VectorOp → Instr
+  | .pxor => .simdInt (.binary .pxor .b64 (.vec (.legacy dst (.reg src))))
   | .xorps => .simdInt (.floatLogic .xor .single (.legacy dst (.reg src)))
   | .punpcklbw => .simdShuffle (.unpck .low .b8 (.vec (.legacy dst (.reg src))))
   | .pshufd n => .simdShuffle (.shuffle .pshufd (.vec (.legacy dst (.reg src))) n)
@@ -134,6 +135,7 @@ def VectorOp.instruction (dst src : VReg) : VectorOp → Instr
   | .copy alignment lane => .simdMove (.mov alignment lane .legacy dst (.reg src))
 
 @[rivet] def VectorOp.result (x y : Bits 128) : VectorOp → Bits 128
+  | .pxor => Insn.zipLanes 64 (fun a b => a ^^^ b) x y
   | .xorps => Insn.zipLanes 32 (fun a b => a ^^^ b) x y
   | .punpcklbw => Insn.zipLanes 128 (Insn.unpackBlock .low 8) x y
   | .pshufd n => Insn.ShuffleOp.pshufd.apply n y
@@ -157,6 +159,7 @@ theorem Contract.xmm (pc : U64) (op : VectorOp) (dst src : Xmm) (s : MachineStat
   all_goals refine .bind (.done (sseEnabled ord) ?_)
   case copy alignment lane => refine .bind (.done rfl ?_); exact writeLanes128 lane.size k
   all_goals refine .bind (.done rfl (.bind (.done rfl (.bind (.done rfl ?_)))))
+  case pxor => exact writeLanes128 .b64 k
   case xorps => exact writeLanes128 .b32 k
   case punpcklbw => exact writeLanes128 .b8 k
   case pshufd => exact writeLanes128 .b32 k

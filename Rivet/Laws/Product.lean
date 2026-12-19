@@ -66,19 +66,19 @@ theorem Contract.mul (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Source) (
   simp at ne
   simp [MachineState.writeRegister, ne.1, ne.2]
 
-def imul (w : Size32Up) (g : Rivet.Reg) (src : Source) (factor : Option U64) : Instr :=
+def imul (w : Size16Up) (g : Rivet.Reg) (src : Source) (factor : Option U64) : Instr :=
   match factor with
-  | none => .arithmetic (.imul w.embed (.inPlace (reg g)) (src.operand w.embed.size) .set)
-  | some n => .arithmetic (.imulImm w.embed (reg g) (src.operand w.embed.size) (n.setWidth w.embed.bits) .set)
+  | none => .arithmetic (.imul w (.inPlace (reg g)) (src.operand w.size) .set)
+  | some n => .arithmetic (.imulImm w (reg g) (src.operand w.size) (n.setWidth w.bits) .set)
 
 theorem computes_imul {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg} {src : Source}
-    {factor : Option U64} {w : Size32Up} {Q : IntRegs → Contents → Prop}
+    {factor : Option U64} {w : Size16Up} {Q : IntRegs → Contents → Prop}
     {value : Bits w.bits} (read : Reads env a state (src.operand w.size) value)
     (k : let x := value
          let y := (factor.getD (a.gpr.get (reg g))).setWidth w.bits
          let z := Insn.Sign.signed.product x y
          ∀ f : Flags, f.df = a.flags.df → f.cf = Insn.Sign.signed.overflows w.bits z → f.of = f.cf →
-           Q { a.set (reg g) ((x * y).setWidth 64) with flags := f } state.mem) :
+           Q { a.set (reg g) (written w.size (a.gpr.get (reg g)) (x * y)) with flags := f } state.mem) :
     env.Computes (imul w g src factor) a state Q := by
   rintro r ord rfl
   dsimp only at k
@@ -95,7 +95,7 @@ theorem computes_imul {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rive
 
 attribute [rivet] Option.getD
 
-theorem Contract.imul (pc : U64) (w : Size32Up) (g : Rivet.Reg) (src : Source) (factor : Option U64) (s : MachineState)
+theorem Contract.imul (pc : U64) (w : Size16Up) (g : Rivet.Reg) (src : Source) (factor : Option U64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (Internal.imul w g src factor))
     (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.valid s (pc + BitVec.ofNat 64 bs.length) w.size) :
@@ -103,7 +103,7 @@ theorem Contract.imul (pc : U64) (w : Size32Up) (g : Rivet.Reg) (src : Source) (
     let y := (factor.getD (s.registers g)).setWidth w.bits
     let z := Insn.Sign.signed.product x y
     Reaches s {registers := [g]} (fun t => ∃ sign zero, t =
-      { s.writeRegister g ((x*y).setWidth 64)
+      { s.writeRegister g (written w.size (s.registers g) (x*y))
         with status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := zero, signFlag := sign,
              carryFlag := Insn.Sign.signed.overflows w.bits z, overflowFlag := Insn.Sign.signed.overflows w.bits z }) := by
   intro x y z
@@ -118,7 +118,7 @@ theorem Contract.imul (pc : U64) (w : Size32Up) (g : Rivet.Reg) (src : Source) (
   rw [m.regs g real]
   intro f df cf ov
   refine ⟨_,?_,?_,f.sf,f.zf,rfl⟩
-  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g ((x*y).setWidth 64) _ _,rfl,cf,rfl,ov.trans cf,
+  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w.size (s.registers g) (x*y)) _ _,rfl,cf,rfl,ov.trans cf,
       by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne

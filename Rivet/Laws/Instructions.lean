@@ -411,17 +411,19 @@ theorem Contract.test (pc : BitVec 64) (w : Size) (g : Rivet.Reg) (src : Input) 
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,zf,c,n,o,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
 
 theorem computes_push {s : WpEnv} {a : IntRegs} {x : InstrState} {sp : U64}
-    {src : Input} {old Q} (plain : Plain x.saved.user) (restarts : s.Restarts x)
+    {src : Insn.RegMemImm .b64} {value : U64} {old Q} (plain : Plain x.saved.user) (restarts : s.Restarts x)
     (low : sp.toNat + 8 ≤ 2 ^ 47) (apart : s.space.Apart) (rsp : a.gpr.get .rsp = sp + 8#64)
     (held : PointsTo s.space s.footprint x.mem .write sp.toNat old) (size : old.length = 8)
-    (k : Q (a.set .rsp sp) (s.space.store x.mem sp.toNat (src.read (fun g => a.gpr.get (reg g))).toBytes)) :
-    s.Computes (.stack (.push .b64 (src.operand .b64))) a x Q := by
+    (read : ∀ r : Regs, Ordinary s.config r → intRegs r.user = a →
+      ∀ P : U64 → Regs → InstrState → Prop, P value r x → s.Runs src.read r x P)
+    (k : Q (a.set .rsp sp) (s.space.store x.mem sp.toNat value.toBytes)) :
+    s.Computes (.stack (.push .b64 src)) a x Q := by
   rintro r o rfl
   obtain rfl : r.gpr.get .rsp + -8#64 = sp := by
     rw [show r.gpr.get .rsp = _ from rsp, ← BitVec.sub_eq_add_neg, BitVec.add_sub_cancel]
-  cases src <;> refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done (stackOffset o) ?_))))))
-  all_goals refine .mono (.storeSlot plain restarts (by decide) low apart o held size (Names.flat rfl) ?_) fun _ _ _ => .bind
-  all_goals exact .done (moveStack o) ⟨rfl, _, rfl, k⟩
+  refine .bind (.done rfl (.bind (read r o rfl _ (.bind (.bind (.done (stackOffset o) ?_))))))
+  refine .mono (.storeSlot plain restarts (by decide) low apart o held size (Names.flat rfl) ?_) fun _ _ _ => .bind
+  exact .done (moveStack o) ⟨rfl, _, rfl, k⟩
 
 theorem Contract.push (pc : BitVec 64) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -441,9 +443,10 @@ theorem Contract.push (pc : BitVec 64) (src : Input) (s : MachineState)
   have room := m.toFlat.word (k := .write) writable
   have ok := m.toFlat.write (by decide) writable (src.read s.registers)
   have addr : a.gpr.get .rsp = p + 8#64 := (m.regs .rsp (by decide)).trans (by unfold p; bv_omega)
-  refine computes_push o.user rst (writeLow m.toFlat 8 writable) m.apart addr room rfl ?_
-  dsimp only
-  rw [src.value m real]
+  refine computes_push (value := src.read s.registers) o.user rst (writeLow m.toFlat 8 writable) m.apart addr room rfl ?_ ?_
+  · intro r ord now P k
+    rw [← src.value m real,← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
+    cases src <;> exact .done rfl k
   exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
 
 theorem Contract.call (pc : BitVec 64) (d : BitVec 64) (s : MachineState)

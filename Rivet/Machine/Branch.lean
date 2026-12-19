@@ -90,12 +90,14 @@ theorem Computes.call {d : U64} {old} (apart : s.space.Apart) (rsp : a.gpr.get .
   exact .callTo plain restarts low apart o rsp held size target ⟨rfl,_,rfl,k⟩
 
 omit plain restarts low in
+theorem trackingOff {r : Regs} (o : Ordinary s.config r) : r.tracking = false := by
+  rw [Regs.tracking,o.enforcement]
+  change (_ && false && _) = false
+  simp
+
+omit plain restarts low in
 theorem tracking {r : Regs} (o : Ordinary s.config r) (t : Tracking) :
     t.apply s.env r = .ret ((),r) := by
-  have off : r.tracking = false := by
-    rw [Regs.tracking,o.enforcement]
-    change (_ && false && _) = false
-    simp
-  exact bind_done rfl (when_done (bind_done rfl (when_done (bind_done rfl (when_false off)))))
+  exact bind_done rfl (when_done (bind_done rfl (when_done (bind_done rfl (when_false (trackingOff o))))))
 
 end X86.User.WpEnv

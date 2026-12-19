@@ -296,4 +296,16 @@ theorem Contract.nop (pc : BitVec 64) (s : MachineState)
   rw [eq]
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
 
+theorem Contract.endbr64 (pc : BitVec 64) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.cet .endbr64)) (low : pc.toNat + bs.length ≤ 2 ^ 47) :
+    Reaches s {} (· = {s with status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
+  refine one location fetched decoded low ?_ ?_
+  · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+  intro X a v m f j saved env o _ rst r ord eq
+  refine .bind (.done rfl (.bind (.done rfl ?_)))
+  refine .done (when_done (bind_done rfl (when_false (trackingOff ord)))) ⟨rfl,intRegs r.user,rfl,?_⟩
+  rw [eq]
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+
 end Rivet.Internal
