@@ -37,12 +37,18 @@ theorem _root_.Rivet.Syscall.exit_group (pc : BitVec 64) (s : MachineState)
   intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
   have gpr := congrArg (fun z : Visible => z.gpr) entry
   change u.gpr = _ at gpr
-  apply exitGroup_wp idle (m.system.passes _) (by rw [gpr]; exact (m.regs .rax (by decide)).trans number)
+  refine exitGroup_wp idle (m.system.passes _) (by rw [gpr]; exact (m.regs .rax (by decide)).trans number)
+    (fun _ => trivial) ?_
+  intro n
+  have files : s.files = (withNotice 0 v.trace n).foldl updateFiles X.initial := by
+    cases n
+    · exact m.files
+    · simp [withNotice,List.foldl_append,updateFiles,m.files]
   apply stop
   rw [gpr]
   change Exited _ _ _ _ _ (.exited ((a.gpr.get (reg .rdi)).slice 0 8))
   rw [m.regs .rdi (by decide)]
-  exact ⟨{s with status := .exited ((s.registers .rdi).setWidth 8)},_,rfl,rfl,m.files,⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl,
+  exact ⟨{s with status := .exited ((s.registers .rdi).setWidth 8)},_,rfl,rfl,files,⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl,
     fun _ _ => rfl, fun _ _ => rfl, rfl⟩,rfl⟩
 
 theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
@@ -281,6 +287,65 @@ theorem _root_.Rivet.Syscall.arch_prctl (pc : BitVec 64) (s : MachineState)
     intro _ g ne
     simp at ne
     simp [t,MachineState.writeRegister,ne]
+
+theorem _root_.Rivet.Syscall.set_tid_address (pc : U64) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2^47)
+    (number : s.registers .rax = 218#64) :
+    Reaches s {registers := [.rax,.rcx,.r11]} (fun t => ∃ rcx r11,
+      t = { ((s.writeRegister .rax s.kernel.tid).writeRegister .rcx rcx).writeRegister .r11 r11 with
+        status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
+  refine Syscall.prove location fetched decoded low ?_
+  intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
+  have gpr : u.gpr = (a.gpr.set .rcx rcx).set .r11 r11 := congrArg (fun z : Visible => z.gpr) entry
+  have num : u.gpr.get .rax = 218#64 := by rw [gpr]; exact (m.regs .rax (by decide)).trans number
+  let y := updateTask 0 (fun t => {t with clearChildTid := u.gpr.get .rdi}) v.kernel
+  have h := idle.privateExit
+  have tasks : y.tasks = [{v.kernel.task 0 with clearChildTid := u.gpr.get .rdi}] := by
+    change List.map _ v.kernel.tasks = _
+    rw [idle.own]
+    simp [h.thread]
+  have task : y.task 0 = {v.kernel.task 0 with clearChildTid := u.gpr.get .rdi} := by
+    conv => lhs; unfold State.task
+    rw [tasks]
+    simp [h.thread]
+  have private' : y.PrivateExit 0 := by
+    refine ⟨h.alone,h.files,h.shared,h.cache,h.prompt,h.child,?_,?_⟩
+    · rw [task]; exact h.robust
+    · rw [task]; exact h.thread
+  have idle' : y.Plain 0 := by
+    refine ⟨by rw [tasks]; rfl,idle.alive,idle.going,private',?_,?_,?_,?_,idle.unwoken,idle.root,idle.unread⟩
+    · rw [task]; exact idle.noSequences
+    · rw [task]; exact idle.held
+    · rw [tasks,task]
+    · rw [task]; exact idle.uncut
+  have system : System s.kernel y := by
+    refine ⟨?_,m.system.pid,m.system.low,m.system.brk,?_,?_,m.system.active⟩
+    · rw [task]; exact m.system.tid
+    · rw [task]; exact m.system.passes
+    · intro n
+      have old := m.system.inherited n
+      exact ⟨old.1,old.2.1,old.2.2.1,idle'.single⟩
+  refine systemCall_wp num (m.system.passes .set_tid_address) rfl ?_
+  rw [dispatch,callNumber,num]
+  refine change_wp (x := y) rfl ⟨rfl,fun _ => switchTo_alone private'.alone⟩ ?_
+  refine finish_wp (v := {v with kernel := y}) idle' rfl ?_
+  suffices h : p.After x (visible (returned u (v.kernel.task 0).tid)) {v with kernel := y} by
+    obtain ⟨j,step,there⟩ := h
+    exact fun _ => .inl ⟨j,step,{plain with},idle',there⟩
+  rw [← m.system.tid]
+  apply k
+  refine ⟨_,?_,?_,rcx,r11,rfl⟩
+  · have vis : visible (returned u s.kernel.tid) =
+        {visible u with toIntRegs := (visible u).set .rax s.kernel.tid} := rfl
+    rw [vis,entry]
+    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,system,m.forward⟩
+    intro g ne
+    cases g <;> first | rfl | contradiction | exact m.regs _ ne
+  · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+    intro _ g ne
+    simp at ne
+    simp [MachineState.writeRegister,ne]
 
 theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte}
     {call : Sysno} {result : U64}

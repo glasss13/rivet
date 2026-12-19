@@ -127,12 +127,8 @@ theorem inherited (n : Nat) : (x.state boot launch).Inherits 0 n := by
   unfold State.Inherits State.fdInfo
   split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem plain : (x.state boot launch).Plain 0 := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, fun k => ?_, nofun, rfl, rfl, rfl, rfl, rfl⟩
-  have actions : (x.state boot launch).actions = launch.actions := rfl
-  simp only [State.disposition, actions, Launch.actions, Table.get_ofFn]
-  cases sigismember _ k <;> repeat' split
-  all_goals simp_all
+theorem plain : (x.state boot launch).Plain 0 :=
+  ⟨rfl,rfl,rfl,⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩,rfl,nofun,rfl,rfl,rfl,rfl,rfl⟩
 
 theorem Valid.holds (l : x.Valid boot f launch) (apart : x.pages.space.Apart)
     (fixed : x.program.base = 0) {g : Elf.Segment} {bytes : List Byte}

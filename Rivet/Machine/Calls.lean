@@ -97,9 +97,7 @@ theorem State.Plain.calm {x : State} (plain : x.Plain i) : x.signalPending i = f
 
 theorem State.Plain.stores {x : State} (plain : x.Plain i) :
     x.writesFiles = false ∧ x.alone = true := by
-  have unseen := plain.unseen
-  simp only [State.exitObservable, Bool.or_eq_false_iff, Bool.not_eq_false'] at unseen
-  exact unseen.1
+  exact ⟨by simp [MmState.writesFiles,plain.privateExit.files],plain.privateExit.alone⟩
 
 theorem State.Plain.singleThreaded {x : State} (plain : x.Plain i) : x.singleThreaded = true := by
   simp [State.singleThreaded, plain.single, (Bool.and_eq_true_iff.1 plain.stores.2).1]
@@ -190,18 +188,74 @@ theorem dispatch_exitGroup (number : u.gpr.get .rax = 231#64) :
   rw [dispatch, callNumber, number]
   rfl
 
+variable {status : ExitStatus}
+
+theorem State.PrivateExit.leaves {x : State} (h : x.PrivateExit i) (own : x.tasks = [x.task i])
+    (live : x.groupExit = none) :
+    leavesWord (setGroupExit status x) (x.task i) = .ret true := by
+  have quiet : x.sharers.isEmpty := (Bool.and_eq_true_iff.mp h.alone).1
+  have unseen (a : PAddr) : x.fileOffsetAt a = none := by simp [Frames.fileOffsetAt,h.cache]
+  have noFile (key : FutexKey) : (setGroupExit status x).futexFile key = none := by
+    unfold State.futexFile
+    split
+    · rfl
+    change (x.space.lookup .read _).bind x.fileOffsetAt = none
+    cases x.space.lookup .read key.address.toNat
+    · rfl
+    exact unseen _
+  have noShare (a : Nat) : x.sharedAt a 4 = false := by
+    simp [MmState.sharedAt,h.shared,Table.get_const]
+  have no (a : Nat) : (setGroupExit status x).sharedAt a 4 = false := noShare a
+  simp only [leavesWord,no, Bool.and_false, Bool.false_eq_true,↓reduceIte,
+    State.isInternalFutex,noFile,Option.isNone_none,Bool.and_true]
+  simp [setGroupExit,ThreadGroup.dying,live,h.prompt,h.child,quiet,own,h.files]
+  rfl
+
+theorem exitObserved (plain : v.kernel.Plain i) (h : v.kernel.PrivateExit i)
+    (post : goal.post v.trace status) :
+    KernelProgWp f S.linux W goal i Q
+      ((toWord (do
+        let x ← getModifyState fun y => if y.dying then y else setGroupExit status y
+        if x.dying then exitThread i status
+        else do releaseThreadMemory (x.task i) true; syncAndExit i status)).bind (syscallReturn i u)) [] v := by
+  refine change_wp (x := setGroupExit status v.kernel)
+    (by simp [ThreadGroup.dying,plain.alive]) ⟨rfl,fun _ => switchTo_alone h.alone⟩ ?_
+  simp only [KernelProg.bind,ThreadGroup.dying,plain.alive,Option.isSome_none,Bool.false_eq_true,↓reduceIte,
+    releaseThreadMemory,exitRobustList,h.robust,bne_self_eq_false]
+  cases clear : (v.kernel.task i).clearChildTid != 0#64
+  case' true =>
+    refine get_wp rfl ?_
+    simp only [KernelProg.bind,h.leaves plain.own plain.alive]
+  all_goals refine get_wp rfl ?_
+  all_goals
+    have noSync : (setGroupExit status v.kernel).writesFiles = false := plain.stores.1
+    simp only [KernelProg.bind,noSync]
+    show KernelProgWp _ _ _ _ _ _ (.exit (.thread (processEnd i status))) _ _
+    rw [KernelProgWp,processEnd]
+    simp [setGroupExit,plain.root,State.alone,plain.alive,show v.kernel.sharers.isEmpty = true from
+      (Bool.and_eq_true_iff.mp h.alone).1,show v.kernel.otherSpaces.isEmpty = true from
+      (Bool.and_eq_true_iff.mp h.alone).2]
+    cases hs : status.nextProgram <;> simp [Option.filter,hs] <;> exact ⟨id,post⟩
+
 theorem exitGroup_wp (plain : v.kernel.Plain i)
     (passes : (v.kernel.task i).seccomp.Passes .exit_group) (number : u.gpr.get .rax = 231#64)
-    (post : goal.post v.trace (.exited ((u.gpr.get .rdi).slice 0 8))) :
+    (allow : ∀ t, goal.allowed t)
+    (post : ∀ n, goal.post (withNotice i v.trace n) (.exited ((u.gpr.get .rdi).slice 0 8))) :
     KernelProgWp f S.linux W goal i Q (syscall .any S i u) [] v := by
+  have h := plain.privateExit
   refine systemCall_wp number passes rfl ?_
   rw [dispatch_exitGroup number]
   refine change_wp rfl ⟨rfl, id⟩ ?_
-  simp only [KernelProg.bind, ThreadGroup.dying, plain.alive, plain.unseen]
-  show KernelProgWp _ _ _ _ _ _ (.exit (.thread _)) _ _
-  rw [KernelProgWp, processEnd,
-    ite_eq_left (by exact Bool.and_eq_true_iff.2 ⟨plain.root, plain.stores.2⟩)]
-  exact ⟨id, post⟩
+  simp only [KernelProg.bind,ThreadGroup.dying,plain.alive,Option.isSome_none,Bool.false_eq_true,↓reduceIte]
+  cases e : v.kernel.exitObservable
+  · show KernelProgWp _ _ _ _ _ _ (.exit (.thread _)) _ _
+    rw [KernelProgWp,processEnd,ite_eq_left (by exact Bool.and_eq_true_iff.2 ⟨plain.root,h.alone⟩)]
+    exact ⟨id,post none⟩
+  · intro b _
+    cases b
+    · exact exitObserved plain h (post none)
+    · refine ⟨allow _,?_⟩
+      exact exitObserved plain h (post (some (.ending (some (.exited ((u.gpr.get .rdi).slice 0 8))))))
 
 /-- The registers of `read` and `write`. -/
 structure Transfer (g : Table Gpr U64) (number fd start count : U64) : Prop where

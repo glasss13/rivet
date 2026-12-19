@@ -44,13 +44,22 @@ def State.Inherits (x : State) (i n : Nat) : Prop :=
   ((x.since i x.fds).fdInfo n).kind = none ∧ ((x.since i x.fds).fdInfo n).access = none
     ∧ x.openFiles.names.get n = none ∧ x.tasks.length = 1
 
+structure State.PrivateExit (x : State) (i : Nat) : Prop where
+  alone : x.alone
+  files : x.files = []
+  shared : x.shared = .const false
+  cache : x.pageCache = []
+  prompt : x.endsLate = false
+  child : x.inVfork = false
+  robust : (x.task i).robustList = 0#64
+  thread : (x.task i).thread = i
+
 structure State.Plain (x : State) (i : Nat) : Prop where
   single : x.tasks.length = 1
   alive : x.groupExit = none
   going : x.stopped = false
-  unseen : x.exitObservable = false
+  privateExit : x.PrivateExit i
   noSequences : (x.task i).rseq = 0#64
-  noHandlers : ∀ number, x.disposition number ≠ .handle
   held : ∀ g, g ∈ x.pending → sigismember (x.task i).blocked g.signo
   own : x.tasks = [x.task i]
   uncut : (x.task i).sigpending = false
