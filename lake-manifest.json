@@ -1,6 +1,14 @@
-{"version": "1.2.0",
+{"version": "1.3.0",
  "packagesDir": ".lake/packages",
- "packages": [],
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "rattle",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "vendor/rattle",
+   "copy": false,
+   "configFile": "lakefile.toml"}],
  "name": "rivet",
  "lakeDir": ".lake",
  "fixedToolchain": false}

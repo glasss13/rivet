@@ -1,6 +1,7 @@
 module
-public import Rivet.Interpreter.Decode
-public meta import Rivet.Interpreter.Decode
+public import Rivet.Machine.State
+public meta import X86.Encode.Portable
+public meta import X86.Decode.Encodable
 public meta import Lean.Elab.Tactic.Basic
 public section
 namespace Rivet.Internal
@@ -21,23 +22,10 @@ meta def addressValue? (address : Expr) : MetaM (Option Nat) := do
 
 meta section
 deriving instance ToExpr for Reg
-deriving instance ToExpr for Reg8
-deriving instance ToExpr for Reg16
-deriving instance ToExpr for Reg32
-deriving instance ToExpr for Width
-deriving instance ToExpr for Scale
-deriving instance ToExpr for Address
-deriving instance ToExpr for Operand
-deriving instance ToExpr for Condition
-deriving instance ToExpr for BinaryOp
-deriving instance ToExpr for ShiftOp
-deriving instance ToExpr for RotateOp
-deriving instance ToExpr for Xmm
-deriving instance ToExpr for XmmOp
-deriving instance ToExpr for Op
+deriving instance ToExpr for X86.Insn.Cond
+deriving instance ToExpr for X86.Insn.Scale
 
-def prove (code : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr × Expr)) := withTransparency .all do
-  let mut front : DecodeState := .opcode {}
+def propose (code : Expr) (pc : Nat) : MetaM (Except MessageData (X86.Instr × Expr)) := withTransparency .all do
   let mut bytes := #[]
   for offset in [:15] do
     let bytePc := (pc + offset) % 2^64
@@ -50,16 +38,10 @@ def prove (code : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr × 
     let some n ← getNatValue? (← whnf (mkApp2 (mkConst ``Fin.val) (mkNatLit 256) (found.getArg! 1)))
       | return .error m!"rivet_step: could not evaluate code byte at 0x{hex bytePc} (is `code` concrete?)"
     bytes := bytes.push n
-    match feed front (Fin.ofNat 256 n) with
-    | .reject =>
-      let dump := " ".intercalate (bytes.toList.map fun b => if b < 16 then s!"0{hex b}" else hex b)
-      return .error m!"rivet_step: unsupported or invalid instruction at 0x{hex pc} (bytes: {dump})"
-    | .more next => front := next
-    | .done finish =>
-      let op := finish (BitVec.ofNat 64 (pc + offset + 1))
-      let result := toExpr (some (offset + 1, op))
-      return .ok (toExpr op, mkNatLit (offset + 1), ← mkEqRefl result)
-  return .error m!"rivet_step: instruction at 0x{hex pc} exceeds 15 bytes"
+    let raw := bytes.toList.map (BitVec.ofNat 8)
+    if let some op := X86.decodeBytes (X86.Encode.baseline .long64 []) raw then
+      return .ok (op, toExpr raw)
+  return .error m!"rivet_step: no baseline x86-64 instruction at 0x{hex pc}"
 end
 
 end Fetch

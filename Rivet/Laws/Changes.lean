@@ -1,5 +1,5 @@
 module
-public import Rivet.Interpreter.Machine
+public import Rivet.Machine.State
 public import Rivet.Laws.Code
 public import Rivet.Laws.Memory
 @[expose] public section
@@ -10,7 +10,7 @@ structure Changes where
   xmm : List Xmm := []
   memory : List Region := []
   kernel : Bool := false
-  files : Bool := false
+  stdout : Bool := false
   unrestricted : Bool := false
 
 abbrev Changes.all : Changes := { unrestricted := true }
@@ -18,14 +18,6 @@ abbrev Changes.all : Changes := { unrestricted := true }
 -- Clip the frame at the address limit. Permissions still cover the full requested length.
 def Internal.Region.written (p : BitVec 64) (n : Nat) : Region :=
   Internal.Region.root p (min n (2^64 - p.toNat)) (by have := p.isLt; omega)
-
-def Operand.changes (operand : Operand) (state : MachineState) : Changes :=
-  match operand with
-  | .reg8 register | .reg16 register | .reg32 register => { registers := [register.parent] }
-  | .reg64 register => { registers := [register] }
-  | .memory width address =>
-    { memory := [Internal.Region.written (address.evaluate state.registers) width.bytes] }
-  | .immediate _ => {}
 
 syntax (name := Internal.rivetKnown) "rivet_known" : tactic
 
@@ -36,7 +28,7 @@ structure MachineState.SameExcept (t s : MachineState) (c : Changes) : Prop wher
   sameMemory : c.unrestricted = false → ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) →
     t.memory address = s.memory address
   sameKernel : c.unrestricted = false → c.kernel = false → t.kernel = s.kernel
-  sameFiles : c.unrestricted = false → c.files = false → t.files = s.files
+  sameStdout : c.unrestricted = false → c.stdout = false → t.stdout = s.stdout
   sameCode : t.code = s.code
 
 theorem MachineState.SameExcept.trans {s u t : MachineState} {c : Changes}
@@ -45,7 +37,7 @@ theorem MachineState.SameExcept.trans {s u t : MachineState} {c : Changes}
    fun l x h => (last.sameXmm l x h).trans (first.sameXmm l x h),
    fun l p h => (last.sameMemory l p h).trans (first.sameMemory l p h),
    fun l k => (last.sameKernel l k).trans (first.sameKernel l k),
-   fun l f => (last.sameFiles l f).trans (first.sameFiles l f),
+   fun l f => (last.sameStdout l f).trans (first.sameStdout l f),
    last.sameCode.trans first.sameCode⟩
 
 namespace Internal

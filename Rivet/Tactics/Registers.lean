@@ -1,7 +1,6 @@
 module
 public import Rivet.Laws.Changes
 public import Rivet.Laws.SimpSet
-public import Rivet.Loader.Starts
 public meta import Lean.Elab.Tactic.Basic
 public meta import Lean.Meta.Tactic.Simp.Main
 public meta import Lean.Meta.Tactic.Cleanup
@@ -12,7 +11,7 @@ open Lean Meta Elab Tactic
 namespace Step
 
 -- Record the instruction responsible for a store so diagnostics can name it.
-inductive StoredBy (memory : Memory) (address : Nat) (operation : Op) : Prop
+inductive StoredBy (memory : Memory) (address : Nat) (operation : List (BitVec 8)) : Prop
   | intro
 
 end Step
@@ -165,8 +164,8 @@ meta def unchangedField (field flag law : Name) (history : History) : Simp.Simpr
 meta def unchangedKernel : History → Simp.Simproc :=
   unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.SameExcept.sameKernel
 
-meta def unchangedFiles : History → Simp.Simproc :=
-  unchangedField ``MachineState.files ``Changes.files ``MachineState.SameExcept.sameFiles
+meta def unchangedStdout : History → Simp.Simproc :=
+  unchangedField ``MachineState.stdout ``Changes.stdout ``MachineState.SameExcept.sameStdout
 
 meta def unchangedCode (history : History) : Simp.Simproc := fun e => do
   let some state := e.app1? ``MachineState.code | return .continue

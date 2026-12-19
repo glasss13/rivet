@@ -1,11 +1,15 @@
 name = "rivet"
 version = "0.1.0"
 defaultTargets = ["Rivet"]
+testDriver = "tests"
 [[lean_lib]]
 name = "Rivet"
 precompileLibrary = true
 
-[[lean_exe]]
-name = "rivet-lift"
-root = "RivetLift"
-supportInterpreter = true
+[[require]]
+name = "rattle"
+path = "vendor/rattle"
+
+[[lean_lib]]
+name = "tests"
+globs = ["tests.+"]

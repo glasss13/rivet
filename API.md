@@ -61,6 +61,17 @@ If `k` proves the rest of the block, `exact Block.then (k s entry pre)` forwards
 the postcondition and checks the outer frame. Combine two proofs of preservation
 with the same change list using `last.trans first`.
 
+## Prove a Linux executable
+
+Prove `Correct file launch post` with `block.correct layout_ok valid`.
+For each `start : Starts file launch s`, use `start.entry layout_ok` for
+the code and entry address, and `start.segment` for permissions and bytes.
+Show that the block’s postcondition implies `post t.stdout code` on exit.
+
+Proofs cover one thread. List `stdout := true` when output may change.
+A nonempty stdout write returns a positive count or an error (including
+`EINTR`) without a signal. See [syscall rules](Rivet/Laws/Syscalls.lean).
+
 ## What Rivet can see
 
 - Expose facts through `abbrev` or public `Prop` structures. Write
@@ -131,21 +142,3 @@ example (s : MachineState) (spare : Nat)
   have bounds := vectorBounds (s.registers .rcx) small
   rivet_arith [bounds, room]
 ```
-
-## Lift a register calculation
-
-Give `rivet-lift` one `START STOP NAME` per straight-line register calculation
-in `[START, STOP)`. Step through memory and branches separately.
-
-```sh
-lake build Lz4RoundTripImage
-lake exe rivet-lift Lz4RoundTripImage \
-  0x401560 0x40156b firstMatch \
-  0x401580 0x40158b nextMatch > Proof/Matches.lean
-lake build Proof.Matches
-```
-
-Redirect stdout to a fresh file. Each range gets one function per changed
-register and a checked block theorem covering those results and every
-determined flag. After `import Proof.Matches`, prove lemmas about
-`firstMatch.rbp` and use `rivet_call firstMatch_spec as u`.

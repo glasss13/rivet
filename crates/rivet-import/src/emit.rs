@@ -1,5 +1,5 @@
+use crate::elf::Layout;
 use anyhow::{Result, ensure};
-use rivet_import::Layout;
 use std::fmt::Write;
 
 pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> {
@@ -29,7 +29,7 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
     }
     writeln!(
         source,
-        "\ndef file : Rivet.Exe := {{ size := {}, pages := [{}] }}",
+        "\ndef file : Rivet.Exe := Rivet.Exe.ofPages {} [{}]",
         bytes.len(),
         pages.join(", ")
     )?;
@@ -40,7 +40,7 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
         let name = format!("segment_{suffix}");
         writeln!(
             source,
-            "\nabbrev {name} : Rivet.Segment :=\n  {{ vaddr := {:#x}, memsz := {}, offset := {}, filesz := {},\n    writable := {}, executable := {} }}",
+            "\nabbrev {name} : Rivet.Segment :=\n  {{ addr := {:#x}, memSize := {}, offset := {}, fileSize := {},\n    readable := true, writable := {}, executable := {} }}",
             s.vaddr, s.memsz, s.offset, s.filesz, s.writable, s.executable
         )?;
         writeln!(
