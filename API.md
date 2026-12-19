@@ -134,20 +134,9 @@ example (s : MachineState) (spare : Nat)
 
 ## Lift a register calculation
 
-Lift when you want to prove the math separately or reuse it across blocks.
-For a one-off calculation, try `rivet_step` and `rivet_arith` first.
-
-Give the first address, the address just past the last instruction, one
-64-bit output register and a fresh name. Start where you know the inputs
-and stop once you have the value the caller needs. Pick a straight-line
-range of scalar register instructions. Step through memory accesses and
-branches separately. If the result depends on an incoming flag, try
-including the instruction that sets it. If that would cross a memory
-access, use `rivet_step` through the instruction that reads the flag.
-
-Run `lake exe rivet-lift` in the Lake project containing the image from
-`rivet-import`. Give the module name, then one or more groups of four arguments.
-Redirect stdout into an existing library directory, here `Proof/`.
+Use `rivet-lift` to prove the math separately. Each `START STOP REGISTER NAME`
+selects one 64-bit result from straight-line register instructions in
+`[START, STOP)`. Use `rivet_step` for memory, branches and incoming flags.
 
 ```sh
 lake build Lz4RoundTripImage
@@ -157,60 +146,7 @@ lake exe rivet-lift Lz4RoundTripImage \
 lake build Proof.Matches
 ```
 
-The CLI finds the single `Rivet.Code` defined in the image module. It checks
-all the lifts before printing one importable Lean module to stdout. On failure
-it exits nonzero, reports the error on stderr and prints no source. Redirect
-to a fresh file because the shell truncates an existing file before Rivet runs.
-
-### Using the generated proof
-
-In this example, `firstMatch` counts matching bytes starting at the low end
-of two words. It XORs the words and divides the number of trailing zero bits
-by eight. The generated `firstMatch_spec` tells us which registers supply
-those words and where the result ends up.
-
-Prove that equal words match in all eight bytes, then use that fact at the
-call site in a separate module.
-
-```lean
-module
-import Proof.Matches
-open Rivet Lz4RoundTripImage
-
-theorem firstMatch_self (x : BitVec 64) : firstMatch x x = 8#64 := by
-  rw [firstMatch, BitVec.xor_self]
-  decide +kernel
-
-theorem equal_words : Block (code.at 0x401560) {
-    requires s := s.registers .rsi = s.registers .rdx
-    changes _ _ := { registers := [.rsi, .rbp] }
-    ensures _ t := t.status = .running 0x40156b ∧ t.registers .rbp = 8#64 } := by
-  intro s entry h
-  rivet_call firstMatch_spec as u
-  rw [firstMatch_self] at u_post
-  exact Block.done u_post
-```
-
-You can edit the generated module like any other Lean file. Inputs follow
-their first use in the expression. Here `nextMatch` computes the same function
-with different registers. To share the math proof, replace `nextMatch` with
-`firstMatch` in the statement and `unfold` step of `nextMatch_spec`, then
-delete the duplicate definition.
-
-Read the next instruction before deciding what to keep in `ensures`.
-The change list allows scratch registers to change. Add an equation for
-each value you need later. If a following `jne` needs the zero flag, state
-what `t.zeroFlag` holds or stop before the instruction that sets it. Match
-the bit widths in the generated code, for example `1#64` and `0#64`. If a loop
-proof rewrites a fact about all of memory, add `t.memory = s.memory`.
-Recheck the proof after editing.
-
-For a table lookup, rewrite the index in the block's postcondition with
-your math lemma before stepping through the load. If `rivet_step` asks for
-`r.Has address size`, try proving that fact first with
-`have placed : r.Has address size := by constructor <;> rivet_arith`.
-
-If `simp` stalls on a large constant in a separate arithmetic proof, try
-`simp -implicitDefEqProofs [f]` with your function in place of `f`. This
-records the rewrites so Lean can check them without expanding a large
-product. For shifts on natural numbers, add `Nat.shiftRight_eq_div_pow`.
+Redirect stdout to a fresh file. The CLI checks every lift before printing.
+After `import Proof.Matches`, prove lemmas about `firstMatch` and use
+`rivet_call firstMatch_spec as u`. Add any other register or flag values
+the caller needs to the generated `ensures`.
