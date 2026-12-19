@@ -134,19 +134,18 @@ example (s : MachineState) (spare : Nat)
 
 ## Lift a register calculation
 
-Use `rivet-lift` to prove the math separately. Each `START STOP REGISTER NAME`
-selects one 64-bit result from straight-line register instructions in
-`[START, STOP)`. Use `rivet_step` for memory, branches and incoming flags.
+Give `rivet-lift` one `START STOP NAME` per straight-line register calculation
+in `[START, STOP)`. Step through memory and branches separately.
 
 ```sh
 lake build Lz4RoundTripImage
 lake exe rivet-lift Lz4RoundTripImage \
-  0x401560 0x40156b rbp firstMatch \
-  0x401580 0x40158b rdx nextMatch > Proof/Matches.lean
+  0x401560 0x40156b firstMatch \
+  0x401580 0x40158b nextMatch > Proof/Matches.lean
 lake build Proof.Matches
 ```
 
-Redirect stdout to a fresh file. The CLI checks every lift before printing.
-After `import Proof.Matches`, prove lemmas about `firstMatch` and use
-`rivet_call firstMatch_spec as u`. Add any other register or flag values
-the caller needs to the generated `ensures`.
+Redirect stdout to a fresh file. Each range gets one function per changed
+register and a checked block theorem covering those results and every
+determined flag. After `import Proof.Matches`, prove lemmas about
+`firstMatch.rbp` and use `rivet_call firstMatch_spec as u`.
