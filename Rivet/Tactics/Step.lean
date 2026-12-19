@@ -190,6 +190,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     let kind := match op with
       | .adc => ``X86.Insn.CarryOp.adc
       | .sbb => ``X86.Insn.CarryOp.sbb
+    if let .mem addr := src then
+      return (``Contract.carryMem, #[mkConst (size sz), mkConst kind, ← gpr r, ← address addr])
     return (``Contract.carry, #[mkConst (size sz), mkConst kind, ← gpr r, ← operand src])
   | .move (.cwd sz) => return (``Contract.cwd, #[mkConst (word sz)])
   | .bitOps (.countZeros .low sz dst src .set) =>
@@ -236,7 +238,7 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     let arg := match count with
       | .cl => mkConst ``X86.Insn.ShiftCount.cl
       | .imm n => mkApp (mkConst ``X86.Insn.ShiftCount.imm) (toExpr (n : BitVec 8))
-    return (``Contract.shift, #[mkConst (← wide sz), mkConst kind, ← gpr r, arg])
+    return (``Contract.shift, #[mkConst (size sz), mkConst kind, ← gpr r, arg])
   | .arithmetic (.mul sign sz src .set) =>
     return (``Contract.mul, #[mkConst (signed sign), mkConst (← wide sz), ← source src])
   | .arithmetic (.imul sz (.inPlace dst) src .set) =>

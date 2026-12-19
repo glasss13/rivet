@@ -108,6 +108,34 @@ theorem Contract.aluMem (pc : BitVec 64) (w : Size) (op : Insn.AluOp) (g : Rivet
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
 
+theorem Contract.carryMem (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : Rivet.Reg) (d : Displacement) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.arithmetic (.withCarry op w (.inPlace (.reg (.low (reg g)) (.mem d.address)))))) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (real : g ≠ .fsBase) (valid : d.valid)
+    (readable : permits s.kernel Access.readable (d.pointer s (pc + BitVec.ofNat 64 bs.length)) w.bytes) :
+    let p := d.pointer s (pc + BitVec.ofNat 64 bs.length)
+    let x := (s.registers g).setWidth w.bits
+    let y := (readLittleEndian s.memory p w.bytes).setWidth w.bits
+    let z := op.apply s.carryFlag x y
+    Reaches s {registers := [g]} (· = { s.writeRegister g (written w (s.registers g) z) with
+      status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := z == 0#w.bits,
+      signFlag := Bits.msb z, carryFlag := (op.flags x y z defaultFlags).cf, overflowFlag := (op.flags x y z defaultFlags).of }) := by
+  intro p x y z
+  refine one location fetched decoded low ?_ ?_
+  · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+    intro _ r ne
+    simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
+  intro X a v m f j saved env o _ rst
+  refine computes_carry (value := (readLittleEndian s.memory p w.bytes).setWidth w.bits) ?_ ?_
+  · intro r ord now P k
+    exact readOperand o.user rst ord (d.flat r) (Displacement.effective m valid r now)
+      w (readLow m.toFlat readable (by cases w <;> decide)) (m.word (k := .read) readable (by cases w <;> decide)) k
+  dsimp only
+  rw [m.regs g real,m.cf]
+  intro fl df zero carry sign overflow
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
+
 theorem Contract.testMem (pc : BitVec 64) (w : Size) (d : Displacement) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (.arithmetic (.test w (.mem d.address) (src.testOperand w))))
