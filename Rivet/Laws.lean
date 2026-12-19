@@ -14,5 +14,6 @@ public import Rivet.Laws.Bits
 public import Rivet.Laws.Operands
 public import Rivet.Laws.Exchange
 public import Rivet.Laws.Vector
+public import Rivet.Laws.String
 public import Rivet.Laws.Syscalls
 

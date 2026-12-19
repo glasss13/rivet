@@ -93,7 +93,7 @@ theorem oneXmm {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {dst :
   intro vs changed
   refine ⟨rfl,intRegs r.user,vs,rfl,_,?_,?_,rfl⟩
   · rw [show intRegs r.user = _ from congrArg Visible.toIntRegs now]
-    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,?_,m.files,m.system⟩
+    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,?_,m.files,m.system,m.forward⟩
     intro i
     dsimp only
     rw [changed]
@@ -271,7 +271,7 @@ theorem Contract.storeXmm (pc : U64) (alignment : Insn.Alignment) (lane : Insn.L
     apply next
     have ok := m.toFlat.write (by decide) writable (s.xmmRegisters src)
     have kept := writeKept 16 writable (s.xmmRegisters src)
-    exact ⟨{s with memory := s.memory.storeBytes p 16 (littleEndianAt (s.xmmRegisters src) p), status := .running (pc + BitVec.ofNat 64 bs.length)},⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system⟩,
+    exact ⟨{s with memory := s.memory.storeBytes p 16 (littleEndianAt (s.xmmRegisters src) p), status := .running (pc + BitVec.ofNat 64 bs.length)},⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩,
       ⟨kept.1,kept.2,kept.3,kept.4,kept.5,kept.6⟩,rfl⟩
   · intro code stop
     rw [location] at stop

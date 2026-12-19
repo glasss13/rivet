@@ -25,7 +25,7 @@ theorem computes_alu {w : Size} {env : WpEnv} {a : IntRegs} {state : InstrState}
     (k : let x := (a.gpr.get (reg g)).setWidth w.bits
          let y := value
          let z := op.apply x y
-         ∀ f : Flags, f.zf = (z == 0#w.bits) → f.cf = (aluFlags op x y z).cf →
+         ∀ f : Flags, f.df = a.flags.df → f.zf = (z == 0#w.bits) → f.cf = (aluFlags op x y z).cf →
            f.sf = Bits.msb z → f.of = (aluFlags op x y z).of →
            Q {a.set (reg g) (written w (a.gpr.get (reg g)) z) with flags := f} state.mem) :
     env.Computes (.arithmetic (.alu op w (.inPlace (.reg (.low (reg g)) arg)) .set)) a state Q := by
@@ -35,16 +35,16 @@ theorem computes_alu {w : Size} {env : WpEnv} {a : IntRegs} {state : InstrState}
   let y := value
   cases op
   case add =>
-    have post := k (Insn.addFlags x y (x + y) r.flags) rfl rfl rfl rfl
+    have post := k (Insn.addFlags x y (x + y) r.flags) rfl rfl rfl rfl rfl
     cases w <;> exact ⟨rfl,_,rfl,post⟩
   case sub =>
-    have post := k (Insn.subFlags x y (x - y) r.flags) rfl rfl rfl rfl
+    have post := k (Insn.subFlags x y (x - y) r.flags) rfl rfl rfl rfl rfl
     cases w <;> exact ⟨rfl,_,rfl,post⟩
   all_goals cases w <;> refine ⟨trivial, fun free _ => ?_⟩
   all_goals cases free
   all_goals first
-    | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩ <;> rfl
-    | refine ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
+    | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩ <;> rfl
+    | refine ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
 
 theorem Contract.alu (pc : BitVec 64) (w : Size) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -68,9 +68,9 @@ theorem Contract.alu (pc : BitVec 64) (w : Size) (op : Insn.AluOp) (g : Rivet.Re
     cases src <;> exact .done rfl k
   dsimp only
   rw [m.regs g real]
-  intro fl zero carry sign overflow
+  intro fl df zero carry sign overflow
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
 
 attribute [rivet] Insn.CarryOp.apply Insn.CarryOp.flags
 
@@ -82,12 +82,12 @@ theorem computes_carry {w : Size} {env : WpEnv} {a : IntRegs} {state : InstrStat
     (k : let x := (a.gpr.get (reg g)).setWidth w.bits
          let y := (src.read (fun r => a.gpr.get (reg r))).setWidth w.bits
          let z := op.apply a.flags.cf x y
-         ∀ f : Flags, f.zf = (z == 0#w.bits) → f.cf = (op.flags x y z defaultFlags).cf →
+         ∀ f : Flags, f.df = a.flags.df → f.zf = (z == 0#w.bits) → f.cf = (op.flags x y z defaultFlags).cf →
            f.sf = Bits.msb z → f.of = (op.flags x y z defaultFlags).of →
            Q {a.set (reg g) (written w (a.gpr.get (reg g)) z) with flags := f} state.mem) :
     env.Computes (carryInstr w op g src) a state Q := by
   rintro r _ rfl
-  cases op <;> cases w <;> cases src <;> refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩ <;> rfl
+  cases op <;> cases w <;> cases src <;> refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩ <;> rfl
 
 theorem Contract.carry (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : Rivet.Reg) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -108,9 +108,9 @@ theorem Contract.carry (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : Rive
   apply computes_carry
   dsimp only
   rw [src.value m source,m.regs g real,m.cf]
-  intro fl zero carry sign overflow
+  intro fl df zero carry sign overflow
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
 
 attribute [rivet] Insn.ShiftOp.apply Insn.PlainShift.op Insn.ShiftOp.carry Insn.countBits Bits.sshiftRight
 
@@ -137,7 +137,7 @@ theorem computes_shift {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : Instr
     (k : let x := (a.gpr.get (reg g)).setWidth w.bits
          let count := Bits.field (shiftByte n (a.gpr.get .rcx)) 0 (Insn.countBits w.size)
          let z := op.apply x count
-         ∀ f : Flags, f.zf = (if count == 0 || rotates op then a.flags.zf else z == 0#w.bits) →
+         ∀ f : Flags, f.df = a.flags.df → f.zf = (if count == 0 || rotates op then a.flags.zf else z == 0#w.bits) →
            f.cf = (if count == 0 then a.flags.cf else op.carry x z count) →
            f.sf = (if count == 0 || rotates op then a.flags.sf else Bits.msb z) →
            f.of = (if count == 0 then a.flags.of else if count == 1 then
@@ -159,16 +159,16 @@ theorem computes_shift {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : Instr
     cases w <;> simp [Bits.field,Insn.countBits,Size32Up.size,Size32Up.bits, Size.bits,
       Bool.eq_false_iff,leb_iff,Bits.toNat] <;> omega
   cases count
-  · cases w <;> exact ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩
+  · cases w <;> exact ⟨rfl,_,rfl,k _ rfl rfl rfl rfl rfl⟩
   case succ i =>
     cases op <;> simp only [Insn.ShiftOp.loose,small,Bool.false_and]
     all_goals cases i <;> cases w <;> cases n
     all_goals try refine ⟨trivial,fun loose _ => ?_⟩; cases loose
     all_goals try refine ⟨trivial,fun free _ => ?_⟩; cases free
     all_goals first
-      | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩ <;> rfl
-      | refine ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
-      | refine ⟨trivial, fun _ _ => ⟨trivial,fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_⟩⟩⟩ <;> rfl
+      | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩ <;> rfl
+      | refine ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
+      | refine ⟨trivial, fun _ _ => ⟨trivial,fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩⟩⟩ <;> rfl
 
 theorem Contract.shift (pc : BitVec 64) (w : Size32Up) (op : Insn.ShiftOp) (g : Rivet.Reg)
     (n : Insn.ShiftCount) (s : MachineState) {bs : List Byte}
@@ -194,10 +194,10 @@ theorem Contract.shift (pc : BitVec 64) (w : Size32Up) (op : Insn.ShiftOp) (g : 
   apply computes_shift
   dsimp only
   rw [m.regs g real,show a.gpr.get .rcx = s.registers .rcx from m.regs .rcx (by decide),m.zf,m.cf,m.sf,m.ov]
-  intro fl zero carry sign overflow
+  intro fl df zero carry sign overflow
   refine ⟨_,?_,?_,fl.of,rfl⟩
   · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
-      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
@@ -247,7 +247,7 @@ theorem Contract.cmp (pc : BitVec 64) (w : Size) (g : Rivet.Reg) (src : Input) (
   apply computes_cmp
   dsimp only
   rw [src.value m source,m.regs g real]
-  refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry w x y,msb_eq (x - y),subOverflow x y,m.fs,m.xmm,m.files,m.system⟩
+  refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry w x y,msb_eq (x - y),subOverflow x y,m.fs,m.xmm,m.files,m.system,m.forward⟩
   change (x - y == 0#w.bits) = (x == y)
   apply Bool.eq_iff_iff.mpr
   simp only [beq_iff_eq]
@@ -262,6 +262,6 @@ theorem Contract.nop (pc : BitVec 64) (s : MachineState)
   intro X a v m f j saved env o _ rst r ord eq
   refine ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq]
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system⟩
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
 
 end Rivet.Internal

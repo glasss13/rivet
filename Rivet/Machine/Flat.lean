@@ -66,6 +66,7 @@ structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop 
   xmm : ∀ r, (a.vec.get (xmmIndex r)).zext 128 = s.xmmRegisters r
   files : s.files = v.trace.foldl updateFiles X.initial
   system : System s.kernel v.kernel
+  forward : a.flags.df = false
 
 abbrev stream (m : Rivet.Memory) (p : U64) (n : Nat) : List Byte :=
   (readSlice m p n).map (fun b => BitVec.ofFin b)

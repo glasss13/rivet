@@ -23,7 +23,7 @@ theorem writeReg {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {g :
   refine exec m env _ r now _ ⟨rfl,(intRegs r.user).set (reg g) value,rfl,?_⟩
   rw [now]
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g value _ _,m.zf,m.cf,m.sf,m.ov,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,m.forward⟩
 
 theorem Contract.mov (pc : U64) (w : Size) (g : Rivet.Reg) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -167,7 +167,7 @@ theorem Contract.leave (pc : BitVec 64) (s : MachineState)
   refine computes_leave o.user rst (readLow m.toFlat readable) (m.regs .rbp (by decide))
     (m.word (k := .read) readable) ?_
   refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,
-    m.fs,m.xmm,m.files,m.system⟩
+    m.fs,m.xmm,m.files,m.system,m.forward⟩
   intro r ne
   change (((a.gpr.set (reg .rsp) _).set (reg .rbp) _).get (reg r)) = _
   simp only [MachineState.writeRegister,Table.get_set',distinct,m.regs _ ne]

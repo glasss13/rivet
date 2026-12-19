@@ -14,7 +14,7 @@ set_option maxRecDepth 4096
 theorem computes_bt {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
     {w : Size16Up} {idx : Input} {Q : IntRegs → Contents → Prop}
     (k : let offset := bitIndex w (fun r => a.gpr.get (reg r)) idx
-         ∀ f : Flags, f.cf = ((a.gpr.get (reg g)).setWidth w.bits).getLsbD (offset.toNat % w.bits) →
+         ∀ f : Flags, f.df = a.flags.df → f.cf = ((a.gpr.get (reg g)).setWidth w.bits).getLsbD (offset.toNat % w.bits) →
            Q {a with flags := f} state.mem) :
     env.Computes (.bitOps (.bt w (.reg (.low (reg g))) (idx.testOperand w.size))) a state Q := by
   rintro r _ rfl
@@ -22,7 +22,7 @@ theorem computes_bt {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.
   all_goals try refine ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ?_⟩⟩⟩⟩
   all_goals refine ⟨trivial,fun free _ => ?_⟩ <;> cases free
   all_goals try refine ⟨trivial,fun _ _ => ?_⟩
-  all_goals refine ⟨rfl,_,rfl,k _ ?_⟩ <;> rfl
+  all_goals refine ⟨rfl,_,rfl,k _ ?_ ?_⟩ <;> rfl
 
 theorem Contract.bt (pc : U64) (w : Size16Up) (g : Rivet.Reg) (idx : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -46,14 +46,14 @@ theorem Contract.bt (pc : U64) (w : Size16Up) (g : Rivet.Reg) (idx : Input) (s :
     | reg i => simp only [offset,bitIndex,m.regs i source]
   dsimp only
   rw [off,m.regs g real]
-  intro f cf
+  intro f df cf
   refine ⟨_,?_,?_,f.sf,f.of,f.zf,rfl⟩
-  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,rfl,cf,rfl,rfl,m.fs,m.xmm,m.files,m.system⟩
+  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,rfl,cf,rfl,rfl,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
   exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
 
 theorem scanFlags {env : WpEnv} {r : Regs} {state : InstrState} {n : Nat} {x : Bits n} {u : ChipResult}
     {Q : Unit → Regs → InstrState → Prop}
-    (k : ∀ f : Flags, f.zf = (x.toNat == 0) → Q () {r with flags := f} state) :
+    (k : ∀ f : Flags, f.df = r.flags.df → f.zf = (x.toNat == 0) → Q () {r with flags := f} state) :
     env.Runs (Insn.setScanFlags u x) r state Q := by
   refine .bind (.done rfl (.bind (.done (show Sem.quirk .scanFreesFlags _ _ =
     .ret (env.env.cpu.hasQuirk .scanFreesFlags, _) from rfl) ?_)))
@@ -62,14 +62,14 @@ theorem scanFlags {env : WpEnv} {r : Regs} {state : InstrState} {n : Nat} {x : B
     cases keep
     · refine ⟨trivial, fun free _ => ?_⟩
       cases free
-      · exact k _ rfl
-      exact ⟨trivial,fun _ _ => k _ rfl⟩
-    exact k _ rfl
+      · exact k _ rfl rfl
+      exact ⟨trivial,fun _ _ => k _ rfl rfl⟩
+    exact k _ rfl rfl
   refine ⟨trivial, fun free _ => ?_⟩
   cases free
-  · exact k _ rfl
+  · exact k _ rfl rfl
   exact ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => ⟨trivial,fun _ _ =>
-    ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => k _ rfl⟩⟩⟩⟩⟩
+    ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => k _ rfl rfl⟩⟩⟩⟩⟩
 
 attribute [rivet] Insn.Half.firstSet
 
@@ -88,7 +88,7 @@ theorem conditionalWrite {env : WpEnv} {r : Regs} {s : InstrState} {Q} {m : Sem 
 theorem computes_scan {env : WpEnv} {a : IntRegs} {state : InstrState} {g src : Rivet.Reg}
     {w : Size32Up} {start : Insn.Half} {Q : IntRegs → Contents → Prop}
     (k : let x := (a.gpr.get (reg src)).setWidth w.bits
-         ∀ (clear : Bool) (f : Flags), f.zf = (x.toNat == 0) →
+         ∀ (clear : Bool) (f : Flags), f.df = a.flags.df → f.zf = (x.toNat == 0) →
            Q {a.set (reg g) (scanValue w start (a.gpr.get (reg g)) x clear) with flags := f} state.mem) :
     env.Computes (.bitOps (.scan start w.embed (reg g) (.reg (.low (reg src))))) a state Q := by
   rintro r _ rfl
@@ -100,23 +100,23 @@ theorem computes_scan {env : WpEnv} {a : IntRegs} {state : InstrState} {g src : 
     intro h; rw [h]
   refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done rfl ?_))))))
   have branch : ∀ (b : Bool), (x.toNat == 0) = b →
-      ∀ f : Flags, f.zf = (x.toNat == 0) → ∀ clear : Bool,
+      ∀ f : Flags, f.df = r.flags.df → f.zf = (x.toNat == 0) → ∀ clear : Bool,
       Q { (intRegs r.user).set (reg g) (if b then
         if clear then ((r.gpr.get (reg g)).setWidth w.bits).setWidth 64 else r.gpr.get (reg g)
         else (BitVec.ofNat w.bits (start.firstSet x)).setWidth 64) with flags := f} state.mem := by
-    intro b h f z clear
+    intro b h f df z clear
     subst b
-    exact k clear f z
+    exact k clear f df z
   cases w <;> dsimp only [Insn.RegMem.read,Insn.readReg,Insn.readGpr] at *
   all_goals split
   all_goals first
     | refine .done rfl (scanFlags ?_)
     | refine conditionalWrite (scanFlags ?_) (.done rfl (scanFlags ?_))
-  all_goals intro f z
+  all_goals intro f df z
   all_goals first
-    | refine ⟨rfl,_,rfl,branch false (Bool.eq_false_iff.mpr (by assumption)) f z false⟩
-    | refine ⟨rfl,_,rfl,branch true ?_ f z true⟩; assumption
-    | have h := branch true (by assumption) f z false
+    | refine ⟨rfl,_,rfl,branch false (Bool.eq_false_iff.mpr (by assumption)) f df z false⟩
+    | refine ⟨rfl,_,rfl,branch true ?_ f df z true⟩; assumption
+    | have h := branch true (by assumption) f df z false
       simp only [Bool.false_eq_true, ↓reduceIte,IntRegs.set,intRegs,same] at h
       exact ⟨rfl,_,rfl,h⟩
 
@@ -139,10 +139,10 @@ theorem Contract.scan (pc : U64) (start : Insn.Half) (w : Size32Up) (g src : Riv
   apply computes_scan
   dsimp only
   rw [m.regs src source,m.regs g real]
-  intro clear f zf
+  intro clear f df zf
   refine ⟨_,?_,?_,f.cf,f.sf,f.of,clear,rfl⟩
   · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g _ _ _,zf,rfl,rfl,rfl,
-      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]

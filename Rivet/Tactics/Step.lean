@@ -4,6 +4,7 @@ public import Rivet.Laws.Bits
 public import Rivet.Laws.Operands
 public import Rivet.Laws.Exchange
 public import Rivet.Laws.Vector
+public import Rivet.Laws.String
 public import Rivet.Laws.Syscalls
 public meta import Rivet.Laws.Instructions
 public meta import X86.Encode.Portable
@@ -128,6 +129,11 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | .b16 => ``X86.Size.b16
     | .b32 => ``X86.Size.b32
     | .b64 => ``X86.Size.b64
+  let width : X86.Size → Name
+    | .b8 => ``Width.byte
+    | .b16 => ``Width.word
+    | .b32 => ``Width.dword
+    | .b64 => ``Width.qword
   let word : X86.Size16Up → Name
     | .b16 => ``X86.Size16Up.b16
     | .b32 => ``X86.Size16Up.b32
@@ -148,6 +154,13 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | _ => throwError unsupported
     return (rule, #[mkConst tracking, arg])
   match op with
+  | .string ⟨.stos .once, sz, .b64⟩ => return (``Contract.stos, #[mkConst (width sz)])
+  | .string ⟨.movs .ds .once, sz, .b64⟩ => return (``Contract.movs, #[mkConst (width sz)])
+  | .string ⟨.stos .counted, sz, .b64⟩ | .string ⟨.movs .ds .counted, sz, .b64⟩ =>
+    let count ← scope.walk (mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rcx))
+    unless (← getBitVecValue? count.expr).any (·.2.toNat == 0) do throwError unsupported
+    let copy := match op with | .string ⟨.movs .., _, _⟩ => true | _ => false
+    return (``Contract.emptyString, #[toExpr copy,mkConst (size sz)])
   | .simdMove (.movFromInt .legacy lane dst (.reg src)) =>
     return (``Contract.movd, #[mkConst (← wide lane.size), ← xmm dst, ← gpr src])
   | .simdMove (.mov align lane .legacy dst (.mem addr)) =>
@@ -263,12 +276,7 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
   | .move (.mov .b64 (.reg (.low x) (.mem ⟨.fs,.regs none none,d,.b64⟩))) =>
     return (``Contract.loadFS, #[← gpr x,toExpr d])
   | .move (.mov sz (.mem addr src)) =>
-    let width := match sz with
-      | .b8 => ``Width.byte
-      | .b16 => ``Width.word
-      | .b32 => ``Width.dword
-      | .b64 => ``Width.qword
-    return (``Contract.store, #[mkConst width,← regImm src,← address addr])
+    return (``Contract.store, #[mkConst (width sz),← regImm src,← address addr])
   | .move (.mov sz (.reg (.low x) (.mem addr))) =>
     return (``Contract.load, #[mkApp (mkConst ``Load.copy) (mkConst (size sz)), ← gpr x, ← address addr])
   | .move (.mov sz (.reg (.low r) src)) =>

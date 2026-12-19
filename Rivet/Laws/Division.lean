@@ -23,7 +23,7 @@ theorem computes_div {env : WpEnv} {a : IntRegs} {state : InstrState} {src : Riv
             (y.toNat == 0 || sg.overflows w.bits (quotient sg x y)) = false)
     (k : let x := (a.gpr.get .rdx).setWidth w.bits ++ (a.gpr.get .rax).setWidth w.bits
          let y := (a.gpr.get (reg src)).setWidth w.bits
-         ∀ f : Flags, Q { (a.set .rax (((quotient sg x y).setWidth w.bits).setWidth 64)).set .rdx
+         ∀ f : Flags, f.df = a.flags.df → Q { (a.set .rax (((quotient sg x y).setWidth w.bits).setWidth 64)).set .rdx
            (((remainder sg x y).setWidth w.bits).setWidth 64) with flags := f } state.mem) :
     env.Computes (.arithmetic (.div sg w.size (.reg (.low (reg src))) .set)) a state Q := by
   rintro r _ rfl
@@ -34,7 +34,7 @@ theorem computes_div {env : WpEnv} {a : IntRegs} {state : InstrState} {src : Riv
   all_goals refine .done (noFault safe) ⟨trivial, fun free _ => ?_⟩ <;> cases free
   all_goals try refine ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ =>
     ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ?_⟩⟩⟩⟩⟩⟩
-  all_goals exact ⟨rfl,_,rfl,k _⟩
+  all_goals refine ⟨rfl,_,rfl,k _ ?_⟩ <;> rfl
 
 theorem Contract.div (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Rivet.Reg) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -61,9 +61,9 @@ theorem Contract.div (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Rivet.Reg
   all_goals rw [m.regs src source, show a.gpr.get .rax = _ from m.regs .rax (by decide),
     show a.gpr.get .rdx = _ from m.regs .rdx (by decide)]
   · exact safe
-  intro f
+  intro f df
   refine ⟨_,?_,?_,f.cf,f.of,f.sf,f.zf,rfl⟩
-  · refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system⟩
+  · refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
     intro g ne
     simp only [IntRegs.set, Table.get_set', MachineState.writeRegister, m.regs g ne]
     cases g <;> rfl

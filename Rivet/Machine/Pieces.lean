@@ -155,11 +155,9 @@ theorem Wp.readMany {n : Nat} {ps : List Piece} {Q}
     rw [indexed,readIndexed,readWide]
     simp only [Contents.read,eq]
 
-theorem Wp.readAll {cpu n loc Q} (allowed : s.space.Permits .read loc)
+theorem Wp.readParts {ps n loc Q} (perm : (List.flatMap indexed ps).Perm (loc.zipIdx 0)) (allowed : s.space.Permits .read loc)
     (stable : ∀ a ∈ loc, s.footprint.stable a) (k : Q (x.mem.read n loc) x) :
-    s.Wp (Physical.load cpu .ordinary n loc) x Q := by
-  unfold Physical.load
-  refine .bind (.splitPieces fun ps perm => ?_)
+    s.Wp (loadPieces n ps) x Q := by
   have mem (p : Piece) (hp : p ∈ ps) (a : PAddr) (ha : a ∈ p.loc) : a ∈ loc := by
     obtain ⟨i,h,e⟩ := List.getElem_of_mem ha
     have inside : (a,p.offset+i) ∈ p.loc.zipIdx p.offset := by
@@ -173,6 +171,13 @@ theorem Wp.readAll {cpu n loc Q} (allowed : s.space.Permits .read loc)
   rw [gatherPerm _ _ perm,readIndexed] at value
   simp at value
   exact value.symm ▸ k
+
+theorem Wp.readAll {cpu n loc Q} (allowed : s.space.Permits .read loc)
+    (stable : ∀ a ∈ loc, s.footprint.stable a) (k : Q (x.mem.read n loc) x) :
+    s.Wp (Physical.load cpu .ordinary n loc) x Q := by
+  unfold Physical.load
+  refine .bind (.splitPieces fun ps perm => ?_)
+  exact .readParts perm allowed stable k
 
 theorem writePerm {bs cs : Bytes} (p : bs.Perm cs) (unique : cs.loc.Nodup) (m : Contents) :
     m.write bs = m.write cs := by
@@ -209,22 +214,27 @@ theorem Wp.writeMany {n} {v : Bits n} {ps : List Piece} {Q}
     refine .bind ⟨allowed.1,w.1,ih allowed.2 w.2 ?_⟩
     simpa only [placed,InstrState.write,Contents.write,List.foldl_append] using k
 
-theorem Wp.writeAll {cpu n loc Q} {v : Bits n} (small : n ≤ 64) (unique : loc.Nodup)
+theorem Wp.writeParts {n loc Q ps} {v : Bits n} (perm : (List.flatMap indexed ps).Perm (loc.zipIdx 0)) (unique : loc.Nodup)
     (permit : s.space.Permits .write loc) (w : s.footprint.Writes loc) (k : Q () (x.write (loc.place v))) :
-    s.Wp (Physical.store cpu .ordinary .plain loc v) x Q := by
-  unfold Physical.store
-  refine .bind (.splitPieces fun ps perm => ?_)
+    s.Wp (Prog.forM (storePiece .plain v) ps) x Q := by
   have places : (ps.flatMap (placed v)).Perm (loc.place v) := by
     simp only [funext (placeIndexed v),← List.map_flatMap]
     exact perm.map (fun y => (y.1,v.lane 8 y.2))
   have maps : (Bytes.loc (ps.flatMap (placed v))).Perm loc := by
     rw [← Loc.place_loc loc v]
     exact places.map Prod.fst
+  refine .writeMany (fun a ha => permit a (maps.mem_iff.mp ha)) (fun a ha => w a (maps.mem_iff.mp ha)) ?_
+  simpa only [InstrState.write,writePerm places (by rwa [Loc.place_loc])] using k
+
+theorem Wp.writeAll {cpu n loc Q} {v : Bits n} (small : n ≤ 64) (unique : loc.Nodup)
+    (permit : s.space.Permits .write loc) (w : s.footprint.Writes loc) (k : Q () (x.write (loc.place v))) :
+    s.Wp (Physical.store cpu .ordinary .plain loc v) x Q := by
+  unfold Physical.store
+  refine .bind (.splitPieces fun ps perm => ?_)
   have one : mayRepeat n ps = .ret ps := by
     simp [mayRepeat,showsIf,Nat.not_lt.mpr small]
     rfl
   rw [storePieces,one]
-  refine .writeMany (fun a ha => permit a (maps.mem_iff.mp ha)) (fun a ha => w a (maps.mem_iff.mp ha)) ?_
-  simpa only [InstrState.write,writePerm places (by rwa [Loc.place_loc])] using k
+  exact .writeParts perm unique permit w k
 
 end X86.User.WpEnv

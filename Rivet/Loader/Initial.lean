@@ -88,7 +88,7 @@ theorem initialState.matches {config : UserConfig} {files : FileSystem}
   have apart : image.pages.space.Apart := wf.spaceApart rfl
   refine ⟨⟨apart, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
     fun _ => rfl,rfl,⟨rfl,rfl,rfl,rfl,passes,
-      ProcessImage.has opened (by decide),ProcessImage.inherited,initialState.active l⟩⟩
+      ProcessImage.has opened (by decide),ProcessImage.inherited,initialState.active l⟩,by change image.regs.flags.df = false; rw [l.regs.flags]; rfl⟩
   · intro p ok
     change (pageAccess ((image.pages.get (p.toNat / pageBytes)).map _)).readable = true at ok
     cases e : image.pages.get (p.toNat / pageBytes) with

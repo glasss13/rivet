@@ -160,7 +160,7 @@ theorem Contract.cmpxchg (pc : U64) (w : Size) (d : Displacement) (src : Rivet.R
   split
   next eq =>
     have ok := m.toFlat.write (by cases w <;> decide) writable new
-    refine ⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,m.regs,?_,?_,?_,?_,m.fs,m.xmm,m.files,m.system⟩
+    refine ⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,m.regs,?_,?_,?_,?_,m.fs,m.xmm,m.files,m.system,m.forward⟩
     · change (acc - val == 0#w.bits) = true
       simp [eq]
     · exact (subCarry w acc val).trans (by simp [eq])
@@ -174,7 +174,7 @@ theorem Contract.cmpxchg (pc : U64) (w : Size) (d : Displacement) (src : Rivet.R
       simp [Rivet.Memory.storeBytes]
     rw [same] at ok
     refine ⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,setReg m .rax _ _ _,?_,subCarry w acc val,msb_eq (acc-val),
-      subOverflow acc val,m.fs,m.xmm,m.files,m.system⟩
+      subOverflow acc val,m.fs,m.xmm,m.files,m.system,m.forward⟩
     change (acc - val == 0#w.bits) = false
     rw [beq_eq_false_iff_ne]
     intro eq

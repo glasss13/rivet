@@ -109,7 +109,7 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
   · have vis : visible (returned u r) =
         {visible u with toIntRegs := (visible u).set .rax r} := rfl
     rw [vis,entry]
-    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,{m.system with}⟩
+    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,{m.system with},m.forward⟩
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
     · change s.files.put _ _ = _
@@ -215,7 +215,7 @@ theorem _root_.Rivet.Syscall.read (pc : BitVec 64) (s : MachineState)
   · have vis : visible (returned u r) = {visible u with toIntRegs := (visible u).set .rax r} := rfl
     rw [vis,entry]
     have updated := m.toFlat.receive writable data copied.2
-    refine ⟨⟨updated.apart,updated.low,updated.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system⟩
+    refine ⟨⟨updated.apart,updated.low,updated.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
     · simp only [t,after,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
@@ -270,7 +270,7 @@ theorem _root_.Rivet.Syscall.arch_prctl (pc : BitVec 64) (s : MachineState)
   · have vis : visible u' =
         {visible u with fsBase := s.registers .rsi, toIntRegs := (visible u).set .rax 0#64} := rfl
     rw [vis,entry]
-    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,rfl,m.xmm,m.files,m.system⟩
+    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,rfl,m.xmm,m.files,m.system,m.forward⟩
     intro g ne
     cases g <;> first | rfl | contradiction | exact m.regs _ ne
   · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
@@ -312,7 +312,7 @@ theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte
   · have vis : visible (returned u result) =
         {visible u with toIntRegs := (visible u).set .rax result} := rfl
     rw [vis,entry]
-    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system⟩
+    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
     · change s.files = _
