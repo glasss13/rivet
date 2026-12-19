@@ -1,5 +1,6 @@
 module
 public import Rivet.Interpreter.Memory
+public import Rivet.Laws.Arithmetic
 import all Rivet.Interpreter.Memory
 -- The store laws compare half-open ranges of natural addresses and require a nonwrapping read.
 -- Splitting reads and comparing them as words work across address wraparound.
@@ -173,10 +174,6 @@ theorem readSlice_eq_iff_readLittleEndian {first second : Memory} {firstAddress 
     rw [← readLittleEndian_one, ← readLittleEndian_one, readLittleEndian_extract size bound, readLittleEndian_extract size bound, same]
 
 namespace Internal
-
--- Expose bounded offsets to `lia` without modular arithmetic.
-@[lia =] theorem toNat_ofNat_of_lt {w n : Nat} (small : n < 2^w) : (BitVec.ofNat w n).toNat = n := by
-  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
 
 private theorem allPermitted_eq_true {kernel : Kernel} {test : Access → Bool} {base : BitVec 64} {start count : Nat} :
     allPermitted kernel test base start count = true ↔
