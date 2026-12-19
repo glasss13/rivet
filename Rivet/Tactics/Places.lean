@@ -192,6 +192,9 @@ meta def decided? (law : Expr) : MetaM (Option Expr) := do
   unless (← whnfD value) == wanted do return none
   return some (mkApp law (← mkEqRefl wanted))
 
+meta def equals (access : Expr) : MetaM Expr :=
+  withLocalDeclD `a (mkConst ``Access) fun a => do mkLambdaFVars #[a] (← mkAppM ``BEq.beq #[a, access])
+
 meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option Expr) := do
   let test i n j m :=
     let distance := (j + (2^64 - i)) % 2^64
@@ -218,7 +221,8 @@ meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option 
         return some (mkApp7 (mkConst ``Region.Apart.inside) r other x y apart first second)
   return none
 
-meta def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : MetaM (Option Expr) := do
+-- Follow permission updates backwards until one covers the region or a hypothesis implies the test.
+meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : MetaM (Option Expr) := do
   let kernel ← instantiateMVars kernel
   if let some empty ← fills? known r (mkRawNatLit 0) then
     return some (mkApp4 (mkConst ``Kernel.All.of_empty) kernel r test empty)
@@ -230,6 +234,24 @@ meta def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : MetaM (Opt
     if ← same given test then return some holds
     if let some weaker ← decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, r, given, test, holds]) then
       return some weaker
+  if let some (earlier, target) := kernel.app2? ``Kernel.setBreak then
+    return (← all? known earlier r test).map
+      (mkAppN (mkConst ``Kernel.All.setBreak) #[earlier, r, test, target, ·])
+  let_expr Kernel.setAccess earlier pointer size access := kernel | return none
+  if let some both ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_both) #[earlier, r, pointer, size, access, test]) then
+    if let some holds ← all? known earlier r test then
+      return some (mkApp both holds)
+    for (q, placed) in ← places known pointer size do
+      let some inside ← insideSlice? known r q | continue
+      let some fills ← fills? known q size | continue
+      return ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_inside)
+        #[earlier, q, r, pointer, size, access, test, placed, fills, inside])
+    return none
+  for (q, placed) in ← places known pointer size do
+    if (← inside? r q).isSome then return none
+    let some apart ← apart? known r q | continue
+    let some holds ← all? known earlier r test | continue
+    return some (mkAppN (mkConst ``Kernel.All.setAccess_apart) #[earlier, q, r, pointer, size, access, test, placed, apart, holds])
   return none
 
 meta def nearby (known : Array (Expr × Expr)) (pointer : Expr) : MetaM MessageData := do

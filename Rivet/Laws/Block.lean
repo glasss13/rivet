@@ -10,14 +10,14 @@ namespace Internal
 def Running (X : Context) (s : MachineState) (c : Changes) (Q : MachineState → Prop) : Continue :=
   fun b w => ∃ t, Matches X t b w ∧ t.SameExcept s c ∧ Q t
 
-def Exited (s : MachineState) (c : Changes) (Q : MachineState → Prop) : Exit :=
+def Exited (X : Context) (s : MachineState) (c : Changes) (Q : MachineState → Prop) : Exit :=
   fun trace status => ∃ t code, status = .exited code ∧ t.status = .exited code ∧
-    t.stdout = stdoutOf trace ∧ t.SameExcept s c ∧ Q t
+    t.files = trace.foldl updateFiles X.initial ∧ t.SameExcept s c ∧ Q t
 
 structure Reaches (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
   live : ∀ {X a v}, Matches X current a v →
-    Run X (Running X start changes post) (Exited start changes post) a v
+    Run X (Running X start changes post) (Exited X start changes post) a v
   stopped : ∀ code, current.status = .exited code → current.SameExcept start changes ∧ post current
 
 end Internal
@@ -37,8 +37,8 @@ theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineSt
     refine (inner.live m).bind ?_ ?_
     · rintro b w ⟨next,ok,kept,h⟩
       exact (rest next kept h).live ok
-    · rintro trace status ⟨next,code,rfl,stop,stdout,kept,h⟩
-      exact ⟨next,code,rfl,stop,stdout,(rest next kept h).stopped code stop⟩
+    · rintro trace status ⟨next,code,rfl,stop,files,kept,h⟩
+      exact ⟨next,code,rfl,stop,files,(rest next kept h).stopped code stop⟩
   intro code stop
   obtain ⟨kept,h⟩ := inner.stopped code stop
   exact (rest t kept h).stopped code stop

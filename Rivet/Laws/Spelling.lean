@@ -177,6 +177,10 @@ end Displacements
 
 section Comparisons
 
+@[rivet] theorem or_eq_false_iff (a b : Bool) :
+    (a || b) = false ↔ ¬(a = true ∨ b = true) := by
+  cases a <;> cases b <;> decide
+
 attribute [rivet] BitVec.lt_irrefl BitVec.not_lt BitVec.not_le
 
 @[rivet] theorem le_and_ne_iff_lt {a b : BitVec w} : (b ≤ a ∧ ¬a = b) ↔ b < a := by

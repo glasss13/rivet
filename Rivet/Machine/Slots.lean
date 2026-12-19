@@ -12,10 +12,16 @@ namespace X86.User.WpEnv
 open Insn
 variable {s : WpEnv} {a : IntRegs} {x : InstrState} {r : Regs} {g src : Gpr}
 
-theorem length_toBytes (v : U64) : v.toBytes.length = 8 := rfl
+theorem length_toBytes {n} (v : Bits n) : v.toBytes.length = n / 8 := by simp [Bits.toBytes]
 
-theorem ofBytes_toBytes (v : U64) : Bits.ofBytes 64 v.toBytes = v :=
-  Contents.read_write_place (Table.const 0#8) (loc := List.range 8) rfl List.nodup_range v
+theorem ofBytes_toBytes {n} (v : Bits (8 * n)) : Bits.ofBytes (8 * n) v.toBytes = v := by
+  rw [Bits.toBytes, show 8 * n / 8 = n by omega]
+  let t : Contents := Table.ofFn (v.lane 8)
+  change t.read (8 * n) (List.range n) = v
+  rw [eq_comm, ← Contents.holds_place (by simp), Contents.holds_iff, Loc.place, List.forall_mem_map]
+  rintro ⟨i,j⟩ hit
+  obtain ⟨h,rfl⟩ := List.getElem?_eq_some_iff.mp (List.mk_mem_zipIdx_iff_getElem?.mp hit)
+  simp [t]
 
 theorem uniqueLoc {space : AddressSpace} {kind la size} (apart : space.Apart) :
     (space.loc kind la size).Nodup := by
@@ -33,18 +39,18 @@ theorem uniqueLoc {space : AddressSpace} {kind la size} (apart : space.Apart) :
       have := apart _ _ _ _ _ e found
       omega
 
-theorem Runs.slot {seg : Seg} {off la : U64} {kind bytes Q} (o : Ordinary s.config r)
+theorem Runs.slot {seg : Seg} {off la : U64} {kind bytes Q n} (bound : 0 < n ∧ n ≤ 8) (o : Ordinary s.config r)
     (plain : Plain x.saved.user) (restarts : s.Restarts x)
     (held : PointsTo s.space s.footprint x.mem kind la.toNat bytes)
-    (size : bytes.length = 8) (low : la.toNat + 8 ≤ 2 ^ 47)
-    (names : Span la 8 → Names r seg off 8 la)
+    (size : bytes.length = n) (low : la.toNat + n ≤ 2 ^ 47)
+    (names : Span la n → Names r seg off n la)
     (k : Q (s.space.loc kind la.toNat bytes.length) r x) :
-    s.Runs (Sem.locate seg off 8 kind) r x Q := by
-  have span : Span la 8 := ⟨low, by decide⟩
+    s.Runs (Sem.locate seg off n kind) r x Q := by
+  have span : Span la n := ⟨low, bound.1⟩
   refine .bind (.done (o.linearAligned (names span) span) ?_)
   refine .bind (.done (o.programAccess _) ?_)
   rw [size] at k
-  exact .lift (.locateWord plain restarts held size low k)
+  exact .lift (.locateWord bound plain restarts held size low k)
 
 theorem permits_loc {space : AddressSpace} {kind la size} :
     space.Permits kind (space.loc kind la size) :=
@@ -65,30 +71,34 @@ theorem moveStack {env d} (o : Ordinary s.config r) : Sem.moveStack d env r =
 
 variable {sp v : U64} (plain : Plain x.saved.user) (restarts : s.Restarts x)
   (low : sp.toNat + 8 ≤ 2 ^ 47)
-include plain restarts low
+include plain restarts
 
-theorem Runs.storeSlot {seg : Seg} {off : U64} {old Q} (apart : s.space.Apart) (o : Ordinary s.config r)
-    (held : PointsTo s.space s.footprint x.mem .write sp.toNat old) (size : old.length = 8)
-    (names : Span sp 8 → Names r seg off 8 sp)
+theorem Runs.storeSlot {n : Nat} {v : Bits n} (bound : 8 ≤ n ∧ n ≤ 64)
+    (low : sp.toNat + n / 8 ≤ 2 ^ 47) {seg : Seg} {off : U64} {old Q} (apart : s.space.Apart) (o : Ordinary s.config r)
+    (held : PointsTo s.space s.footprint x.mem .write sp.toNat old) (size : old.length = (n / 8))
+    (names : Span sp (n / 8) → Names r seg off (n / 8) sp)
     (k : Q () r { x with mem := s.space.store x.mem sp.toNat v.toBytes }) :
-    s.Runs (Sem.locate seg off 8 .write) r x fun loc r y => s.Runs (Sem.store loc v) r y Q := by
-  refine .slot o plain restarts held size low names ?_
+    s.Runs (Sem.locate seg off (n / 8) .write) r x fun loc r y => s.Runs (Sem.store loc v) r y Q := by
+  refine .slot ⟨by omega,by omega⟩ o plain restarts held size low names ?_
   let loc := s.space.loc .write sp.toNat old.length
-  have eight : loc.length = 8 := (List.length_map (f := x.mem.get) (as := loc)).symm.trans ((congrArg List.length held.values).trans size)
+  have length : loc.length = (n / 8) := (List.length_map (f := x.mem.get) (as := loc)).symm.trans ((congrArg List.length held.values).trans size)
   refine .bind (.done rfl (.lift ?_))
   have zip : loc.place v = loc.zip v.toBytes := by
-    apply List.ext_getElem <;> simp [Loc.place, Bits.toBytes, eight]
+    apply List.ext_getElem <;> simp [Loc.place, Bits.toBytes, length]
   rw [AddressSpace.store, length_toBytes, ← size, ← zip] at k
-  exact .writeAll (by decide) (uniqueLoc apart) permits_loc held.writes k
+  exact .writeAll bound.2 (uniqueLoc apart) permits_loc held.writes k
 
-theorem Runs.loadSlot {seg : Seg} {off : U64} {Q} (o : Ordinary s.config r)
+theorem Runs.loadSlot {n : Nat} {v : Bits (8 * n)} (bound : 0 < n ∧ n ≤ 8)
+    (low : sp.toNat + n ≤ 2 ^ 47) {seg : Seg} {off : U64} {Q} (o : Ordinary s.config r)
     (held : PointsTo s.space s.footprint x.mem .read sp.toNat v.toBytes)
-    (names : Span sp 8 → Names r seg off 8 sp) (k : Q v r x) :
-    s.Runs (Sem.locate seg off 8 .read) r x fun loc r y => s.Runs (Sem.load 64 loc) r y Q := by
-  refine .slot o plain restarts held rfl low names ?_
+    (names : Span sp n → Names r seg off n sp) (k : Q v r x) :
+    s.Runs (Sem.locate seg off n .read) r x fun loc r y => s.Runs (Sem.load (8 * n) loc) r y Q := by
+  refine .slot bound o plain restarts held (by rw [length_toBytes]; omega) low names ?_
   refine .bind (.done rfl (.lift (.readAll permits_loc (fun _ h => held.allows h) ?_)))
   rw [Contents.read,held.values,ofBytes_toBytes]
   exact k
+
+include low
 
 theorem Computes.pop {Q} (rsp : a.gpr.get .rsp = sp)
     (held : PointsTo s.space s.footprint x.mem .read sp.toNat v.toBytes)
@@ -99,7 +109,7 @@ theorem Computes.pop {Q} (rsp : a.gpr.get .rsp = sp)
   subst rsp
   refine .bind (.bind (.done (stackOffset o) (.bind ?_)))
   rw [BitVec.add_zero]
-  refine .mono (.loadSlot plain restarts low o held (Names.flat rfl) ?_) fun _ _ _ => .bind
+  refine .mono (.loadSlot (n := 8) plain restarts (by decide) low o held (Names.flat rfl) ?_) fun _ _ _ => .bind
   exact .bind (.done (moveStack o) ⟨rfl, _, rfl, k⟩)
 
 end X86.User.WpEnv
@@ -112,21 +122,23 @@ variable {s : WpEnv} {a : IntRegs} {x : InstrState} {r : Regs} {src dst : Gpr}
   (low : sp.toNat + 8 ≤ 2 ^ 47)
   (flat : ∀ r, Segmentation.longModeBase r addr.seg = 0#64)
   (ptr : ∀ r : Regs, intRegs r.user = a → effectiveAddress addr s.env r = .ret (sp,r))
-include plain restarts low flat ptr
+include plain restarts flat ptr
 
-theorem Computes.st {old Q} (apart : s.space.Apart) (held : PointsTo s.space s.footprint x.mem .write sp.toNat old)
-    (size : old.length = 8) (k : Q a (s.space.store x.mem sp.toNat (a.gpr.get src).toBytes)) :
-    s.Computes (.move (.mov .b64 (.mem addr (.reg (.low src))))) a x Q := by
+theorem Computes.st (w : Size) (low : sp.toNat + w.bytes ≤ 2 ^ 47)
+    {old Q} (apart : s.space.Apart) (held : PointsTo s.space s.footprint x.mem .write sp.toNat old)
+    (size : old.length = w.bytes) (k : Q a (s.space.store x.mem sp.toNat (Bits.zext w.bits (a.gpr.get src)).toBytes)) :
+    s.Computes (.move (.mov w (.mem addr (.reg (.low src))))) a x Q := by
   rintro r o rfl
-  refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done (ptr r rfl) ?_))))))
-  exact .storeSlot plain restarts low apart o held size (Names.flat (flat r)) ⟨rfl, _, rfl, k⟩
+  cases w <;> refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done (ptr r rfl) ?_))))))
+  all_goals exact .storeSlot plain restarts (by decide) low apart o held size (Names.flat (flat r)) ⟨rfl, _, rfl, k⟩
 
-theorem Computes.ld {Q} (held : PointsTo s.space s.footprint x.mem .read sp.toNat v.toBytes)
-    (k : Q (a.set dst v) x.mem) :
-    s.Computes (.move (.mov .b64 (.reg (.low dst) (.mem addr)))) a x Q := by
+theorem Computes.ld (w : Size32Up) {v : Bits (8 * w.bytes)} (low : sp.toNat + w.bytes ≤ 2 ^ 47)
+    {Q} (held : PointsTo s.space s.footprint x.mem .read sp.toNat v.toBytes)
+    (k : Q (a.set dst (v.setWidth 64)) x.mem) :
+    s.Computes (.move (.mov w.size (.reg (.low dst) (.mem addr)))) a x Q := by
   rintro r o rfl
-  refine .bind (.done rfl (.bind (.bind (.bind (.done (ptr r rfl) ?_)))))
-  refine .loadSlot plain restarts low o held (Names.flat (flat r)) ?_
-  exact ⟨rfl, _, rfl, k⟩
+  cases w <;> refine .bind (.done rfl (.bind (.bind (.bind (.done (ptr r rfl) ?_)))))
+  all_goals refine .loadSlot plain restarts (by decide) low o held (Names.flat (flat r)) ?_
+  all_goals exact ⟨rfl, _, rfl, k⟩
 
 end X86.User.WpEnv

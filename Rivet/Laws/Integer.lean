@@ -12,7 +12,7 @@ set_option maxRecDepth 4096
 
 attribute [rivet] Insn.AluOp.apply Insn.AluOp.flags Insn.logicFlags
 
-attribute [rivet] Size32Up.bits Size32Up.size Size.bits
+attribute [rivet] Size32Up.bytes Size32Up.bits Size32Up.size Size.bits
 
 def arith (w : Size32Up) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) : Instr :=
   .arithmetic (.alu op w.size (.inPlace (.reg (.low (reg g)) (src.operand w.size))) .set)
@@ -63,7 +63,7 @@ theorem Contract.alu (pc : BitVec 64) (w : Size32Up) (op : Insn.AluOp) (g : Rive
   rw [src.value m source,m.regs g real]
   intro fl zero carry sign overflow
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.stdout,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
 
 attribute [rivet] Insn.ShiftOp.apply Insn.PlainShift.op Insn.ShiftOp.carry Insn.countBits Bits.sshiftRight
 
@@ -140,40 +140,49 @@ theorem Contract.shift (pc : BitVec 64) (w : Size32Up) (op : Insn.PlainShift) (g
   intro fl zero carry sign overflow
   refine ⟨_,?_,?_,fl.of,rfl⟩
   · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
-      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.stdout,m.system⟩
+      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
 
-theorem subCarry (x y : U64) :
+theorem subCarry (w : Size) (x y : Bits w.bits) :
     (Insn.subFlags x y (x - y) defaultFlags).cf = decide (x < y) := by
-  change BitVec.msb ((~~~x &&& y) ||| ((~~~x ||| y) &&& (x - y))) = _
+  change Bits.msb ((~~~x &&& y) ||| ((~~~x ||| y) &&& (x - y))) = _
+  rw [msb_eq]
   apply Bool.eq_iff_iff.mpr
-  simp only [BitVec.msb_or, BitVec.msb_and, BitVec.msb_not]
-  simp only [Bool.or_eq_true,
+  revert x y
+  cases w <;> simp only [Size.bits] <;> intro x y
+  all_goals simp only [BitVec.msb_or, BitVec.msb_and, BitVec.msb_not]
+  all_goals simp only [Bool.or_eq_true,
     Bool.and_eq_true, Bool.not_eq_true', BitVec.msb_eq_decide, decide_eq_true_eq,
     decide_eq_false_iff_not, BitVec.lt_def, BitVec.toNat_sub]
-  omega
+  all_goals omega
+
+theorem subOverflow {n} (x y : Bits n) :
+    (Insn.compareFlags x y defaultFlags).of = x.ssubOverflow y := by
+  change Bits.msb ((x ^^^ y) &&& (x ^^^ (x - y))) = _
+  rw [msb_eq,BitVec.msb_and,BitVec.msb_xor,BitVec.msb_xor,BitVec.ssubOverflow_eq]
+  cases BitVec.msb x <;> cases BitVec.msb y <;> cases BitVec.msb (x - y) <;> decide
 
 theorem computes_cmp {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
-    {src : Input} {Q : IntRegs → Contents → Prop}
-    (k : let x := a.gpr.get (reg g)
-         let y := src.read (fun r => a.gpr.get (reg r))
+    {w : Size} {src : Input} {Q : IntRegs → Contents → Prop}
+    (k : let x := (a.gpr.get (reg g)).setWidth w.bits
+         let y := (src.read (fun r => a.gpr.get (reg r))).setWidth w.bits
          Q {a with flags := Insn.compareFlags x y a.flags} state.mem) :
-    env.Computes (.arithmetic (.cmp .b64 (.reg (.low (reg g)) (src.operand .b64)))) a state Q := by
+    env.Computes (.arithmetic (.cmp w (.reg (.low (reg g)) (src.operand w)))) a state Q := by
   rintro r _ rfl
-  cases src <;> exact ⟨rfl,_,rfl,k⟩
+  cases src <;> cases w <;> exact ⟨rfl,_,rfl,k⟩
 
-theorem Contract.cmp (pc : BitVec 64) (g : Rivet.Reg) (src : Input) (s : MachineState)
+theorem Contract.cmp (pc : BitVec 64) (w : Size) (g : Rivet.Reg) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.arithmetic (.cmp .b64 (.reg (.low (reg g)) (src.operand .b64)))))
+    (decoded : Portable bs (.arithmetic (.cmp w (.reg (.low (reg g)) (src.operand w)))))
     (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.valid) :
-    let x := s.registers g
-    let y := src.read s.registers
+    let x := (s.registers g).setWidth w.bits
+    let y := (src.read s.registers).setWidth w.bits
     Reaches s {} (· = { s with
       status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := x == y,
       signFlag := (x-y).msb, carryFlag := decide (x < y),
-      overflowFlag := (Insn.compareFlags x y defaultFlags).of }) := by
+      overflowFlag := x.ssubOverflow y }) := by
   intro x y
   refine one location fetched decoded low ?_ ?_
   · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
@@ -181,11 +190,11 @@ theorem Contract.cmp (pc : BitVec 64) (g : Rivet.Reg) (src : Input) (s : Machine
   apply computes_cmp
   dsimp only
   rw [src.value m source,m.regs g real]
-  refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry x y,rfl,rfl,m.fs,m.xmm,m.stdout,m.system⟩
-  change (x - y == 0#64) = (x == y)
+  refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry w x y,msb_eq (x - y),subOverflow x y,m.fs,m.xmm,m.files,m.system⟩
+  change (x - y == 0#w.bits) = (x == y)
   apply Bool.eq_iff_iff.mpr
   simp only [beq_iff_eq]
-  bv_omega
+  rw [eq_comm, BitVec.eq_sub_iff_add_eq, BitVec.zero_add, eq_comm]
 
 theorem Contract.nop (pc : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -196,7 +205,7 @@ theorem Contract.nop (pc : BitVec 64) (s : MachineState)
   intro X a v m f j saved env o _ rst r ord eq
   refine ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq]
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.stdout,m.system⟩
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system⟩
 
 theorem computes_lea {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg} {d : U64}
     {Q : IntRegs → Contents → Prop} (k : Q (a.set (reg g) (a.rip + d)) state.mem) :
@@ -218,6 +227,6 @@ theorem Contract.lea (pc : BitVec 64) (g : Rivet.Reg) (d : U64) (s : MachineStat
   intro X a v m f j saved env o _ rst
   apply computes_lea
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (next+d) _ _,m.zf,m.cf,m.sf,m.ov,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.stdout,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
 
 end Rivet.Internal

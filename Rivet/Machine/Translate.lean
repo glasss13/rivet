@@ -97,15 +97,15 @@ theorem Wp.pages {p q : U64} {a b : PAddr} {m n Q d}
 
 
 variable {la : U64} {bytes : List Byte}
-theorem parts (held : PointsTo s.space s.footprint x.mem kind la.toNat bytes)
-    (size : bytes.length = 8) (low : la.toNat + 8 ≤ 2^47)
-    (i : Nat) (lt : i < 8)
+theorem parts {n : Nat} (held : PointsTo s.space s.footprint x.mem kind la.toNat bytes)
+    (size : bytes.length = n) (low : la.toNat + n ≤ 2^47)
+    (i : Nat) (lt : i < n)
     (beginFits : la.toNat % pageBytes + i ≤ pageBytes)
-    (endFits : (la.toNat + i) % pageBytes + (8-i) ≤ pageBytes) :
+    (endFits : (la.toNat + i) % pageBytes + (n-i) ≤ pageBytes) :
     let q := la + Bits.ofNat 64 i
     ∃ a b, q.toNat < 2^47 ∧ s.space.lookup kind la.toNat = some a ∧
       s.space.lookup kind q.toNat = some b ∧
-      s.space.loc kind la.toNat 8 = List.range' a i ++ List.range' b (8-i) := by
+      s.space.loc kind la.toNat n = List.range' a i ++ List.range' b (n-i) := by
   intro q
   have addr : q.toNat = la.toNat + i := by
     change BitVec.toNat (la + BitVec.ofNat 64 i) = _
@@ -118,21 +118,21 @@ theorem parts (held : PointsTo s.space s.footprint x.mem kind la.toNat bytes)
   rw [← inPage left beginFits, ← inPage right endFits, AddressSpace.loc, AddressSpace.loc,
     AddressSpace.loc, ← List.filterMap_append,Nat.add_zero,List.range'_append_1,Nat.add_sub_of_le (Nat.le_of_lt lt)]
 
-theorem Wp.locateWord {Q} (saved : Plain x.saved.user) (restarts : s.Restarts x)
+theorem Wp.locateWord {Q n} (bound : 0 < n ∧ n ≤ 8) (saved : Plain x.saved.user) (restarts : s.Restarts x)
     (held : PointsTo s.space s.footprint x.mem kind la.toNat bytes)
-    (size : bytes.length = 8) (low : la.toNat + 8 ≤ 2^47)
-    (k : Q (s.space.loc kind la.toNat 8) x) :
-    s.Wp (Physical.locate la 8 ⟨kind,.user,.b64⟩) x Q := by
+    (size : bytes.length = n) (low : la.toNat + n ≤ 2^47)
+    (k : Q (s.space.loc kind la.toNat n) x) :
+    s.Wp (Physical.locate la n ⟨kind,.user,.b64⟩) x Q := by
   have l : la.toNat < 2^47 := by omega
   rw [Physical.locate]
   dsimp only
-  by_cases page : la.toNat % pageBytes + 8 ≤ pageBytes
+  by_cases page : la.toNat % pageBytes + n ≤ pageBytes
   · have ⟨a,found,_⟩ := held.at (k := 0) (by omega)
     rw [Nat.add_zero] at found
-    have one : s.Wp (locateInPage la 8 ⟨kind,.user,.b64⟩) x Q := by
+    have one : s.Wp (locateInPage la n ⟨kind,.user,.b64⟩) x Q := by
       rw [inPage found page] at k
       exact .bind (.translate saved l found restarts k)
-    rw [show min 8 (pageBytes - la.toNat % pageBytes) = 8 by omega,ite_eq_left (by rfl),locateLines]
+    rw [show min n (pageBytes - la.toNat % pageBytes) = n by omega,ite_eq_left (by simp),locateLines]
     dsimp only
     split
     · exact one
@@ -140,27 +140,27 @@ theorem Wp.locateWord {Q} (saved : Plain x.saved.user) (restarts : s.Restarts x)
       cases c
       · exact one
       · let m := lineBytes - la.toNat % lineBytes
-        have short : m < 8 := by unfold m; simp only [leb_iff] at *; omega
+        have short : m < n := by unfold m; simp only [leb_iff] at *; omega
         obtain ⟨a,b,r,left,right,eq⟩ := parts held size low m short
           (by omega) (by unfold pageBytes at *; omega)
         rw [eq] at k
         exact .bind (.bind (.translate saved l left restarts
           (.bind (.bind (.translate saved r right restarts k)))))
   · let m := pageBytes - la.toNat % pageBytes
-    have short : m < 8 := by unfold m; omega
+    have short : m < n := by unfold m; omega
     obtain ⟨a,b,r,left,right,eq⟩ := parts held size low m short
       (by unfold m pageBytes; omega) (by unfold m pageBytes; omega)
     rw [eq] at k
-    rw [show min 8 (pageBytes - la.toNat % pageBytes) = m by unfold m; omega,
-      ite_eq_right (by simp; omega), show (8-m-1)/pageBytes+1 = 1 by unfold pageBytes; omega,
+    rw [show min n (pageBytes - la.toNat % pageBytes) = m by unfold m; omega,
+      ite_eq_right (by simp; omega), show (n-m-1)/pageBytes+1 = 1 by unfold pageBytes; omega,
       show List.range 1 = [0] by rfl, List.map_cons,List.map_nil,Nat.mul_zero,Nat.add_zero,List.map_cons,List.map_nil,
-      show min pageBytes (8-m) = 8-m by unfold pageBytes; omega,retried]
+      show min pageBytes (n-m) = n-m by unfold pageBytes; omega,retried]
     refine .bind (.bind (.pages saved restarts l r left right (.bind (.choice fun c => ?_))))
     cases c
-    · change Q [List.range' a m,List.range' b (8-m)].flatten x
+    · change Q [List.range' a m,List.range' b (n-m)].flatten x
       simpa using k
     · refine .pages saved restarts l r left right ?_
-      change Q [List.range' a m,List.range' b (8-m)].flatten x
+      change Q [List.range' a m,List.range' b (n-m)].flatten x
       simpa using k
 
 end X86.User.WpEnv

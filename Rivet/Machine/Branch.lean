@@ -36,7 +36,7 @@ theorem Computes.ret (rsp : a.gpr.get .rsp = sp)
   refine .bind (.done (stackOffset o) ?_)
   rw [BitVec.add_zero]
   refine .bind ?_
-  refine .mono (.loadSlot plain restarts low o held (Names.flat rfl) ?_) fun _ _ _ => .bind
+  refine .mono (.loadSlot (n := 8) plain restarts (by decide) low o held (Names.flat rfl) ?_) fun _ _ _ => .bind
   refine .bind (.done (moveStack o) ?_)
   let t := {r with gpr := r.gpr.set .rsp (r.gpr.get .rsp + 8#64)}
   have ot : Ordinary s.config t := ⟨{o.user with},o.system,o.hidden⟩
@@ -70,7 +70,7 @@ theorem Computes.call {d : U64} {old} (apart : s.space.Apart) (rsp : a.gpr.get .
   simp only [User.Wp]
   refine .done (when_done (early _)) ?_
   refine .bind (.bind (.done (stackOffset o) ?_))
-  refine .mono (.storeSlot plain restarts low apart o held size (Names.flat rfl) ?_) fun _ _ _ => .bind
+  refine .mono (.storeSlot plain restarts (by decide) low apart o held size (Names.flat rfl) ?_) fun _ _ _ => .bind
   refine .done (moveStack o) ?_
   let t := {r with gpr := r.gpr.set .rsp (r.gpr.get .rsp + -8#64)}
   have ot : Ordinary s.config t := ⟨{o.user with},o.system,o.hidden⟩

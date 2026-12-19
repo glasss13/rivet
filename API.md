@@ -61,17 +61,6 @@ If `k` proves the rest of the block, `exact Block.then (k s entry pre)` forwards
 the postcondition and checks the outer frame. Combine two proofs of preservation
 with the same change list using `last.trans first`.
 
-## Prove a Linux executable
-
-Prove `Correct file launch post` with `block.correct layout_ok valid`.
-For each `start : Starts file launch s`, use `start.entry layout_ok` for
-the code and entry address, and `start.segment` for permissions and bytes.
-Show that the block’s postcondition implies `post t.stdout code` on exit.
-
-Proofs cover one thread. List `stdout := true` when output may change.
-A nonempty stdout write returns a positive count or an error (including
-`EINTR`) without a signal. See [syscall rules](Rivet/Laws/Syscalls.lean).
-
 ## What Rivet can see
 
 - Expose facts through `abbrev` or public `Prop` structures. Write

@@ -10,7 +10,7 @@ structure Changes where
   xmm : List Xmm := []
   memory : List Region := []
   kernel : Bool := false
-  stdout : Bool := false
+  files : Bool := false
   unrestricted : Bool := false
 
 abbrev Changes.all : Changes := { unrestricted := true }
@@ -28,7 +28,7 @@ structure MachineState.SameExcept (t s : MachineState) (c : Changes) : Prop wher
   sameMemory : c.unrestricted = false → ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) →
     t.memory address = s.memory address
   sameKernel : c.unrestricted = false → c.kernel = false → t.kernel = s.kernel
-  sameStdout : c.unrestricted = false → c.stdout = false → t.stdout = s.stdout
+  sameFiles : c.unrestricted = false → c.files = false → t.files = s.files
   sameCode : t.code = s.code
 
 theorem MachineState.SameExcept.trans {s u t : MachineState} {c : Changes}
@@ -37,7 +37,7 @@ theorem MachineState.SameExcept.trans {s u t : MachineState} {c : Changes}
    fun l x h => (last.sameXmm l x h).trans (first.sameXmm l x h),
    fun l p h => (last.sameMemory l p h).trans (first.sameMemory l p h),
    fun l k => (last.sameKernel l k).trans (first.sameKernel l k),
-   fun l f => (last.sameStdout l f).trans (first.sameStdout l f),
+   fun l f => (last.sameFiles l f).trans (first.sameFiles l f),
    last.sameCode.trans first.sameCode⟩
 
 namespace Internal

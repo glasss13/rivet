@@ -1,10 +1,9 @@
 module
-public import Rivet.Loader.Exe
 public import Rivet.Machine.Start
 public import Rivet.Machine.Flat
 @[expose] public section
-namespace Rivet.Internal
-open X86 X86.User X86.User.Linux
+namespace Rivet
+open X86 X86.User X86.User.Linux Internal
 
 def pageAccess : Option Mapping → Rivet.Access
   | none => .unmapped
@@ -14,7 +13,7 @@ def pageAccess : Option Mapping → Rivet.Access
     else if m.executable then .readExec
     else .readOnly
 
-def initialState (image : ProcessImage) (boot : Boot) (launch : Launch) :
+def initialState (image : ProcessImage) (boot : Boot) (launch : Launch) (files : FileSystem) :
     MachineState where
   registers g := if g = .fsBase then image.regs.fs.base else image.regs.gpr.get (reg g)
   xmmRegisters g := (image.regs.vec.get (xmmIndex g)).zext 128
@@ -28,28 +27,29 @@ def initialState (image : ProcessImage) (boot : Boot) (launch : Launch) :
   kernel := {
     access := fun p => pageAccess (image.pages.space.get (p.toNat / pageBytes))
     tid := ((image.state boot launch).task 0).tid
-    pid := (image.state boot launch).pid
-    passes := launch.seccomp.Passes
-    inherited := fun fd => fd ∈ launch.descriptors ∧ fd < 2 ^ 31 }
-  stdout := []
+    breakStart := BitVec.ofNat 64 (image.state boot launch).startBrk
+    programBreak := BitVec.ofNat 64 (image.state boot launch).brk }
+  files
   status := .running image.regs.rip
 
 variable {image : ProcessImage} {boot : Boot} {launch : Launch} {file : X86.User.File}
 
-theorem initialState.matches {config : UserConfig}
-    (l : image.Valid boot file launch) (wf : WellFormed (image.machine boot launch)) :
-    Matches ⟨config,image.pages.space.footprint⟩ (initialState image boot launch)
+theorem initialState.matches {config : UserConfig} {files : FileSystem}
+    (l : image.Valid boot file launch) (wf : WellFormed (image.machine boot launch))
+    (passes : ∀ call, launch.seccomp.Passes call) (opened : 1 ∈ launch.descriptors) :
+    Matches ⟨config,image.pages.space.footprint,files⟩ (initialState image boot launch files)
       (visible image.regs) (image.machine boot launch).view := by
   have apart : image.pages.space.Apart := wf.spaceApart rfl
   refine ⟨⟨apart, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
-    fun _ => rfl,rfl,⟨rfl,rfl,fun _ => id,
-      fun _ fd => ⟨ProcessImage.has fd.1 fd.2,ProcessImage.inherited _⟩⟩⟩
+    fun _ => rfl,rfl,⟨rfl,rfl,rfl,rfl,passes,
+      ⟨ProcessImage.has opened (by decide),ProcessImage.inherited _⟩⟩⟩
   · intro p ok
     change (pageAccess ((image.pages.get (p.toNat / pageBytes)).map _)).readable = true at ok
     cases e : image.pages.get (p.toNat / pageBytes) with
     | none => simp [e,pageAccess,Access.readable] at ok
     | some m =>
       have := l.low _ (Option.isSome_iff_exists.mpr ⟨m,e⟩)
+      unfold taskSize pageBytes
       unfold pageBytes userPages at this
       omega
   intro k p ok
@@ -73,9 +73,9 @@ theorem initialState.matches {config : UserConfig}
     | _ => contradiction
 
 theorem initialState.segment (l : image.Valid boot file launch)
-    {g : Elf.Segment} (member : g ∈ image.program.elf.segments)
+    (files : FileSystem) {g : Elf.Segment} (member : g ∈ image.program.elf.segments)
     (p : BitVec 64) (contains : g.contains p.toNat) (fixed : image.program.base = 0) :
-    let s := initialState image boot launch
+    let s := initialState image boot launch files
     s.kernel.access p = pageAccess (some ⟨0,g.readable,g.writable,g.executable,none⟩) ∧
       s.memory p = (g.byte file p.toNat).toFin := by
   obtain ⟨frame,mapped,held,_⟩ := l.segments g p.toNat member contains
@@ -84,4 +84,4 @@ theorem initialState.segment (l : image.Valid boot file launch)
   simp only [initialState,PageMap.space,Table.get_ofFn,mapped,Option.map_some,Option.getD_some]
   exact ⟨rfl,congrArg BitVec.toFin held⟩
 
-end Rivet.Internal
+end Rivet
