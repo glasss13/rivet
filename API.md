@@ -70,8 +70,8 @@ permissions and bytes for fixed-address ELF segments. See [Retry](tests/Retry.le
 
 The model runs one thread. `outputWorld` permits short writes and errors on
 stdout, excluding zero returns and signals. Current syscall rules cover
-nonempty stdout `write`, `ARCH_SET_FS` and `exit_group`. Word loads and stores
-require eight-byte alignment. An instruction without a rule stops `rivet_step`.
+nonempty stdout `write`, `ARCH_SET_FS` and `exit_group`.
+An instruction without a rule stops `rivet_step`.
 
 ## What Rivet can see
 

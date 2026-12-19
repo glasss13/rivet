@@ -94,9 +94,9 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | .r14 => pure (toExpr Reg.r14)
     | .r15 => pure (toExpr Reg.r15)
     | _ => throwError unsupported
-  let operand : X86.Insn.RegMemImm .b64 → MetaM Expr
+  let operand {sz : X86.Size} : X86.Insn.RegMemImm sz → MetaM Expr
     | .reg (.low x) => do pure (mkApp (mkConst ``Input.reg) (← gpr x))
-    | .imm n => pure (mkApp (mkConst ``Input.imm) (toExpr (n : BitVec 64)))
+    | .imm n => pure (mkApp (mkConst ``Input.imm) (toExpr (n.setWidth 64 : BitVec 64)))
     | _ => throwError unsupported
   let disp (index : Option X86.Insn.Index) (d : BitVec 64) : MetaM Expr := do
     let some i := index | return mkApp (mkConst ``Displacement.plain) (toExpr d)
@@ -107,26 +107,56 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .x8 => ``X86.Insn.Scale.x8
     return mkApp3 (mkConst ``Displacement.indexed) (← gpr i.reg) (mkConst scale) (toExpr d)
   match op with
+  | .move .nop => return (``Contract.nop, #[])
   | .arithmetic (.cmp .b64 (.reg (.low r) src)) => return (``Contract.cmp, #[← gpr r, ← operand src])
   | .arithmetic (.unary .inc .b64 (.inPlace (.reg (.low r))) .set) => return (``Contract.inc, #[← gpr r])
   | .arithmetic (.unary .dec .b64 (.inPlace (.reg (.low r))) .set) => return (``Contract.dec, #[← gpr r])
-  | .arithmetic (.test .b64 (.reg (.low r)) (.reg (.low q))) =>
-    unless r == q do throwError unsupported
-    return (``Contract.test, #[← gpr r])
-  | .arithmetic (.alu op .b64 (.inPlace (.reg (.low r) src)) .set) =>
+  | .arithmetic (.test sz (.reg (.low r)) src) =>
+    let width := match sz with
+      | .b8 => ``X86.Size.b8
+      | .b16 => ``X86.Size.b16
+      | .b32 => ``X86.Size.b32
+      | .b64 => ``X86.Size.b64
+    let arg ← match src with
+      | .reg g => operand (sz := sz) (.reg g)
+      | .imm v => operand (sz := sz) (.imm v)
+    return (``Contract.test, #[mkConst width,← gpr r,arg])
+  | .arithmetic (.alu op sz (.inPlace (.reg (.low r) src)) .set) =>
+    let w ← match sz with
+      | .b32 => pure ``X86.Size32Up.b32
+      | .b64 => pure ``X86.Size32Up.b64
+      | _ => throwError unsupported
     let kind := match op with
       | .add => ``X86.Insn.AluOp.add
       | .sub => ``X86.Insn.AluOp.sub
       | .and => ``X86.Insn.AluOp.and
       | .or => ``X86.Insn.AluOp.or
       | .xor => ``X86.Insn.AluOp.xor
-    return (``Contract.alu, #[mkConst kind, ← gpr r, ← operand src])
+    return (``Contract.alu, #[mkConst w,mkConst kind, ← gpr r, ← operand src])
   | .move (.lea .b64 r ⟨.ds,.rip,d,.b64⟩) => return (``Contract.lea, #[← gpr r,toExpr d])
   | .move (.mov .b64 (.reg (.low r) (.imm n))) => return (``Contract.movImm, #[← gpr r,toExpr (n : BitVec 64)])
   | .move (.mov .b32 (.reg (.low r) (.imm n))) => return (``Contract.mov32, #[← gpr r,toExpr (n : BitVec 32)])
-  | .move (.mov .b64 (.reg (.low r) (.reg (.low q)))) => return (``Contract.movReg, #[toExpr false, ← gpr r, ← gpr q])
-  | .move (.mov .b32 (.reg (.low r) (.reg (.low q)))) => return (``Contract.movReg, #[toExpr true, ← gpr r, ← gpr q])
-  | .stack (.push .b64 (.reg (.low r))) => return (``Contract.push, #[← gpr r])
+  | .move (.mov sz (.reg (.low r) (.reg (.low q)))) =>
+    let w ← match sz with
+      | .b32 => pure ``X86.Size32Up.b32
+      | .b64 => pure ``X86.Size32Up.b64
+      | _ => throwError unsupported
+    return (``Contract.movReg, #[mkApp (mkConst ``RegisterMove.copy) (mkConst w), ← gpr r, ← gpr q])
+  | .move (.extend sign dst r width (.reg (.low q))) =>
+    let sg := match sign with
+      | .signed => ``X86.Insn.Sign.signed
+      | .unsigned => ``X86.Insn.Sign.unsigned
+    let w ← match dst with
+      | .b32 => pure ``X86.Size32Up.b32
+      | .b64 => pure ``X86.Size32Up.b64
+      | _ => throwError unsupported
+    let sz := match width with
+      | .b8 => ``X86.Size32Down.b8
+      | .b16 => ``X86.Size32Down.b16
+      | .b32 => ``X86.Size32Down.b32
+    let move := mkApp3 (mkConst ``RegisterMove.extend) (mkConst sg) (mkConst w) (mkConst sz)
+    return (``Contract.movReg, #[move, ← gpr r, ← gpr q])
+  | .stack (.push .b64 src) => return (``Contract.push, #[← operand src])
   | .stack (.pop .b64 (.reg (.low r))) => return (``Contract.pop, #[← gpr r])
   | .branch (.call .b64 d) => return (``Contract.call, #[toExpr d])
   | .branch (.jmp .b64 d) => return (``Contract.jump, #[toExpr d])

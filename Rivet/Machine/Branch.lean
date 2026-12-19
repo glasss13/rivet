@@ -21,8 +21,8 @@ theorem Computes.jump {d : U64} (low : (a.rip + d).toNat < 2^47)
   exact .jump (target := r.rip + d) o low ⟨rfl,_,rfl,k⟩
 
 variable {sp v : U64} (plain : Plain x.saved.user) (restarts : s.Restarts x)
-  (aligned : sp.toNat % 8 = 0) (low : sp.toNat < 2 ^ 47)
-include plain restarts aligned low
+  (low : sp.toNat + 8 ≤ 2 ^ 47)
+include plain restarts low
 
 theorem Computes.ret (rsp : a.gpr.get .rsp = sp)
     (held : PointsTo s.space s.footprint x.mem .read sp.toNat v.toBytes)
@@ -36,7 +36,7 @@ theorem Computes.ret (rsp : a.gpr.get .rsp = sp)
   refine .bind (.done (stackOffset o) ?_)
   rw [BitVec.add_zero]
   refine .bind ?_
-  refine .mono (.loadSlot plain restarts aligned low o held (Names.flat rfl) ?_) fun _ _ _ => .bind
+  refine .mono (.loadSlot plain restarts low o held (Names.flat rfl) ?_) fun _ _ _ => .bind
   refine .bind (.done (moveStack o) ?_)
   let t := {r with gpr := r.gpr.set .rsp (r.gpr.get .rsp + 8#64)}
   have ot : Ordinary s.config t := ⟨{o.user with},o.system,o.hidden⟩
@@ -50,7 +50,7 @@ theorem Computes.ret (rsp : a.gpr.get .rsp = sp)
   rw [zero]
   exact ⟨rfl,_,rfl,k⟩
 
-theorem Computes.call {d : U64} {old} (rsp : a.gpr.get .rsp = sp + 8#64)
+theorem Computes.call {d : U64} {old} (apart : s.space.Apart) (rsp : a.gpr.get .rsp = sp + 8#64)
     (held : PointsTo s.space s.footprint x.mem .write sp.toNat old) (size : old.length = 8)
     (target : (a.rip + d).toNat < 2^47)
     (k : Q {a.set .rsp sp with rip := a.rip + d} (s.space.store x.mem sp.toNat a.rip.toBytes)) :
@@ -70,7 +70,7 @@ theorem Computes.call {d : U64} {old} (rsp : a.gpr.get .rsp = sp + 8#64)
   simp only [User.Wp]
   refine .done (when_done (early _)) ?_
   refine .bind (.bind (.done (stackOffset o) ?_))
-  refine .mono (.storeSlot plain restarts aligned low o held size (Names.flat rfl) ?_) fun _ _ _ => .bind
+  refine .mono (.storeSlot plain restarts low apart o held size (Names.flat rfl) ?_) fun _ _ _ => .bind
   refine .done (moveStack o) ?_
   let t := {r with gpr := r.gpr.set .rsp (r.gpr.get .rsp + -8#64)}
   have ot : Ordinary s.config t := ⟨{o.user with},o.system,o.hidden⟩

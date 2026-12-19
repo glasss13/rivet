@@ -6,25 +6,7 @@ open X86 X86.User X86.User.Linux X86.User.WpEnv
 set_option maxHeartbeats 1800000
 set_option maxRecDepth 4096
 
-inductive Input
-  | reg (g : Rivet.Reg)
-  | imm (v : BitVec 64)
-
-def Input.operand : Input → Insn.RegMemImm .b64
-  | .reg g => .reg (.low (Rivet.Internal.reg g))
-  | .imm v => .imm v
-
-@[rivet] def Input.read (registers : Rivet.Reg → U64) : Input → U64
-  | .reg g => registers g
-  | .imm v => v
-
-def Input.valid : Input → Prop
-  | .reg g => g ≠ .fsBase
-  | .imm _ => True
-
-instance (i : Input) : Decidable i.valid := by cases i <;> unfold Input.valid <;> infer_instance
-
-@[rivet] def flags (op : Insn.AluOp) (x y z : U64) : Bool × Bool :=
+@[rivet] def flags {n} (op : Insn.AluOp) (x y z : Bits n) : Bool × Bool :=
   match op with
   | .add => ((Insn.addFlags x y z defaultFlags).cf, (Insn.addFlags x y z defaultFlags).of)
   | .sub => ((Insn.subFlags x y z defaultFlags).cf, (Insn.subFlags x y z defaultFlags).of)
@@ -32,43 +14,45 @@ instance (i : Input) : Decidable i.valid := by cases i <;> unfold Input.valid <;
 
 attribute [rivet] Insn.AluOp.apply
 
-def arith (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) : Instr :=
-  .arithmetic (.alu op .b64 (.inPlace (.reg (.low (reg g)) src.operand)) .set)
+attribute [rivet] Size32Up.bits Size32Up.size Size.bits
 
-theorem computes_alu {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
+def arith (w : Size32Up) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) : Instr :=
+  .arithmetic (.alu op w.size (.inPlace (.reg (.low (reg g)) (src.operand w.size))) .set)
+
+theorem computes_alu {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
     {op : Insn.AluOp} {src : Input} {Q : IntRegs → Contents → Prop}
-    (k : let x := a.gpr.get (reg g)
-         let y := src.read (fun r => a.gpr.get (reg r))
+    (k : let x := (a.gpr.get (reg g)).setWidth w.bits
+         let y := (src.read (fun r => a.gpr.get (reg r))).setWidth w.bits
          let z := op.apply x y
-         ∀ f : Flags, f.zf = (z == 0#64) → f.cf = (flags op x y z).1 →
+         ∀ f : Flags, f.zf = (z == 0#w.bits) → f.cf = (flags op x y z).1 →
            f.sf = Bits.msb z → f.of = (flags op x y z).2 →
-           Q {a.set (reg g) z with flags := f} state.mem) :
-    env.Computes (arith op g src) a state Q := by
+           Q {a.set (reg g) (z.setWidth 64) with flags := f} state.mem) :
+    env.Computes (arith w op g src) a state Q := by
   rintro r _ rfl
-  let x := r.gpr.get (reg g)
-  let y := src.read (fun i => r.gpr.get (reg i))
+  let x := (r.gpr.get (reg g)).setWidth w.bits
+  let y := (src.read (fun i => r.gpr.get (reg i))).setWidth w.bits
   cases op
   case add =>
     have post := k (Insn.addFlags x y (x + y) r.flags) rfl rfl rfl rfl
-    cases src <;> exact ⟨rfl,_,rfl,post⟩
+    cases w <;> cases src <;> exact ⟨rfl,_,rfl,post⟩
   case sub =>
     have post := k (Insn.subFlags x y (x - y) r.flags) rfl rfl rfl rfl
-    cases src <;> exact ⟨rfl,_,rfl,post⟩
-  all_goals cases src <;> refine ⟨trivial, fun free _ => ?_⟩
+    cases w <;> cases src <;> exact ⟨rfl,_,rfl,post⟩
+  all_goals cases w <;> cases src <;> refine ⟨trivial, fun free _ => ?_⟩
   all_goals cases free
   all_goals first
     | exact ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩
     | exact ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩⟩
 
-theorem Contract.alu (pc : BitVec 64) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) (s : MachineState)
+theorem Contract.alu (pc : BitVec 64) (w : Size32Up) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (arith op g src)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (decoded : Portable bs (arith w op g src)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
     (real : g ≠ .fsBase) (source : src.valid) :
-    let x := s.registers g
-    let y := src.read s.registers
+    let x := (s.registers g).setWidth w.bits
+    let y := (src.read s.registers).setWidth w.bits
     let z := op.apply x y
-    Reaches s {registers := [g]} (· = { s.writeRegister g z with
-      status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := z == 0#64,
+    Reaches s {registers := [g]} (· = { s.writeRegister g (z.setWidth 64) with
+      status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := z == 0#w.bits,
       signFlag := Bits.msb z, carryFlag := (flags op x y z).1, overflowFlag := (flags op x y z).2 }) := by
   intro x y z
   refine one location fetched decoded low ?_ ?_
@@ -76,15 +60,11 @@ theorem Contract.alu (pc : BitVec 64) (op : Insn.AluOp) (g : Rivet.Reg) (src : I
     intro _ r ne
     simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
   intro X a v m f j saved env o _ rst
-  have value : src.read (fun r => a.gpr.get (reg r)) = src.read s.registers := by
-    cases src with
-    | imm => rfl
-    | reg r => exact m.regs r source
   apply computes_alu
   dsimp only
-  rw [value,m.regs g real]
+  rw [src.value m source,m.regs g real]
   intro fl zero carry sign overflow
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g z _ _,zero,carry,sign,overflow,
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
 
 theorem subCarry (x y : U64) :
@@ -102,13 +82,13 @@ theorem computes_cmp {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet
     (k : let x := a.gpr.get (reg g)
          let y := src.read (fun r => a.gpr.get (reg r))
          Q {a with flags := Insn.compareFlags x y a.flags} state.mem) :
-    env.Computes (.arithmetic (.cmp .b64 (.reg (.low (reg g)) src.operand))) a state Q := by
+    env.Computes (.arithmetic (.cmp .b64 (.reg (.low (reg g)) (src.operand .b64)))) a state Q := by
   rintro r _ rfl
   cases src <;> exact ⟨rfl,_,rfl,k⟩
 
 theorem Contract.cmp (pc : BitVec 64) (g : Rivet.Reg) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.arithmetic (.cmp .b64 (.reg (.low (reg g)) src.operand))))
+    (decoded : Portable bs (.arithmetic (.cmp .b64 (.reg (.low (reg g)) (src.operand .b64)))))
     (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.valid) :
     let x := s.registers g
     let y := src.read s.registers
@@ -120,18 +100,25 @@ theorem Contract.cmp (pc : BitVec 64) (g : Rivet.Reg) (src : Input) (s : Machine
   refine one location fetched decoded low ?_ ?_
   · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro X a v m f j saved env o _ rst
-  have value : src.read (fun r => a.gpr.get (reg r)) = y := by
-    cases src with
-    | imm => rfl
-    | reg r => exact m.regs r source
   apply computes_cmp
   dsimp only
-  rw [value,m.regs g real]
+  rw [src.value m source,m.regs g real]
   refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry x y,rfl,rfl,m.fs,m.xmm,m.files,m.system⟩
   change (x - y == 0#64) = (x == y)
   apply Bool.eq_iff_iff.mpr
   simp only [beq_iff_eq]
   bv_omega
+
+theorem Contract.nop (pc : BitVec 64) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.move .nop)) (low : pc.toNat + bs.length ≤ 2 ^ 47) :
+    Reaches s {} (· = {s with status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
+  refine one location fetched decoded low ?_ ?_
+  · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+  intro X a v m f j saved env o _ rst r ord eq
+  refine ⟨rfl,intRegs r.user,rfl,?_⟩
+  rw [eq]
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system⟩
 
 theorem computes_lea {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg} {d : U64}
     {Q : IntRegs → Contents → Prop} (k : Q (a.set (reg g) (a.rip + d)) state.mem) :
