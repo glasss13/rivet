@@ -27,6 +27,7 @@ deriving instance ToExpr for Reg
 deriving instance ToExpr for X86.Insn.Alignment
 deriving instance ToExpr for X86.Insn.Lane
 deriving instance ToExpr for X86.Insn.Cond
+deriving instance ToExpr for X86.Insn.HighByte
 deriving instance ToExpr for X86.Insn.Scale
 
 def propose (code : Expr) (pc : Nat) : MetaM (Except MessageData (X86.Instr × Expr)) := withTransparency .all do

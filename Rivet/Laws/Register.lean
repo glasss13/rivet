@@ -28,29 +28,29 @@ theorem writeReg {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {g :
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g value _ _,m.zf,m.cf,m.sf,m.ov,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,m.forward⟩
 
-theorem Contract.mov (pc : U64) (w : Size) (g : Rivet.Reg) (src : Input) (s : MachineState)
+theorem Contract.mov (pc : U64) (w : Size) (g : Part w) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.move (.mov w (.reg (.low (reg g)) (src.operand w)))))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.valid) :
-    Reaches s {registers := [g]} (· = {s.writeRegister g
-      (written w (s.registers g) ((src.read s.registers).setWidth w.bits)) with
+    (decoded : Portable bs (.move (.mov w (.reg g.operand (src.operand w)))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g.parent ≠ .fsBase) (source : src.valid) :
+    Reaches s {registers := [g.parent]} (· = {s.writeRegister g.parent
+      (g.write (s.registers g.parent) ((src.read s.registers).setWidth w.bits)) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
   intro X a v m env saved r _ _ _ _ _ now Q k
-  rw [← m.regs g real, ← src.value m source, ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
-  cases w <;> cases src <;> exact k
+  rw [← m.regs g.parent real, ← src.value m source, ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
+  cases g <;> (first | cases w | rename_i h; cases h) <;> cases src <;> exact k
 
-theorem Contract.not (pc : U64) (w : Size) (g : Rivet.Reg) (s : MachineState)
+theorem Contract.not (pc : U64) (w : Size) (g : Part w) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.arithmetic (.not w (.inPlace (.reg (.low (reg g)))))))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) :
-    Reaches s {registers := [g]} (· = {s.writeRegister g
-      (written w (s.registers g) (~~~((s.registers g).setWidth w.bits))) with
+    (decoded : Portable bs (.arithmetic (.not w (.inPlace (.reg g.operand)))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g.parent ≠ .fsBase) :
+    Reaches s {registers := [g.parent]} (· = {s.writeRegister g.parent
+      (g.write (s.registers g.parent) (~~~(g.read (s.registers g.parent)))) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
   intro X a v m env saved r _ _ _ _ _ now Q k
-  rw [← m.regs g real, ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
-  cases w <;> exact k
+  rw [← m.regs g.parent real, ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
+  cases g <;> (first | cases w | rename_i h; cases h) <;> exact k
 
 theorem Contract.cwd (pc : U64) (w : Size16Up) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -65,20 +65,20 @@ theorem Contract.cwd (pc : U64) (w : Size16Up) (s : MachineState)
   cases w <;> exact k
 
 theorem Contract.setcc (pc : U64) (cc : Insn.Cond) (supported : usesParity cc = false)
-    (g : Rivet.Reg) (s : MachineState) {bs : List Byte}
+    (g : Part .b8) (s : MachineState) {bs : List Byte}
     (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.bitOps (.setcc cc (.reg (.low (reg g))))))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) :
-    Reaches s {registers := [g]} (· = {s.writeRegister g
-      (Bits.splice (s.registers g) 0 (Bits.ofBool 8 (cc.holds (branchFlags s)))) with
+    (decoded : Portable bs (.bitOps (.setcc cc (.reg g.operand))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g.parent ≠ .fsBase) :
+    Reaches s {registers := [g.parent]} (· = {s.writeRegister g.parent
+      (g.write (s.registers g.parent) (Bits.ofBool 8 (cc.holds (branchFlags s)))) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
   intro X a v m env saved r _ _ _ _ _ now Q k
   have eq : cc.holds a.flags = cc.holds (branchFlags s) := by
     cases cc <;> simp [usesParity, Insn.Cond.holds, branchFlags, m.zf, m.cf, m.ov, m.sf] at supported ⊢
-  rw [← eq, ← show r.flags = a.flags from congrArg IntRegs.flags now, ← m.regs g real,
+  rw [← eq, ← show r.flags = a.flags from congrArg IntRegs.flags now, ← m.regs g.parent real,
       ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
-  exact k
+  cases g <;> first | exact k | rename_i h; cases h <;> exact k
 
 theorem Contract.leaReg (pc : U64) (w : Size16Up) (g : Rivet.Reg) (d : Displacement) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -121,18 +121,18 @@ theorem Contract.cmovcc (pc : U64) (cc : Insn.Cond) (supported : usesParity cc =
   cases w <;> exact k
 
 theorem Contract.extend (pc : U64) (sign : Insn.Sign) (w : Size16Up) (width : Size32Down)
-    (g src : Rivet.Reg) (s : MachineState) {bs : List Byte}
+    (g : Rivet.Reg) (src : Part width.size) (s : MachineState) {bs : List Byte}
     (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.move (.extend sign w (reg g) width (.reg (.low (reg src))))))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src ≠ .fsBase) :
+    (decoded : Portable bs (.move (.extend sign w (reg g) width (.reg src.operand))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.parent ≠ .fsBase) :
     Reaches s {registers := [g]} (· = {s.writeRegister g (written w.size (s.registers g)
-      (sign.extend w.bits ((s.registers src).setWidth width.size.bits))) with
+      (sign.extend w.bits (src.read (s.registers src.parent)))) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
   intro X a v m env saved r _ _ _ _ _ now Q k
-  rw [← m.regs g real, ← m.regs src source,
+  rw [← m.regs g real, ← m.regs src.parent source,
       ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
-  cases w <;> cases width <;> exact k
+  cases w <;> cases width <;> cases src <;> first | exact k | rename_i h; cases h <;> exact k
 
 theorem computes_leave {env : WpEnv} {a : IntRegs} {x : InstrState} {sp value : U64}
     (plain : Plain x.saved.user) (restarts : env.Restarts x) (low : sp.toNat + 8 ≤ 2^47)

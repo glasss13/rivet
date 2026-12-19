@@ -14,109 +14,109 @@ attribute [rivet] Insn.AluOp.apply Insn.AluOp.flags Insn.logicFlags
 
 attribute [rivet] Size32Up.bytes Size32Up.bits Size32Up.size Size.bits
 
-def arith (w : Size) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) : Instr :=
-  .arithmetic (.alu op w (.inPlace (.reg (.low (reg g)) (src.operand w))) .set)
+def arith (w : Size) (op : Insn.AluOp) (g : Part w) (src : Input) : Instr :=
+  .arithmetic (.alu op w (.inPlace (.reg g.operand (src.operand w))) .set)
 
-theorem computes_alu {w : Size} {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
+theorem computes_alu {w : Size} {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Part w}
     {op : Insn.AluOp} {Q : IntRegs → Contents → Prop}
     {arg : Insn.RegMemImm w} {value : Bits w.bits}
     (read : ∀ r : Regs, Ordinary env.config r → intRegs r.user = a →
       ∀ P : Bits w.bits → Regs → InstrState → Prop, P value r state → env.Runs arg.read r state P)
-    (k : let x := (a.gpr.get (reg g)).setWidth w.bits
+    (k : let x := g.read (a.gpr.get (reg g.parent))
          let y := value
          let z := op.apply x y
          ∀ f : Flags, f.df = a.flags.df → f.zf = (z == 0#w.bits) → f.cf = (aluFlags op x y z).cf →
            f.sf = Bits.msb z → f.of = (aluFlags op x y z).of →
-           Q {a.set (reg g) (written w (a.gpr.get (reg g)) z) with flags := f} state.mem) :
-    env.Computes (.arithmetic (.alu op w (.inPlace (.reg (.low (reg g)) arg)) .set)) a state Q := by
+           Q {a.set (reg g.parent) (g.write (a.gpr.get (reg g.parent)) z) with flags := f} state.mem) :
+    env.Computes (.arithmetic (.alu op w (.inPlace (.reg g.operand arg)) .set)) a state Q := by
   rintro r o rfl
   refine .bind (.done rfl (.bind (read r o rfl _ ?_)))
-  let x := (r.gpr.get (reg g)).setWidth w.bits
+  let x := g.read (r.gpr.get (reg g.parent))
   let y := value
   cases op
   case add =>
     have post := k (Insn.addFlags x y (x + y) r.flags) rfl rfl rfl rfl rfl
-    cases w <;> exact ⟨rfl,_,rfl,post⟩
+    cases g <;> (first | cases w | rename_i h; cases h) <;> exact ⟨rfl,_,rfl,post⟩
   case sub =>
     have post := k (Insn.subFlags x y (x - y) r.flags) rfl rfl rfl rfl rfl
-    cases w <;> exact ⟨rfl,_,rfl,post⟩
-  all_goals cases w <;> refine ⟨trivial, fun free _ => ?_⟩
+    cases g <;> (first | cases w | rename_i h; cases h) <;> exact ⟨rfl,_,rfl,post⟩
+  all_goals cases g <;> (first | cases w | rename_i h; cases h) <;> refine ⟨trivial, fun free _ => ?_⟩
   all_goals cases free
   all_goals first
     | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩ <;> rfl
     | refine ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
 
-theorem Contract.alu (pc : BitVec 64) (w : Size) (op : Insn.AluOp) (g : Rivet.Reg) (src : Input) (s : MachineState)
+theorem Contract.alu (pc : BitVec 64) (w : Size) (op : Insn.AluOp) (g : Part w) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (arith w op g src)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
-    (real : g ≠ .fsBase) (source : src.valid) :
-    let x := (s.registers g).setWidth w.bits
+    (real : g.parent ≠ .fsBase) (source : src.valid) :
+    let x := g.read (s.registers g.parent)
     let y := (src.read s.registers).setWidth w.bits
     let z := op.apply x y
-    Reaches s {registers := [g]} (· = { s.writeRegister g (written w (s.registers g) z) with
+    Reaches s {registers := [g.parent]} (· = { s.writeRegister g.parent (g.write (s.registers g.parent) z) with
       status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := z == 0#w.bits,
       signFlag := Bits.msb z, carryFlag := (aluFlags op x y z).cf, overflowFlag := (aluFlags op x y z).of }) := by
   intro x y z
   refine one location fetched decoded low ?_ ?_
   · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
     intro _ r ne
-    simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
+    simp [MachineState.writeRegister, show r ≠ g.parent by simpa using ne]
   intro X a v m f j saved env o _ rst
   refine computes_alu (value := (src.read s.registers).setWidth w.bits) ?_ ?_
   · intro r ord now P k
     rw [← src.value m source,← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
     cases src <;> exact .done rfl k
   dsimp only
-  rw [m.regs g real]
+  rw [m.regs g.parent real]
   intro fl df zero carry sign overflow
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
 
 attribute [rivet] Insn.CarryOp.apply Insn.CarryOp.flags
 
-def carryInstr (w : Size) (op : Insn.CarryOp) (g : Rivet.Reg) (src : Input) : Instr :=
-  .arithmetic (.withCarry op w (.inPlace (.reg (.low (reg g)) (src.operand w))))
+def carryInstr (w : Size) (op : Insn.CarryOp) (g : Part w) (src : Input) : Instr :=
+  .arithmetic (.withCarry op w (.inPlace (.reg g.operand (src.operand w))))
 
-theorem computes_carry {w : Size} {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
+theorem computes_carry {w : Size} {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Part w}
     {op : Insn.CarryOp} {Q : IntRegs → Contents → Prop}
     {arg : Insn.RegMemImm w} {value : Bits w.bits}
     (read : ∀ r : Regs, Ordinary env.config r → intRegs r.user = a →
       ∀ P : Bits w.bits → Regs → InstrState → Prop, P value r state → env.Runs arg.read r state P)
-    (k : let x := (a.gpr.get (reg g)).setWidth w.bits
+    (k : let x := g.read (a.gpr.get (reg g.parent))
          let y := value
          let z := op.apply a.flags.cf x y
          ∀ f : Flags, f.df = a.flags.df → f.zf = (z == 0#w.bits) → f.cf = (op.flags x y z defaultFlags).cf →
            f.sf = Bits.msb z → f.of = (op.flags x y z defaultFlags).of →
-           Q {a.set (reg g) (written w (a.gpr.get (reg g)) z) with flags := f} state.mem) :
-    env.Computes (.arithmetic (.withCarry op w (.inPlace (.reg (.low (reg g)) arg)))) a state Q := by
+           Q {a.set (reg g.parent) (g.write (a.gpr.get (reg g.parent)) z) with flags := f} state.mem) :
+    env.Computes (.arithmetic (.withCarry op w (.inPlace (.reg g.operand arg)))) a state Q := by
   rintro r o rfl
   refine .bind (.done rfl (.bind (.done rfl (.bind (read r o rfl _ ?_)))))
-  cases op <;> cases w <;> refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩ <;> rfl
+  cases op <;> cases g <;> (first | cases w | rename_i h; cases h) <;> refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩ <;> rfl
 
-theorem Contract.carry (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : Rivet.Reg) (src : Input) (s : MachineState)
+theorem Contract.carry (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : Part w) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (carryInstr w op g src)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
-    (real : g ≠ .fsBase) (source : src.valid) :
-    let x := (s.registers g).setWidth w.bits
+    (real : g.parent ≠ .fsBase) (source : src.valid) :
+    let x := g.read (s.registers g.parent)
     let y := (src.read s.registers).setWidth w.bits
     let z := op.apply s.carryFlag x y
-    Reaches s {registers := [g]} (· = { s.writeRegister g (written w (s.registers g) z) with
+    Reaches s {registers := [g.parent]} (· = { s.writeRegister g.parent (g.write (s.registers g.parent) z) with
       status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := z == 0#w.bits,
       signFlag := Bits.msb z, carryFlag := (op.flags x y z defaultFlags).cf, overflowFlag := (op.flags x y z defaultFlags).of }) := by
   intro x y z
   refine one location fetched decoded low ?_ ?_
   · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
     intro _ r ne
-    simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
+    simp [MachineState.writeRegister, show r ≠ g.parent by simpa using ne]
   intro X a v m f j saved env o _ rst
   refine computes_carry (value := (src.read s.registers).setWidth w.bits) ?_ ?_
   · intro r ord now P k
     rw [← src.value m source,← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
     cases src <;> exact .done rfl k
   dsimp only
-  rw [m.regs g real,m.cf]
+  rw [m.regs g.parent real,m.cf]
   intro fl df zero carry sign overflow
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
 
 attribute [rivet] Insn.ShiftOp.apply Insn.PlainShift.op Insn.ShiftOp.carry Insn.countBits Bits.sshiftRight

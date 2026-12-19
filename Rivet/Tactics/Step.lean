@@ -157,14 +157,16 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
   let lock : X86.Insn.Lock → Expr
     | .locked => mkConst ``X86.Insn.Lock.locked
     | .unlocked => mkConst ``X86.Insn.Lock.unlocked
+  let part {sz : X86.Size} : X86.Insn.Reg sz → MetaM Expr
+    | .low r => do return mkApp2 (mkConst ``Part.low) (mkConst (size sz)) (← gpr r)
+    | .high r => pure (mkApp (mkConst ``Part.high) (toExpr r))
   let binary (regRule readRule writeRule : Name) (sz : X86.Size) (kind : Name)
       (args : X86.Insn.RmwOperands sz) : MetaM (Name × Array Expr) := do
     let fixed := #[mkConst (size sz), mkConst kind]
     match args with
-    | .reg (.low r) (.mem addr) => return (readRule, fixed ++ #[← gpr r, ← address addr])
-    | .reg (.low r) src => return (regRule, fixed ++ #[← gpr r, ← operand src])
+    | .reg r (.mem addr) => return (readRule, fixed ++ #[← part r, ← address addr])
+    | .reg r src => return (regRule, fixed ++ #[← part r, ← operand src])
     | .mem l addr src => return (writeRule, fixed ++ #[lock l, ← address addr, ← regImm src])
-    | _ => throwError unsupported
   match op with
   | .string ⟨.stos .once, sz, .b64⟩ => return (``Contract.stos, #[mkConst (width sz)])
   | .string ⟨.movs .ds .once, sz, .b64⟩ => return (``Contract.movs, #[mkConst (width sz)])
@@ -202,8 +204,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     return (``Contract.div, #[mkConst (signed sign), mkConst (← wide sz), ← source src])
   | .arithmetic (.not sz (.inPlace (.mem l addr))) =>
     return (``Contract.notStore, #[mkConst (size sz), lock l, ← address addr])
-  | .arithmetic (.not sz (.inPlace (.reg (.low r)))) =>
-    return (``Contract.not, #[mkConst (size sz), ← gpr r])
+  | .arithmetic (.not sz (.inPlace (.reg r))) =>
+    return (``Contract.not, #[mkConst (size sz), ← part r])
   | .arithmetic (.withCarry op sz (.inPlace args)) =>
     let kind := match op with
       | .adc => ``X86.Insn.CarryOp.adc
@@ -222,9 +224,9 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
   | .bitOps (.setcc c (.mem addr)) =>
     if usesParity c then throwError unsupported
     return (``Contract.setccMem, #[toExpr c, ← mkEqRefl (toExpr false), ← address addr])
-  | .bitOps (.setcc c (.reg (.low r))) =>
+  | .bitOps (.setcc c (.reg r)) =>
     if usesParity c then throwError unsupported
-    return (``Contract.setcc, #[toExpr c, ← mkEqRefl (toExpr false), ← gpr r])
+    return (``Contract.setcc, #[toExpr c, ← mkEqRefl (toExpr false), ← part r])
   | .move (.cmovcc c sz (.inPlace r) q) =>
     if usesParity c then throwError unsupported
     return (``Contract.cmovcc, #[toExpr c, ← mkEqRefl (toExpr false), mkConst (word sz), ← gpr r, ← source q])
@@ -249,8 +251,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | _ => throwError unsupported
   | .arithmetic (.test sz (.mem addr) src) =>
     return (``Contract.testMem, #[mkConst (size sz), ← address addr, ← regImm src])
-  | .arithmetic (.test sz (.reg (.low r)) src) =>
-    return (``Contract.test, #[mkConst (size sz), ← gpr r, ← regImm src])
+  | .arithmetic (.test sz (.reg r) src) =>
+    return (``Contract.test, #[mkConst (size sz), ← part r, ← regImm src])
   | .shift (.shift op sz (.inPlace (.reg (.low r))) count .set) =>
     let kind := match op with
       | .shl => ``X86.Insn.ShiftOp.shl
@@ -283,10 +285,9 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .b32 => ``X86.Size32Down.b32
     let args := #[mkConst (signed sign), mkConst (word dst), mkConst sz]
     match src with
-    | .reg (.low q) => return (``Contract.extend, args ++ #[← gpr r, ← gpr q])
+    | .reg q => return (``Contract.extend, args ++ #[← gpr r, ← part q])
     | .mem addr =>
       return (``Contract.load, #[mkAppN (mkConst ``Load.extend) args, ← gpr r, ← address addr])
-    | _ => throwError unsupported
   | .stack (.push .b64 (.mem addr)) => return (``Contract.pushMem, #[← address addr])
   | .stack (.push .b64 src) => return (``Contract.push, #[← operand src])
   | .stack (.pop .b64 (.reg (.low r))) => return (``Contract.pop, #[← gpr r])
@@ -304,8 +305,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     return (``Contract.store, #[mkConst (width sz),← regImm src,← address addr])
   | .move (.mov sz (.reg (.low x) (.mem addr))) =>
     return (``Contract.load, #[mkApp (mkConst ``Load.copy) (mkConst (size sz)), ← gpr x, ← address addr])
-  | .move (.mov sz (.reg (.low r) src)) =>
-    return (``Contract.mov, #[mkConst (size sz), ← gpr r, ← operand src])
+  | .move (.mov sz (.reg r src)) =>
+    return (``Contract.mov, #[mkConst (size sz), ← part r, ← operand src])
   | _ => throwError unsupported
 
 private meta def instantiate (rule : Expr) (explicit : Array Expr) : MetaM (Expr × Array MVarId) := do

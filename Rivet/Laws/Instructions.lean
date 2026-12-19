@@ -388,23 +388,57 @@ theorem computes_test {env : WpEnv} {a : IntRegs} {state : InstrState}
     | refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩ <;> rfl
     | refine ⟨trivial,fun _ _ => ⟨rfl,_,rfl,k _ ?_ ?_ ?_ ?_ ?_⟩⟩ <;> rfl
 
-theorem Contract.test (pc : BitVec 64) (w : Size) (g : Rivet.Reg) (src : Input) (s : MachineState)
+inductive Part : Size → Type
+  | low {w} (g : Rivet.Reg) : Part w
+  | high (g : Insn.HighByte) : Part .b8
+
+namespace Part
+variable {w : Size}
+
+@[rivet] def parent : Part w → Rivet.Reg
+  | .low g => g
+  | .high .ah => .rax
+  | .high .bh => .rbx
+  | .high .ch => .rcx
+  | .high .dh => .rdx
+
+def operand : Part w → Insn.Reg w
+  | .low g => .low (reg g)
+  | .high g => .high g
+
+@[rivet] def read : Part w → U64 → Bits w.bits
+  | .low _, x => x.setWidth w.bits
+  | .high _, x => Bits.slice x 8 8
+
+@[rivet] def write : Part w → U64 → Bits w.bits → U64
+  | .low _, x, v => written w x v
+  | .high _, x, v => Bits.splice x 8 v
+
+theorem reads (g : Part w) (env : Sem.Env) (r : Regs) :
+    Insn.readReg g.operand env r = .ret (g.read (r.gpr.get (reg g.parent)),r) := by
+  cases g with
+  | low => rfl
+  | high h => cases h <;> rfl
+
+end Part
+
+theorem Contract.test (pc : BitVec 64) (w : Size) (g : Part w) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.arithmetic (.test w (.reg (.low (reg g))) (src.testOperand w))))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.valid) :
-    let z := (s.registers g).setWidth w.bits &&& (src.read s.registers).setWidth w.bits
+    (decoded : Portable bs (.arithmetic (.test w (.reg g.operand) (src.testOperand w))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g.parent ≠ .fsBase) (source : src.valid) :
+    let z := g.read (s.registers g.parent) &&& (src.read s.registers).setWidth w.bits
     Reaches s {} (· = { s with
       status := .running (pc + BitVec.ofNat 64 bs.length),
-      zeroFlag := z == 0#w.bits, signFlag := z.msb,
+      zeroFlag := z == 0#w.bits, signFlag := BitVec.msb z,
       carryFlag := false, overflowFlag := false }) := by
   intro z
   refine one location fetched decoded low ?_ ?_
   · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro X a v m onFault j saved env _ _ restarts
-  refine computes_test (value := (s.registers g).setWidth w.bits) ?_ ?_
+  refine computes_test (value := g.read (s.registers g.parent)) ?_ ?_
   · intro r ord now P k
-    rw [← m.regs g real,← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
-    exact .done rfl k
+    rw [← m.regs g.parent real,← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
+    exact .done (g.reads _ _) k
   dsimp only
   rw [src.value m source]
   intro f df zf n o c
