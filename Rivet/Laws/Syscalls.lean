@@ -15,7 +15,7 @@ theorem _root_.Rivet.Syscall.prove {pc : U64} {s : MachineState} {bs : List Byte
     {c : Changes} {P : MachineState → Prop}
     (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2^47)
-    (proof : ∀ {X a v}, Matches X s a v → ∀ {σ} (p : Program σ) x endAt,
+    (proof : ∀ {X a v}, Snapshot X s a v → ∀ {σ} (p : Program σ) x endAt,
       (∀ b w, Running X s c P b w → p.After x b w) →
       (∀ t e, Exited X s c P t e → endAt t e) →
       ∀ u rcx r11, Plain u → v.kernel.Plain 0 →
@@ -59,9 +59,20 @@ private theorem intArg {w x : U64} (h : w = x) :
     (Param.int.truncate w).setWidth 32 = x.setWidth 32 := by
   simp [h,Param.truncate,Bits.zext]
 
+theorem Snapshot.reply {X s a v} (m : Snapshot X s a v) {u : UserRegs} {pc rcx r11 : U64}
+    (entry : visible u = {a with toIntRegs := {(a.set .rcx rcx).set .r11 r11 with rip := pc}})
+    (r : U64) :
+    Snapshot X {((s.writeRegister .rax r).writeRegister .rcx rcx).writeRegister .r11 r11 with
+      status := .running pc} (visible (returned u r)) v := by
+  have vis : visible (returned u r) = {visible u with toIntRegs := (visible u).set .rax r} := rfl
+  rw [vis,entry]
+  refine (m.jump _).gprs ?_ m.fs
+  intro g ne
+  cases g <;> first | rfl | contradiction | exact m.regs _ ne
+
 private theorem descriptorReturn {X : Context} {s : MachineState} {a : Visible} {v : V} {u : UserRegs}
     {P : MachineState → Prop} {changed : Bool} {pc rcx r11 : U64} {q : Request} {reply : q.Reply}
-    (m : Matches X s a v)
+    (m : Snapshot X s a v)
     (entry : visible u = { a with toIntRegs := { (a.set .rcx rcx).set .r11 r11 with rip := pc } })
     (r : U64) (fs : FileSystem)
     (files : fs = updateFiles s.files (.reply 0 q reply)) (kept : changed = false → fs = s.files)
@@ -69,13 +80,8 @@ private theorem descriptorReturn {X : Context} {s : MachineState} {a : Visible} 
       files := fs, status := .running pc }) :
     Running X s { registers := [.rax,.rcx,.r11], files := changed } P
       (visible (returned u r)) (v.answered 0 q reply) := by
-  refine ⟨_,?_,?_,post⟩
-  · have vis : visible (returned u r) =
-        {visible u with toIntRegs := (visible u).set .rax r} := rfl
-    rw [vis,entry]
-    refine ⟨m.flat,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
-    · intro g ne
-      cases g <;> first | rfl | contradiction | exact m.regs _ ne
+  refine .of ?_ ?_ post
+  · refine (m.reply entry r).world (files := fs) m.flat m.kernel m.system ?_
     · change fs = _
       rw [files,m.files]
       simp only [View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,List.foldl_nil]
@@ -290,7 +296,7 @@ theorem _root_.Rivet.Syscall.clock_gettime (pc : BitVec 64) (s : MachineState)
   have nonzero : time ≠ 0#64 := by
     intro eq
     have ok := (permits_iff.mp writable).2 time (Nat.le_refl _) (by unfold time; omega)
-    rw [eq,m.system.null] at ok
+    rw [eq,m.flat.absent 0#64 m.system.null] at ok
     contradiction
   have lowTime : time.toNat ≤ taskSize := by
     have ok := (permits_iff.mp writable).2 time (Nat.le_refl _) (by unfold time; omega)
@@ -319,14 +325,10 @@ theorem _root_.Rivet.Syscall.clock_gettime (pc : BitVec 64) (s : MachineState)
     rw [List.map_map]
     exact List.map_id _
   apply k
-  refine ⟨t,?_,?_,rcx,r11,bytes,?_,rfl⟩
-  · have vis : visible (returned u 0#64) = {visible u with toIntRegs := (visible u).set .rax 0#64} := rfl
-    rw [vis,entry]
-    have updated := m.flat.receive writable (data.map BitVec.toFin) (by simp [len])
+  refine .of (t := t) ?_ ?_ ⟨rcx,r11,bytes,?_,rfl⟩
+  · have updated := m.flat.receive writable (data.map BitVec.toFin) (by simp [len])
     rw [conv] at updated
-    refine ⟨updated,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
-    · intro g ne
-      cases g <;> first | rfl | contradiction | exact m.regs _ ne
+    refine (m.reply entry 0#64).world (files := t.files) updated m.kernel m.system ?_
     · simp only [t,after,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
         List.foldl_nil,timeRequest,updateFiles]
       exact m.files
@@ -421,13 +423,9 @@ theorem _root_.Rivet.Syscall.read (pc : BitVec 64) (s : MachineState)
     obtain ⟨y,step,there⟩ := h
     exact fun _ => .inl ⟨y,step,{plain with},idle,there⟩
   apply k
-  refine ⟨t,?_,?_,?_⟩
-  · have vis : visible (returned u r) = {visible u with toIntRegs := (visible u).set .rax r} := rfl
-    rw [vis,entry]
-    have updated := m.flat.receive writable data copied.2
-    refine ⟨updated,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
-    · intro g ne
-      cases g <;> first | rfl | contradiction | exact m.regs _ ne
+  refine .of (t := t) ?_ ?_ ?_
+  · have updated := m.flat.receive writable data copied.2
+    refine (m.reply entry r).world (files := t.files) updated m.kernel m.system ?_
     · simp only [t,after,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
         List.foldl_nil,readRequest,updateFiles,m.files,truncate]
       rfl
@@ -476,11 +474,11 @@ theorem _root_.Rivet.Syscall.arch_prctl (pc : BitVec 64) (s : MachineState)
   apply k
   let t := { (((s.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11).writeRegister
       .fsBase (s.registers .rsi) with status := .running (pc + BitVec.ofNat 64 bs.length) }
-  refine ⟨t,?_,?_,rcx,r11,rfl⟩
+  refine .of (t := t) ?_ ?_ ⟨rcx,r11,rfl⟩
   · have vis : visible u' =
         {visible u with fsBase := s.registers .rsi, toIntRegs := (visible u).set .rax 0#64} := rfl
     rw [vis,entry]
-    refine ⟨m.flat,rfl,?_,m.zf,m.cf,m.sf,m.ov,rfl,m.xmm,m.files,m.system,m.forward⟩
+    refine (m.jump _).gprs ?_ rfl
     intro g ne
     cases g <;> first | rfl | contradiction | exact m.regs _ ne
   · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
@@ -519,9 +517,9 @@ theorem _root_.Rivet.Syscall.set_tid_address (pc : U64) (s : MachineState)
     · rw [task]; exact idle.held
     · rw [tasks,task]
     · rw [task]; exact idle.uncut
-  have system : System s.kernel y := by
-    refine ⟨?_,m.system.pid,m.system.low,m.system.brk,?_,?_,m.system.active,m.system.seeds,m.system.faults,m.system.null⟩
-    · rw [task]; exact m.system.tid
+  have system : System y := by
+    refine ⟨?_,?_,?_,m.system.active,m.system.seeds,m.system.faults,m.system.null⟩
+    · rw [task]; exact m.system.pid
     · rw [task]; exact m.system.passes
     · intro n
       have old := m.system.inherited n
@@ -533,15 +531,13 @@ theorem _root_.Rivet.Syscall.set_tid_address (pc : U64) (s : MachineState)
   suffices h : p.After x (visible (returned u (v.kernel.task 0).tid)) {v with kernel := y} by
     obtain ⟨j,step,there⟩ := h
     exact fun _ => .inl ⟨j,step,{plain with},idle',there⟩
-  rw [← m.system.tid]
+  rw [← show s.kernel.tid = (v.kernel.task 0).tid from congrArg Rivet.Kernel.tid m.kernel]
   apply k
-  refine ⟨_,?_,?_,rcx,r11,rfl⟩
-  · have vis : visible (returned u s.kernel.tid) =
-        {visible u with toIntRegs := (visible u).set .rax s.kernel.tid} := rfl
-    rw [vis,entry]
-    refine ⟨m.flat,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,system,m.forward⟩
-    intro g ne
-    cases g <;> first | rfl | contradiction | exact m.regs _ ne
+  refine .of (t := _) ?_ ?_ ⟨rcx,r11,rfl⟩
+  · have kept : s.kernel = observeKernel y := by
+      rw [m.kernel, observeKernel, observeKernel, task]
+      rfl
+    exact (m.reply entry s.kernel.tid).world m.flat kept system m.files
   · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
     intro _ g ne
     simp at ne
@@ -556,7 +552,7 @@ theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte
     (ordinary : (call.number == Sysno.restart_syscall.number) = false)
     (answer : ∀ {S : Scope} {u : UserRegs} {v : V} {f : Footprint} {W : World interface FileSystem}
       {Q : UserRegs → V → Prop} {exit : Exit},
-      System s.kernel v.kernel → u.gpr.get .rax = BitVec.ofNat 64 call.number →
+      s.kernel = observeKernel v.kernel → System v.kernel → u.gpr.get .rax = BitVec.ofNat 64 call.number →
       KernelProgWp f S.linux W (spec exit) 0 Q (syscallReturn 0 u result) []
         (v.note (.notice 0 (.answered call result))) →
       KernelProgWp f S.linux W (spec exit) 0 Q (dispatch .any S 0 u) [] v) :
@@ -569,7 +565,7 @@ theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte
   have num : u.gpr.get .rax = BitVec.ofNat 64 call.number := by
     rw [gpr]; exact (m.regs .rax (by decide)).trans number
   refine systemCall_wp num (by rw [fits]; exact m.system.passes _)
-    (by rw [fits]; exact ordinary) (answer m.system num ?_)
+    (by rw [fits]; exact ordinary) (answer m.kernel m.system num ?_)
   refine finish_wp idle rfl ?_
   suffices h : p.After x (visible (returned u result)) (v.note (.notice 0 (.answered call result))) by
     obtain ⟨y,step,there⟩ := h
@@ -577,13 +573,8 @@ theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte
   apply k
   let t := { ((s.writeRegister .rax result).writeRegister .rcx rcx).writeRegister .r11 r11 with
     status := .running (pc + BitVec.ofNat 64 bs.length) }
-  refine ⟨t,?_,?_,rcx,r11,rfl⟩
-  · have vis : visible (returned u result) =
-        {visible u with toIntRegs := (visible u).set .rax result} := rfl
-    rw [vis,entry]
-    refine ⟨m.flat,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
-    · intro g ne
-      cases g <;> first | rfl | contradiction | exact m.regs _ ne
+  refine .of (t := t) ?_ ?_ ⟨rcx,r11,rfl⟩
+  · refine (m.reply entry result).world (files := s.files) m.flat m.kernel m.system ?_
     · change s.files = _
       simp only [View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles,m.files]
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
@@ -599,9 +590,9 @@ theorem _root_.Rivet.Syscall.gettid (pc : U64) (s : MachineState)
       t = { ((s.writeRegister .rax s.kernel.tid).writeRegister .rcx rcx).writeRegister .r11 r11 with
         status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
   refine Syscall.query (call := .gettid) location fetched decoded low number rfl rfl ?_
-  intro S u v f W Q exit system n done
+  intro S u v f W Q exit kernel system n done
   rw [dispatch,callNumber,n]
-  rw [system.tid] at done
+  rw [kernel] at done
   exact ⟨⟨rfl,id⟩,trivial,done⟩
 
 theorem _root_.Rivet.Syscall.getpid (pc : U64) (s : MachineState)
@@ -612,9 +603,10 @@ theorem _root_.Rivet.Syscall.getpid (pc : U64) (s : MachineState)
       t = { ((s.writeRegister .rax s.kernel.tid).writeRegister .rcx rcx).writeRegister .r11 r11 with
         status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
   refine Syscall.query (call := .getpid) location fetched decoded low number rfl rfl ?_
-  intro S u v f W Q exit system n done
+  intro S u v f W Q exit kernel system n done
   rw [dispatch,callNumber,n]
-  rw [system.pid] at done
+  rw [kernel,observeKernel] at done
+  simp only [system.pid] at done
   exact ⟨⟨rfl,id⟩,trivial,done⟩
 
 theorem _root_.Rivet.Syscall.sched_yield (pc : U64) (s : MachineState)
@@ -625,7 +617,7 @@ theorem _root_.Rivet.Syscall.sched_yield (pc : U64) (s : MachineState)
       t = { ((s.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
         status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
   refine Syscall.query (call := .sched_yield) location fetched decoded low number rfl rfl ?_
-  intro S u v f W Q exit system n done
+  intro S u v f W Q exit kernel system n done
   rw [dispatch,callNumber,n]
   exact ⟨trivial,done⟩
 
@@ -658,7 +650,6 @@ theorem _root_.Rivet.Syscall.mmap (pc : U64) (s : MachineState)
   refine Syscall.prove location fetched decoded low ?_
   intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
   have gpr : u.gpr = (a.gpr.set .rcx rcx).set .r11 r11 := congrArg (fun z : Visible => z.gpr) entry
-  have vis (r : U64) : visible (returned u r) = {visible u with toIntRegs := (visible u).set .rax r} := rfl
   refine mmap_wp (X := X) (size := s.registers .rsi)
     ⟨idle.privateExit.alone,m.system.seeds,m.system.faults⟩ idle.privateExit.files (m.system.passes _)
     (by rw [gpr]; exact (m.regs .rax (by decide)).trans number)
@@ -679,20 +670,15 @@ theorem _root_.Rivet.Syscall.mmap (pc : U64) (s : MachineState)
       simp [size,pagesFor,pageBytes,Bits.toNat]
     have fresh := grant.region m.flat pos
     rw [bytes]
-    refine ⟨_,?_,Internal.MachineState.SameExcept.all ?_,.inl ⟨rcx,r11,range.address,fresh,rfl⟩⟩
-    · rw [vis,entry]
-      have placed := m.flat.fresh grant protection (y := after.kernel) pages next
-      refine ⟨placed,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,
-        keep.system m.system rfl rfl rfl (mappedActive m.system.active pages) ?_,m.forward⟩
-      · intro g ne
-        cases g <;> first | rfl | contradiction | exact m.regs _ ne
-      · have addr := grant.address
-        have positive := grant.positive
-        simp only [Kernel.setAccess]
+    refine .of ?_ (Internal.MachineState.SameExcept.all ?_) (.inl ⟨rcx,r11,range.address,fresh,rfl⟩)
+    · have placed := m.flat.fresh grant protection (y := after.kernel) pages next
+      refine (m.reply entry range.address).world placed (keep.kernel m.kernel placed.permissions rfl rfl rfl)
+        (keep.system m.system (mappedActive m.system.active pages) ?_) m.files
+      · rw [pages,freshPages_get]
         split
         next inside =>
-          have le : range.address.toNat ≤ 0 := inside.1
-          unfold pageBytes at addr
+          obtain ⟨i,_,e⟩ := List.mem_range'.mp inside
+          have := grant.positive
           omega
         exact m.system.null
     funext b
@@ -710,23 +696,21 @@ theorem _root_.Rivet.Syscall.mmap (pc : U64) (s : MachineState)
     obtain ⟨j,step,there⟩ := h
     exact fun _ => .inl ⟨j,step,{plain with},still,there⟩
   apply k
-  refine ⟨_,?_,Internal.MachineState.SameExcept.all ?_,.inr ⟨rcx,r11,negErrno err,allowed,rfl⟩⟩
+  refine .of ?_ (Internal.MachineState.SameExcept.all ?_) (.inr ⟨rcx,r11,negErrno err,allowed,rfl⟩)
   case refine_2 => rfl
-  rw [vis,entry]
   have active (q : Nat) : y.lazyFree q = false := by
     rw [MmState.lazyFree,pages]
     exact m.system.active q
   have stored : Flat X s after := by
     constructor
-    · change Layout X s.kernel y.pages y.nextFrame v.mem
+    · change Layout X y.pages y.nextFrame v.mem
       rw [pages,next]
       exact m.flat.toLayout
-    · exact m.flat.low
-    · simp only [after,pages]; exact m.flat.byte
-  refine ⟨stored,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,
-    keep.system m.system rfl rfl rfl active m.system.null,m.forward⟩
-  · intro g ne
-    cases g <;> first | rfl | contradiction | exact m.regs _ ne
+    · simp only [after,pages]; exact m.flat.permissions
+    · simp only [after,pages]; exact m.flat.contents
+  refine (m.reply entry (negErrno err)).world (files := s.files) stored
+    (keep.kernel m.kernel stored.permissions rfl rfl rfl)
+    (keep.system m.system active (by rw [pages]; exact m.system.null)) ?_
   change s.files = (withNotice 0 v.trace n).foldl updateFiles X.initial
   cases n
   · exact m.files

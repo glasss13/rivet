@@ -41,7 +41,7 @@ theorem Block.correct {entry : MachineState → Prop} {e : Effect} (block : Bloc
   change w = initial at init
   subst w
   obtain ⟨ent,pre⟩ := beginning image l
-  have r := (block _ ent pre).live (initialState.matches features l wf passes)
+  have r := (block _ ent pre).live ⟨initialState.valid features l wf passes,rfl⟩
   have run := r.bind (Q := fun _ _ => False)
     (F := fun trace status => ∃ code, status = .exited code ∧
       post (trace.foldl updateFiles initial) code)
@@ -49,9 +49,9 @@ theorem Block.correct {entry : MachineState → Prop} {e : Effect} (block : Bloc
     (ProcessImage.alone _ _) ProcessImage.ready l.regs.plain ProcessImage.plain
   · exact ⟨⟨total.1.1, fun t status path ended =>
       (filesAfter (start := ⟨image.machine h.boot launch,initial,[]⟩) (initial := initial) rfl rfl path).symm ▸ total.1.2 t status path ended⟩,total.2⟩
-  · rintro b w ⟨t,mt,_,out⟩
+  · rintro b w ⟨_,_,out⟩
     obtain ⟨_,eq,_⟩ := endings _ _ rfl ent pre out
-    simp [mt.pc] at eq
+    contradiction
   · rintro trace status ⟨t,code,rfl,stop,files,_,out⟩
     obtain ⟨_,eq,result⟩ := endings _ _ rfl ent pre out
     cases stop.symm.trans eq

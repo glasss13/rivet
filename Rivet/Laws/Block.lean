@@ -8,7 +8,12 @@ open X86 X86.User X86.User.Linux X86.User.WpEnv
 namespace Internal
 
 def Running (X : Context) (s : MachineState) (c : Changes) (Q : MachineState → Prop) : Continue :=
-  fun b w => ∃ t, Matches X t b w ∧ t.SameExcept s c ∧ Q t
+  fun b w => Valid X b w ∧
+    (observe X.initial b w).SameExcept s c ∧ Q (observe X.initial b w)
+
+theorem Running.of {X s c b w t} {Q : MachineState → Prop} (m : Snapshot X t b w)
+    (kept : t.SameExcept s c) (post : Q t) : Running X s c Q b w :=
+  ⟨m.valid, m.eq ▸ kept, m.eq ▸ post⟩
 
 def Exited (X : Context) (s : MachineState) (c : Changes) (Q : MachineState → Prop) : Exit :=
   fun trace status => ∃ t code, status = .exited code ∧ t.status = .exited code ∧
@@ -16,7 +21,7 @@ def Exited (X : Context) (s : MachineState) (c : Changes) (Q : MachineState → 
 
 structure Reaches (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
-  live : ∀ {X a v}, Matches X current a v →
+  live : ∀ {X a v}, Snapshot X current a v →
     Run X (Running X start changes post) (Exited X start changes post) a v
   stopped : ∀ code, current.status = .exited code → current.SameExcept start changes ∧ post current
 
@@ -25,7 +30,7 @@ open Internal
 
 theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
     (post : Q t := by rivet_known) (kept : t.SameExcept s c := by rivet_known) : Reaches s c Q t :=
-  ⟨fun m => .done ⟨t,m,kept,post⟩,fun _ _ => ⟨kept,post⟩⟩
+  ⟨fun m => .done (.of m kept post),fun _ _ => ⟨kept,post⟩⟩
 
 theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
     (inner : Reaches t₀ c₁ P t)
@@ -35,8 +40,8 @@ theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineSt
   constructor
   · intro X a v m
     refine (inner.live m).bind ?_ ?_
-    · rintro b w ⟨next,ok,kept,h⟩
-      exact (rest next kept h).live ok
+    · rintro b w ⟨ok,kept,h⟩
+      exact (rest _ kept h).live ⟨ok,rfl⟩
     · rintro trace status ⟨next,code,rfl,stop,files,kept,h⟩
       exact ⟨next,code,rfl,stop,files,(rest next kept h).stopped code stop⟩
   intro code stop
@@ -111,7 +116,7 @@ abbrev Portable (bs : List Byte) (i : Instr) : Prop :=
 variable {s : MachineState} {X : Context} {a : Visible} {v : V}
   {p : BitVec 64} {bs : List Byte} {i : Instr}
 
-theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes : Has s p bs)
+theorem Snapshot.fetch (h : Snapshot X s a v) (loc : s.status = .running p) (bytes : Has s p bs)
     (decodes : Portable bs i) (low : p.toNat + bs.length ≤ 2 ^ 47) :
     Fetches (fun _ _ _ => true) X.config X.footprint a.toIntRegs v bs i (p + BitVec.ofNat 64 bs.length) := by
   have eq := ExecutionStatus.running.inj (h.pc.symm.trans loc)
@@ -134,7 +139,7 @@ theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes
 theorem oneUpdate {c : Changes} {P : MachineState → Prop}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
     (low : p.toNat + bs.length ≤ 2 ^ 47)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+    (exec : ∀ {X a v}, Snapshot X s a v → ∀ onFault j saved,
         let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
         Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
         Visible.updates env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
@@ -154,7 +159,7 @@ theorem oneUpdate {c : Changes} {P : MachineState → Prop}
 theorem oneOf {c : Changes} {P : MachineState → Prop}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
     (low : p.toNat + bs.length ≤ 2 ^ 47)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+    (exec : ∀ {X a v}, Snapshot X s a v → ∀ onFault j saved,
         let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
         Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
         Visible.computes env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
@@ -170,24 +175,24 @@ theorem oneOf {c : Changes} {P : MachineState → Prop}
 theorem oneVisible {c : Changes} {t : MachineState}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
     (low : p.toNat + bs.length ≤ 2 ^ 47) (frame : t.SameExcept s c)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+    (exec : ∀ {X a v}, Snapshot X s a v → ∀ onFault j saved,
         let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
         Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
         Visible.computes env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
-          Matches X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
+          Snapshot X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
   refine oneOf loc bytes decodes low ?_
   intro X a v m f j saved env o eq restarts r ord now
   exact (exec m f j saved o eq restarts r ord now).mono fun _ _ _ ⟨same,b,kept,h⟩ =>
-    ⟨same,b,kept,t,h,frame,rfl⟩
+    ⟨same,b,kept,.of h frame rfl⟩
 
 theorem one {c : Changes} {t : MachineState}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
     (low : p.toNat + bs.length ≤ 2 ^ 47) (frame : t.SameExcept s c)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+    (exec : ∀ {X a v}, Snapshot X s a v → ∀ onFault j saved,
         let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
         Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
         env.Computes i { a.toIntRegs with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
-          Matches X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
+          Snapshot X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
   refine oneVisible loc bytes decodes low frame ?_
   intro X a v m f j saved env o eq rst r ord now
   exact exec m f j saved o eq rst r ord (congrArg Visible.toIntRegs now)

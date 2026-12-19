@@ -63,8 +63,8 @@ theorem Contract.div (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Source) (
     show a.gpr.get .rdx = _ from m.regs .rdx (by decide)]
   · exact safe
   intro f df
-  refine ⟨_,?_,?_,f.cf,f.of,f.sf,f.zf,rfl⟩
-  · refine ⟨m.flat,rfl,?_,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
+  refine .of ?_ ?_ ⟨f.cf,f.of,f.sf,f.zf,rfl⟩
+  · refine ((m.flags rfl rfl rfl rfl (df.trans m.forward)).jump _).gprs ?_ m.fs
     intro g ne
     simp only [IntRegs.set, Table.get_set', MachineState.writeRegister, m.regs g ne]
     cases g <;> rfl

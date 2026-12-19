@@ -74,7 +74,7 @@ theorem Contract.compare (pc : U64) (w : Size) (cmp : Comparison) (d : Displacem
     (readLow m.flat readable (by cases w <;> decide)) (m.flat.word (k := .read) readable (by cases w <;> decide)) ?_
   dsimp only
   rw [cmp.argument.value m source]
-  refine ⟨m.flat,rfl,m.regs,?_,subCarry w x y,msb_eq (x-y),subOverflow x y,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  refine (m.jump _).flags ?_ (subCarry w x y) (msb_eq (x-y)) (subOverflow x y) m.forward
   change (x - y == 0#w.bits) = (x == y)
   apply Bool.eq_iff_iff.mpr
   simp only [beq_iff_eq]
@@ -105,8 +105,7 @@ theorem Contract.aluMem (pc : BitVec 64) (w : Size) (op : Insn.AluOp) (g : Part 
   dsimp only
   rw [m.regs g.parent real]
   intro fl df zero carry sign overflow
-  exact ⟨m.flat,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
+  exact ((m.set real (g.write (s.registers g.parent) z)).jump _).flags zero carry sign overflow (df.trans m.forward)
 
 theorem Contract.carryMem (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : Part w) (d : Displacement) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -133,8 +132,7 @@ theorem Contract.carryMem (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : P
   dsimp only
   rw [m.regs g.parent real,m.cf]
   intro fl df zero carry sign overflow
-  exact ⟨m.flat,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
+  exact ((m.set real (g.write (s.registers g.parent) z)).jump _).flags zero carry sign overflow (df.trans m.forward)
 
 theorem Contract.testMem (pc : BitVec 64) (w : Size) (d : Displacement) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -158,7 +156,7 @@ theorem Contract.testMem (pc : BitVec 64) (w : Size) (d : Displacement) (src : I
   dsimp only
   rw [src.value m source]
   intro f df zf n o c
-  exact ⟨m.flat,rfl,m.regs,zf,c,n,o,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
+  exact (m.jump _).flags zf c n o (df.trans m.forward)
 
 theorem Contract.pushMem (pc : BitVec 64) (d : Displacement) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -184,7 +182,7 @@ theorem Contract.pushMem (pc : BitVec 64) (d : Displacement) (s : MachineState)
   · intro r ord now P k
     exact readOperand o.user rst ord (d.flat r) (Displacement.effective m valid r now) .b64
       (readLow m.flat readable) (m.flat.word (k := .read) readable) k
-  exact ⟨ok, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
+  exact ((m.store ok).set (g := .rsp) (by decide) p).jump _
 
 theorem Contract.setccMem (pc : U64) (cc : Insn.Cond) (supported : usesParity cc = false)
     (d : Displacement) (s : MachineState) {bs : List Byte}
@@ -208,7 +206,7 @@ theorem Contract.setccMem (pc : U64) (cc : Insn.Cond) (supported : usesParity cc
   refine .storeSlot o.user rst (by decide) (writeLow m.flat 1 writable) m.flat.apart ord
     (m.flat.word (k := .write) writable) (by rw [length_toBytes]) (Names.flat (d.flat r)) ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq,now]
-  exact ⟨ok,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact (m.store ok).jump _
 
 inductive Source
   | reg (g : Rivet.Reg)
@@ -232,7 +230,7 @@ def Reads (env : WpEnv) (a : IntRegs) (state : InstrState) {w : Size}
     ∀ P : Bits w.bits → Regs → InstrState → Prop, P value r state → env.Runs arg.read r state P
 
 theorem Source.read {X s a v next} {i : Source} {w : Size} {env : WpEnv} {saved : Regs}
-    (m : Matches X s a v) (valid : i.valid s next w)
+    (m : Snapshot X s a v) (valid : i.valid s next w)
     (space : env.space = v.kernel.space) (footprint : env.footprint = X.footprint)
     (plain : Plain saved.user) (rst : env.Restarts ⟨saved,v.mem,false⟩) :
     Reads env {a.toIntRegs with rip := next} ⟨saved,v.mem,false⟩ (i.operand w) (i.value s next w) := by
@@ -262,7 +260,7 @@ theorem Contract.indirectJump (pc : U64) (t : Insn.Tracking) (i : Source) (s : M
   refine .bind (.jump ord target (.done (tracking (ord.setRip _) t) ?_))
   refine ⟨rfl,{intRegs r.user with rip := i.value s (pc + BitVec.ofNat 64 bs.length) .b64},rfl,?_⟩
   rw [now]
-  exact ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact m.jump _
 
 theorem Contract.indirectCall (pc : U64) (t : Insn.Tracking) (i : Source) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -293,6 +291,6 @@ theorem Contract.indirectCall (pc : U64) (t : Insn.Tracking) (i : Source) (s : M
     ⟨{ord.user with},ord.system,ord.hidden⟩
   refine .done (tracking ordinary t) ⟨rfl,{(intRegs r.user).set .rsp p with rip := dest},rfl,?_⟩
   rw [now,show r.rip = pc + BitVec.ofNat 64 bs.length from congrArg IntRegs.rip now]
-  exact ⟨ok,rfl,setReg m .rsp p _ _,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact ((m.store ok).set (g := .rsp) (by decide) p).jump _
 
 end Rivet.Internal

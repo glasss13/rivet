@@ -56,8 +56,8 @@ theorem Contract.mul (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Source) (
   dsimp only
   rw [show a.gpr.get .rax = _ from m.regs .rax (by decide)]
   intro f df cf ov
-  refine ⟨_,?_,?_,f.sf,f.zf,rfl⟩
-  · refine ⟨m.flat,rfl,?_,rfl,cf,rfl,ov.trans cf,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
+  refine .of ?_ ?_ ⟨f.sf,f.zf,rfl⟩
+  · refine ((m.flags rfl cf rfl (ov.trans cf) (df.trans m.forward)).jump _).gprs ?_ m.fs
     intro g ne
     simp only [IntRegs.set, Table.get_set', MachineState.writeRegister, m.regs g ne]
     cases g <;> rfl
@@ -117,9 +117,8 @@ theorem Contract.imul (pc : U64) (w : Size16Up) (g : Rivet.Reg) (src : Source) (
   dsimp only
   rw [m.regs g real]
   intro f df cf ov
-  refine ⟨_,?_,?_,f.sf,f.zf,rfl⟩
-  · exact ⟨m.flat,rfl,setReg m g (written w.size (s.registers g) (x*y)) _ _,rfl,cf,rfl,ov.trans cf,
-      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
+  refine .of ?_ ?_ ⟨f.sf,f.zf,rfl⟩
+  · exact ((m.set real (written w.size (s.registers g) (x*y))).jump _).flags rfl cf rfl (ov.trans cf) (df.trans m.forward)
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]

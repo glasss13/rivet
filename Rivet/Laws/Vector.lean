@@ -76,7 +76,7 @@ theorem writeLanes128 {env : WpEnv} {r : Regs} {state : InstrState} {Q} {dst : X
 theorem oneXmm {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {dst : Xmm} {value : Bits 128}
     (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs i) (low : pc.toNat + bs.length ≤ 2 ^ 47)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+    (exec : ∀ {X a v}, Snapshot X s a v → ∀ onFault j saved,
       let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
       Ordinary X.config saved → env.Restarts ⟨saved,v.mem,false⟩ → ∀ r, Ordinary X.config r →
       visible r.user = {a with rip := pc + BitVec.ofNat 64 bs.length} →
@@ -91,11 +91,10 @@ theorem oneXmm {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {dst :
   intro X a v m f j saved env o _ rst r ord now
   refine exec m f j saved o rst r ord now _ ?_
   intro vs changed
-  refine ⟨rfl,intRegs r.user,vs,rfl,_,?_,?_,rfl⟩
+  refine ⟨rfl,intRegs r.user,vs,rfl,.of ?_ ?_ rfl⟩
   · rw [show intRegs r.user = _ from congrArg Visible.toIntRegs now]
-    refine ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,?_,m.files,m.system,m.forward⟩
+    refine (m.jump _).vectors ?_
     intro i
-    dsimp only
     rw [changed]
     rw [show r.vec = a.vec from congrArg Visible.vec now,m.xmm]
   refine ⟨fun _ _ _ => rfl,?_,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
@@ -274,8 +273,9 @@ theorem Contract.storeXmm (pc : U64) (alignment : Insn.Alignment) (lane : Insn.L
     apply next
     have ok := m.flat.write (by decide) writable (s.xmmRegisters src)
     have kept := writeKept 16 writable (s.xmmRegisters src)
-    exact ⟨{s with memory := s.memory.storeBytes p 16 (littleEndianAt (s.xmmRegisters src) p), status := .running (pc + BitVec.ofNat 64 bs.length)},⟨ok,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩,
-      ⟨kept.1,kept.2,kept.3,kept.4,kept.5,kept.6⟩,rfl⟩
+    exact .of (t := {s with memory := s.memory.storeBytes p 16 (littleEndianAt (s.xmmRegisters src) p), status := .running (pc + BitVec.ofNat 64 bs.length)})
+      ((m.store ok).jump _)
+      ⟨kept.1,kept.2,kept.3,kept.4,kept.5,kept.6⟩ rfl
   · intro code stop
     rw [location] at stop
     contradiction

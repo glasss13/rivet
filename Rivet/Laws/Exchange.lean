@@ -72,7 +72,7 @@ theorem Contract.cmpxchg (pc : U64) (w : Size) (lock : Insn.Lock) (d : Displacem
     unfold val
     cases w <;> simp [Size.bytes,Size.bits]
   refine computes_exchange u aligned (by rw [show r.flags = fl from congrArg IntRegs.flags now]; exact df)
-    retry (Q := fun b mem => Matches X _ {a with toIntRegs := b} {v with mem}) ?_
+    retry (Q := fun b mem => Snapshot X _ {a with toIntRegs := b} {v with mem}) ?_
   dsimp only
   rw [now]
   have rax : a.gpr.get .rax = s.registers .rax := m.regs .rax (by decide)
@@ -81,7 +81,7 @@ theorem Contract.cmpxchg (pc : U64) (w : Size) (lock : Insn.Lock) (d : Displacem
   split
   next eq =>
     have ok := m.flat.write (by cases w <;> decide) writable new
-    refine ⟨ok,rfl,m.regs,?_,?_,?_,?_,m.fs,m.xmm,m.files,m.system,df⟩
+    refine ((m.store ok).jump _).flags ?_ ?_ ?_ ?_ df
     · change (acc - val == 0#w.bits) = true
       simp [eq]
     · exact (subCarry w acc val).trans (by simp [eq])
@@ -94,8 +94,7 @@ theorem Contract.cmpxchg (pc : U64) (w : Size) (lock : Insn.Lock) (d : Displacem
       funext q
       simp [Rivet.Memory.storeBytes]
     rw [same] at ok
-    refine ⟨ok,rfl,setReg m .rax _ _ _,?_,subCarry w acc val,msb_eq (acc-val),
-      subOverflow acc val,m.fs,m.xmm,m.files,m.system,df⟩
+    refine (((m.store ok).set (g := .rax) (by decide) _).jump _).flags ?_ (subCarry w acc val) (msb_eq (acc-val)) (subOverflow acc val) df
     change (acc - val == 0#w.bits) = false
     rw [beq_eq_false_iff_ne]
     intro eq
@@ -169,9 +168,8 @@ theorem Contract.cmpxchgReg (pc : U64) (w : Size) (dst src : Rivet.Reg) (s : Mac
   rw [show a.gpr.get .rax = s.registers .rax from m.regs .rax (by decide),m.regs dst dest,m.regs src source]
   split
   next same =>
-    refine ⟨_,?_,?_,false,rfl⟩
-    · refine ⟨m.flat,rfl,setReg m dst _ _ _,?_,?_,?_,?_,
-        by simp [MachineState.writeRegister,Ne.symm dest,m.fs],m.xmm,m.files,m.system,m.forward⟩
+    refine .of ?_ ?_ ⟨false,rfl⟩
+    · refine ((m.set dest _).jump _).flags ?_ ?_ ?_ ?_ m.forward
       · change (acc - val == 0#w.bits) = true
         simp [show acc = val from same]
       · exact (subCarry w acc val).trans (by simp [show acc = val from same])
@@ -183,11 +181,10 @@ theorem Contract.cmpxchgReg (pc : U64) (w : Size) (dst src : Rivet.Reg) (s : Mac
     simp [MachineState.writeRegister,ne]
   next different =>
     intro redo
-    refine ⟨_,?_,?_,redo,rfl⟩
+    refine .of ?_ ?_ ⟨redo,rfl⟩
     all_goals split
     all_goals first
-      | refine ⟨m.flat,rfl,?_,?_,subCarry w acc val,msb_eq (acc-val),
-          subOverflow acc val,by simp [MachineState.writeRegister,Ne.symm dest,m.fs],m.xmm,m.files,m.system,m.forward⟩
+      | refine ((m.jump _).gprs ?_ (by simp [MachineState.writeRegister,Ne.symm dest,m.fs])).flags ?_ (subCarry w acc val) (msb_eq (acc-val)) (subOverflow acc val) m.forward
       | refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
     all_goals first
       | intro g ne

@@ -248,14 +248,22 @@ theorem Retains.plain {x : State} {y : MmState} (h : Retains x.mm y) (idle : x.P
       old.prompt,old.child,old.robust,old.thread⟩,idle.noSequences,idle.held,idle.own,idle.uncut,
     idle.unwoken,idle.root,idle.unread⟩
 
-theorem Retains.system {x : State} {y : MmState} {k k' : Rivet.Kernel}
-    (h : Retains x.mm y) (before : System k x)
-    (tid : k'.tid = k.tid) (heap : k'.breakStart = k.breakStart) (brk : k'.programBreak = k.programBreak)
-    (active : ∀ page, y.lazyFree page = false) (null : k'.access 0#64 = .unmapped) :
-    System k' {x with mm := y} :=
-  ⟨tid.trans before.tid,tid.trans before.pid,heap.trans (before.low.trans (congrArg _ h.heap.symm)),
-    brk.trans (before.brk.trans (congrArg _ h.brk.symm)),before.passes,before.inherited,active,
-    before.seeds,h.faults.trans before.faults,null⟩
+theorem Retains.system {x : State} {y : MmState}
+    (h : Retains x.mm y) (before : System x)
+    (active : ∀ page, y.lazyFree page = false) (null : y.pages.get 0 = none) :
+    System {x with mm := y} :=
+  ⟨before.pid,before.passes,before.inherited,active,before.seeds,h.faults.trans before.faults,null⟩
+
+theorem Retains.kernel {x : State} {y : MmState} {s t : Rivet.Kernel}
+    (h : Retains x.mm y) (before : s = observeKernel x) (perm : t.access = rights y.pages)
+    (tid : t.tid = s.tid) (heap : t.breakStart = s.breakStart) (brk : t.programBreak = s.programBreak) :
+    t = observeKernel {x with mm := y} := by
+  subst s
+  cases t
+  simp only [observeKernel] at *
+  subst_vars
+  rw [h.heap,h.brk]
+  rfl
 
 theorem mappedActive {x y : MmState} {p : PageRange} (active : ∀ page, x.lazyFree page = false)
     (pages : y.pages = freshPages p prot x) (page : Nat) : y.lazyFree page = false := by

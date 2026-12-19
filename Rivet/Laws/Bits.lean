@@ -47,8 +47,8 @@ theorem Contract.bt (pc : U64) (w : Size16Up) (g : Rivet.Reg) (idx : Input) (s :
   dsimp only
   rw [off,m.regs g real]
   intro f df cf
-  refine ⟨_,?_,?_,f.sf,f.of,f.zf,rfl⟩
-  · exact ⟨m.flat,rfl,m.regs,rfl,cf,rfl,rfl,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
+  refine .of ?_ ?_ ⟨f.sf,f.of,f.zf,rfl⟩
+  · exact (m.jump _).flags rfl cf rfl rfl (df.trans m.forward)
   exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
 
 theorem scanFlags {env : WpEnv} {r : Regs} {state : InstrState} {n : Nat} {x : Bits n} {u : ChipResult}
@@ -140,9 +140,8 @@ theorem Contract.scan (pc : U64) (start : Insn.Half) (w : Size16Up) (g : Rivet.R
   dsimp only
   rw [m.regs g real]
   intro clear f df zf
-  refine ⟨_,?_,?_,f.cf,f.sf,f.of,clear,rfl⟩
-  · exact ⟨m.flat,rfl,setReg m g _ _ _,zf,rfl,rfl,rfl,
-      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
+  refine .of ?_ ?_ ⟨f.cf,f.sf,f.of,clear,rfl⟩
+  · exact ((m.set real _).jump _).flags zf rfl rfl rfl (df.trans m.forward)
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
@@ -211,9 +210,8 @@ theorem Contract.tzcnt (pc : U64) (w : Size16Up) (g : Rivet.Reg) (src : Source) 
   dsimp only
   rw [m.regs g real]
   intro f df cf zf
-  refine ⟨_,?_,?_,f.sf,f.of,rfl⟩
-  · exact ⟨m.flat,rfl,setReg m g _ _ _,zf,cf,rfl,rfl,
-      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
+  refine .of ?_ ?_ ⟨f.sf,f.of,rfl⟩
+  · exact ((m.set real _).jump _).flags zf cf rfl rfl (df.trans m.forward)
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]

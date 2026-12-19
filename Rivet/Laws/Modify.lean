@@ -135,7 +135,7 @@ theorem updateAt {c : Changes} {t : MachineState} {s : MachineState} {pc : U64} 
     (start : ∀ f : Flags, f.df = false → f.cf = s.carryFlag → f.zf = s.zeroFlag →
       f.sf = s.signFlag → f.of = s.overflowFlag → inv f)
     (frame : t.SameExcept s c)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ fl, inv fl → ∀ fault j saved,
+    (exec : ∀ {X a v}, Snapshot X s a v → ∀ fl, inv fl → ∀ fault j saved,
         let env : WpEnv := ⟨X.config,v.kernel.space,X.footprint,fault,⟨X.config.cfg.cpu j,saved⟩⟩
         let p := d.pointer s (pc + BitVec.ofNat 64 bs.length)
         let old := (readLittleEndian s.memory p w.bytes).setWidth w.bits
@@ -143,7 +143,7 @@ theorem updateAt {c : Changes} {t : MachineState} {s : MachineState} {pc : U64} 
         ∀ r : Regs, intRegs r.user = {a.toIntRegs with flags := fl, rip := pc + BitVec.ofNat 64 bs.length} →
         Update env r ⟨saved,v.mem,false⟩ d.address p w old →
         env.Runs i.dispatch r ⟨saved,v.mem,false⟩ fun _ r' y =>
-          y.saved = saved ∧ ∃ b, r' = withIntRegs r b ∧ Matches X t {a with toIntRegs := b} {v with mem := y.mem}) :
+          y.saved = saved ∧ ∃ b, r' = withIntRegs r b ∧ Snapshot X t {a with toIntRegs := b} {v with mem := y.mem}) :
     Reaches s c (· = t) := by
   let p := d.pointer s (pc + BitVec.ofNat 64 bs.length)
   constructor
@@ -159,8 +159,8 @@ theorem updateAt {c : Changes} {t : MachineState} {s : MachineState} {pc : U64} 
     intro fault j saved env o initial rst retry r ord now
     let s' := {s with zeroFlag := fl.zf, carryFlag := fl.cf, signFlag := fl.sf, overflowFlag := fl.of}
     have df : fl.df = false := direction fl ok
-    have m' : Matches X s' {a with flags := fl} v :=
-      ⟨m.flat,m.pc,m.regs,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system,df⟩
+    have m' : Snapshot X s' {a with flags := fl} v :=
+      m.flags rfl rfl rfl rfl df
     have ptr := Displacement.effective (env := env.env) m' valid r (congrArg Visible.toIntRegs now)
     have atPtr : d.pointer s' (pc + BitVec.ofNat 64 bs.length) = p := by cases d <;> rfl
     rw [atPtr] at ptr
@@ -180,7 +180,7 @@ theorem updateAt {c : Changes} {t : MachineState} {s : MachineState} {pc : U64} 
     rintro _ _ _ ⟨same,b,rfl,h⟩
     refine ⟨same,b,r.vec,rfl,?_⟩
     rw [show r.vec = a.vec from congrArg Visible.vec now]
-    exact next _ _ ⟨t,h,frame,rfl⟩
+    exact next _ _ (.of h frame rfl)
   · intro code stop
     simp [location] at stop
 
@@ -218,7 +218,7 @@ theorem modifyWord {s : MachineState} {pc : U64} {bs : List Byte} {i : Instr} {d
   refine ⟨rfl,{intRegs r.user with flags := f},rfl,?_⟩
   have done := m.flat.write (by cases w <;> decide) writable z
   rw [now]
-  exact ⟨done,rfl,m.regs,zf,cf,sf,ov,m.fs,m.xmm,m.files,m.system,forward⟩
+  exact ((m.store done).jump _).flags zf cf sf ov forward
 
 @[rivet] def alignedUpdate (lock : Insn.Lock) (p : U64) (w : Size) : Prop :=
   match lock with

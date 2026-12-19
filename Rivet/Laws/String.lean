@@ -67,7 +67,7 @@ theorem Contract.stos (pc : U64) (w : Width) (s : MachineState)
   refine computes_stos (a := {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length}) o.user rst m.forward (m.regs .rdi (by decide)) w.size
     (writeLow m.flat w.bytes writable (by cases w <;> decide)) m.flat.apart room (by simp [stream,readSlice]) ?_
   erw [m.regs .rax (by decide)]
-  exact ⟨ok, rfl, setReg m .rdi _ _ _, m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact ((m.store ok).set (g := .rdi) (by decide) _).jump _
 
 
 open Insn
@@ -202,7 +202,7 @@ theorem Contract.movs (pc : U64) (w : Width) (s : MachineState)
     refine computes_movs (a := {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length}) o.user rst
       m.forward (m.regs .rsi (by decide)) (m.regs .rdi (by decide)) _ fromLow toLow m.flat.apart held room
       (by simp [stream,readSlice]) ?_
-    refine ⟨ok,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+    refine ((m.store ok).jump _).gprs ?_ m.fs
     intro g ne
     change (((a.gpr.set (reg .rsi) _).set (reg .rdi) _).get (reg g)) = _
     simp only [MachineState.writeRegister,MachineState.writeMemory,Table.get_set',distinct,m.regs _ ne]
@@ -231,6 +231,6 @@ theorem Contract.emptyString (pc : U64) (copy : Bool) (w : Size) (s : MachineSta
     cases copy <;> exact bind_done rfl (bind_done rfl (bind_done count rfl))
   refine .done done ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq]
-  exact ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact m.jump _
 
 end Rivet.Internal

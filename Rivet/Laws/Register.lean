@@ -10,7 +10,7 @@ set_option maxRecDepth 4096
 theorem writeReg {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {g : Rivet.Reg} {value : U64}
     (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs i) (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ (env : WpEnv) (saved r : Regs),
+    (exec : ∀ {X a v}, Snapshot X s a v → ∀ (env : WpEnv) (saved r : Regs),
       env.space = v.kernel.space → env.footprint = X.footprint → Plain saved.user →
       env.Restarts ⟨saved,v.mem,false⟩ → Ordinary env.config r →
       intRegs r.user = {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} →
@@ -25,8 +25,7 @@ theorem writeReg {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {g :
   intro X a v m _ _ saved env o _ rst r ord now
   refine exec m env saved r rfl rfl o.user rst ord now _ ⟨rfl,(intRegs r.user).set (reg g) value,rfl,?_⟩
   rw [now]
-  exact ⟨m.flat,rfl,setReg m g value _ _,m.zf,m.cf,m.sf,m.ov,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,m.forward⟩
+  exact (m.set real value).jump _
 
 theorem Contract.mov (pc : U64) (w : Size) (g : Part w) (src : Input) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -174,8 +173,7 @@ theorem Contract.leave (pc : BitVec 64) (s : MachineState)
   intro X a v m f j saved env o _ rst
   refine computes_leave o.user rst (readLow m.flat readable) (m.regs .rbp (by decide))
     (m.flat.word (k := .read) readable) ?_
-  refine ⟨m.flat,rfl,?_,m.zf,m.cf,m.sf,m.ov,
-    m.fs,m.xmm,m.files,m.system,m.forward⟩
+  refine (m.jump _).gprs ?_ m.fs
   intro r ne
   change (((a.gpr.set (reg .rsp) _).set (reg .rbp) _).get (reg r)) = _
   simp only [MachineState.writeRegister,Table.get_set',distinct,m.regs _ ne]

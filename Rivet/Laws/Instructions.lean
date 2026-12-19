@@ -23,13 +23,12 @@ attribute [rivet] Insn.Cond.holds ExecutionStatus.running.injEq ExecutionStatus.
 theorem distinct {r g : Rivet.Reg} : reg r = reg g ↔ r = g := by
   cases r <;> cases g <;> decide
 
-theorem setReg {s : MachineState} {a : Visible} {v X} (m : Matches X s a v)
-    (g : Rivet.Reg) (val : U64) (f : Flags) (pc : U64) :
-    ∀ r, r ≠ Rivet.Reg.fsBase →
-      (IntRegs.mk (a.gpr.set (reg g) val) pc f).gpr.get (reg r) =
-      (s.writeRegister g val).registers r := by
+theorem Snapshot.set {X s a v} (m : Snapshot X s a v) {g : Rivet.Reg}
+    (real : g ≠ .fsBase) (value : U64) :
+    Snapshot X (s.writeRegister g value) {a with gpr := a.gpr.set (reg g) value} v := by
+  refine m.gprs ?_ (by simp [Ne.symm real,m.fs])
   intro r ne
-  simp only [MachineState.writeRegister, Table.get_set', distinct, m.regs _ ne]
+  simp only [Table.get_set', distinct, m.regs _ ne]
 
 def defaultFlags : Flags := .ofBits 0#64
 
@@ -68,9 +67,8 @@ theorem Contract.unary (pc : BitVec 64) (w : Size) (op : Insn.UnaryOp) (g : Rive
   apply computes_unary
   dsimp only
   rw [m.regs g real]
-  refine ⟨m.flat, rfl, setReg m g _ _ _, ?_, ?_, ?_, ?_,
-    by simp [MachineState.writeRegister, Ne.symm real, m.fs], m.xmm, m.files, m.system,by cases op <;> exact m.forward⟩
-  all_goals cases op <;> first | rfl | exact m.cf
+  refine ((m.set real _).jump _).flags ?_ ?_ ?_ ?_ ?_
+  all_goals cases op <;> first | rfl | exact m.cf | exact m.forward
 
 attribute [rivet] Size32Down.size Insn.Sign.extend Bits.sext Bits.zext
 
@@ -101,12 +99,12 @@ theorem Contract.jcc (pc : BitVec 64) (cc : Insn.Cond)
     change cc.holds a.flags = true at h
     rw [eq] at h
     rw [ite_eq_left h]
-    exact ⟨m.flat, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
+    exact m.jump _
   · intro h
     change cc.holds a.flags = false at h
     rw [eq] at h
     rw [ite_eq_right (by simp [h])]
-    exact ⟨m.flat, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
+    exact m.jump _
 
 
 inductive Displacement
@@ -144,7 +142,7 @@ theorem Displacement.flat (d : Displacement) (r : Regs) :
     Segmentation.longModeBase r d.address.seg = 0#64 := by
   cases d <;> simp only [address] <;> first | rfl | split <;> rfl
 
-theorem Displacement.effective {X s a v d} (m : Matches X s a v)
+theorem Displacement.effective {X s a v d} (m : Snapshot X s a v)
     (valid : Displacement.valid d) {pc env} (r : Regs) (eq : intRegs r.user = {a.toIntRegs with rip := pc}) :
     Insn.effectiveAddress d.address env r = .ret (d.pointer s pc,r) := by
   have registers : r.gpr = a.gpr := congrArg IntRegs.gpr eq
@@ -234,7 +232,7 @@ def Input.testOperand (sz : Size) : Input → Insn.RegImm sz
   | .reg g => .reg (.low (Rivet.Internal.reg g))
   | .imm v => .imm (v.setWidth sz.bits)
 
-theorem Input.value {X s a v} (src : Input) (m : Matches X s a v) (real : src.valid) :
+theorem Input.value {X s a v} (src : Input) (m : Snapshot X s a v) (real : src.valid) :
     src.read (fun r => a.gpr.get (Rivet.Internal.reg r)) = src.read s.registers := by
   cases src with
   | imm => rfl
@@ -272,7 +270,7 @@ theorem Contract.store (pc : BitVec 64) (w : Width) (source : Input) (d : Displa
     (writeLow m.flat w.bytes writable (by cases w <;> decide)) m.flat.apart room (by simp [stream,readSlice]) ?_
   dsimp only
   rw [source.value m rs]
-  exact ⟨ok, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
+  exact (m.store ok).jump _
 
 inductive Load
   | copy (w : Size)
@@ -331,7 +329,7 @@ theorem Contract.load (pc : BitVec 64) (w : Load) (dest : Rivet.Reg) (d : Displa
     (readLow m.flat readable ⟨w.small.1,Nat.le_trans w.small.2 (by decide)⟩) room ?_
   dsimp only
   rw [m.regs dest rd]
-  exact ⟨m.flat, rfl, setReg m dest (w.result (s.registers dest) (readLittleEndian s.memory p w.bytes)) _ _, m.zf, m.cf, m.sf, m.ov, (by simp [MachineState.writeRegister, Ne.symm rd, m.fs]), m.xmm, m.files, m.system,m.forward⟩
+  exact (m.set rd (w.result (s.registers dest) (readLittleEndian s.memory p w.bytes))).jump _
 
 def fsLoad (dest : Rivet.Reg) (d : U64) : Instr :=
   .move (.mov .b64 (.reg (.low (reg dest)) (.mem ⟨.fs,.regs none none,d,.b64⟩)))
@@ -368,7 +366,7 @@ theorem Contract.loadFS (pc : BitVec 64) (dest : Rivet.Reg) (d : BitVec 64) (s :
   refine .loadSlot (n := 8) o.user rst (by decide) (readLow m.flat readable) ord (m.flat.word (k := .read) readable) naming ?_
   refine ⟨rfl,(intRegs r.user).set (reg dest) (readLittleEndian s.memory p 8),rfl,?_⟩
   rw [show intRegs r.user = _ from congrArg Visible.toIntRegs eq]
-  exact ⟨m.flat, rfl, setReg m dest (readLittleEndian s.memory p 8) _ _, m.zf, m.cf, m.sf, m.ov, (by simp [MachineState.writeRegister, Ne.symm rd, m.fs]), m.xmm, m.files, m.system,m.forward⟩
+  exact (m.set rd (readLittleEndian s.memory p 8)).jump _
 
 theorem computes_test {env : WpEnv} {a : IntRegs} {state : InstrState}
     {w : Size} {src : Input} {Q : IntRegs → Contents → Prop}
@@ -442,7 +440,7 @@ theorem Contract.test (pc : BitVec 64) (w : Size) (g : Part w) (src : Input) (s 
   dsimp only
   rw [src.value m source]
   intro f df zf n o c
-  exact ⟨m.flat,rfl,m.regs,zf,c,n,o,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
+  exact (m.jump _).flags zf c n o (df.trans m.forward)
 
 theorem computes_push {s : WpEnv} {a : IntRegs} {x : InstrState} {sp : U64}
     {src : Insn.RegMemImm .b64} {value : U64} {old Q} (plain : Plain x.saved.user) (restarts : s.Restarts x)
@@ -481,7 +479,7 @@ theorem Contract.push (pc : BitVec 64) (src : Input) (s : MachineState)
   · intro r ord now P k
     rw [← src.value m real,← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
     cases src <;> exact .done rfl k
-  exact ⟨ok, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
+  exact ((m.store ok).set (g := .rsp) (by decide) p).jump _
 
 theorem Contract.call (pc : BitVec 64) (d : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -503,7 +501,7 @@ theorem Contract.call (pc : BitVec 64) (d : BitVec 64) (s : MachineState)
   have ok := m.flat.write (by decide) writable (pc + BitVec.ofNat 64 bs.length)
   have addr : a.gpr.get .rsp = p + 8#64 := (m.regs .rsp (by decide)).trans (by unfold p; bv_omega)
   refine .call o.user rst (writeLow m.flat 8 writable) m.flat.apart addr room rfl target ?_
-  exact ⟨ok, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system,m.forward⟩
+  exact ((m.store ok).set (g := .rsp) (by decide) p).jump _
 
 
 theorem Contract.ret (pc : BitVec 64) (s : MachineState)
@@ -520,7 +518,7 @@ theorem Contract.ret (pc : BitVec 64) (s : MachineState)
   intro X a v m f j saved env o _ rst
   refine .ret o.user rst (readLow m.flat readable) (m.regs .rsp (by decide))
     (m.flat.word (k := .read) readable) target ?_
-  exact ⟨m.flat,rfl,setReg m .rsp _ _ _,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact (m.set (g := .rsp) (by decide) _).jump _
 
 theorem Contract.pop (pc : BitVec 64) (g : Rivet.Reg) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -536,8 +534,7 @@ theorem Contract.pop (pc : BitVec 64) (g : Rivet.Reg) (s : MachineState)
   intro X a v m f j saved env o _ rst
   refine .pop o.user rst (readLow m.flat readable) (m.regs .rsp (by decide))
     (m.flat.word (k := .read) readable) ?_
-  refine ⟨m.flat,rfl,?_,m.zf,m.cf,m.sf,m.ov,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,m.forward⟩
+  refine (m.jump _).gprs ?_ (by simp [MachineState.writeRegister,Ne.symm real,m.fs])
   intro r ne
   change (((a.gpr.set (reg .rsp) _).set (reg g) _).get (reg r)) = _
   simp only [MachineState.writeRegister,Table.get_set',distinct,m.regs _ ne]
@@ -551,6 +548,6 @@ theorem Contract.jump (pc : BitVec 64) (d : BitVec 64) (s : MachineState)
   · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro X a v m f j saved env o _ rst
   refine .jump target ?_
-  exact ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact m.jump _
 
 end Rivet.Internal

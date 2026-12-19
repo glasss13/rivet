@@ -80,72 +80,60 @@ theorem fresh_lookup (prot : U64) (x : MmState) (p : PageRange) (k : AccessKind)
   · simp only [Option.map_some,Option.filter_some]; split <;> rfl
   rfl
 
-theorem Layout.fresh {kernel : Rivet.Kernel} {mem : Contents}
-    (l : Layout X kernel x.pages x.nextFrame mem) (g : Grant x p) (kind : Rivet.Access) (prot : U64) :
-    Layout X (kernel.setAccess p.address (p.count * pageBytes) kind)
-      (freshPages p prot x) (x.nextFrame + p.count) mem := by
-  have whereAt (k : AccessKind) (a b : Nat)
-      (h : (freshPages p prot x).space.lookup k a = some b) :
-      (x.pages.space.lookup k a = some b ∧ b < x.nextFrame * pageBytes) ∨
-      (b + p.first * pageBytes = x.nextFrame * pageBytes + a ∧
-        x.nextFrame * pageBytes ≤ b ∧ b < (x.nextFrame + p.count) * pageBytes) := by
-    rw [fresh_lookup] at h
-    split at h
-    next inside =>
-      right
-      obtain ⟨i,hi,e⟩ := List.mem_range'.mp inside
-      dsimp only at h
-      split at h
-      · have val := Option.some.inj h
-        simp only [mappingOf,pageBytes] at val e ⊢
-        omega
-      contradiction
-    exact .inl ⟨h,l.allocated _ _ _ h⟩
-  constructor
-  · intro k k' a a' b left right
-    rcases whereAt _ _ _ left with ⟨loc,lt⟩|fresh <;>
-      rcases whereAt _ _ _ right with ⟨loc',lt'⟩|fresh'
-    · exact l.apart _ _ _ _ _ loc loc'
-    all_goals unfold pageBytes at *; omega
-  · intro a missing
-    rw [freshPages_get] at missing
-    split at missing
-    · contradiction
-    next out =>
-      simp only [Kernel.setAccess,ite_eq_right (mt (g.inside a).mpr out)]
-      exact l.absent _ missing
-  · intro k a b hit
-    rcases whereAt _ _ _ hit with old|fresh
-    · exact Nat.lt_of_lt_of_le old.2 (Nat.mul_le_mul_right _ (Nat.le_add_right ..))
-    exact fresh.2.2
-  exact fun a bound => l.unused a (Nat.le_trans (Nat.mul_le_mul_right _ (Nat.le_add_right ..)) bound)
-
-theorem Flat.fresh (l : Flat X s v) (g : Grant v.kernel.mm p)
+theorem Layout.fresh {mem : Contents}
+    (l : Layout X x.pages x.nextFrame mem) (g : Grant x p)
     {kind : Rivet.Access} (allowed : Rivet.Access.ofProtection prot = some kind)
-    {y : State} (pages : y.pages = freshPages p prot v.kernel.mm)
-    (next : y.nextFrame = v.kernel.nextFrame + p.count) :
-    Flat X {s with kernel := s.kernel.setAccess p.address (p.count * pageBytes) kind
-                   memory := s.memory.storeBytes p.address (p.count * pageBytes) (fun _ => 0)}
-      {v with kernel := y} := by
+    (perms : rights (freshPages p prot x) = fun a =>
+      if a.toNat / pageBytes ∈ p.toList then kind else rights x.pages a) :
+    Layout X (freshPages p prot x) (x.nextFrame + p.count) mem := by
   constructor
-  · exact (show Layout X _ y.pages y.nextFrame v.mem from by
-      rw [pages,next]
-      exact l.toLayout.fresh g kind prot)
+  · intro i j m n left right same
+    rw [freshPages_get] at left right
+    split at left <;> split at right
+    · cases left; cases right
+      rename_i hi hj
+      obtain ⟨u,_,e⟩ := List.mem_range'.mp hi
+      obtain ⟨v,_,f⟩ := List.mem_range'.mp hj
+      simp only [mappingOf] at same
+      omega
+    · cases left
+      rename_i hi _
+      obtain ⟨u,_,e⟩ := List.mem_range'.mp hi
+      have := l.bound _ _ right
+      simp only [mappingOf] at same
+      omega
+    · cases right
+      rename_i _ hj
+      obtain ⟨u,_,e⟩ := List.mem_range'.mp hj
+      have := l.bound _ _ left
+      simp only [mappingOf] at same
+      omega
+    exact l.unique _ _ _ _ left right same
+  · intro i m hit
+    rw [freshPages_get] at hit
+    split at hit
+    next inside =>
+      cases hit
+      obtain ⟨u,_,e⟩ := List.mem_range'.mp inside
+      simp only [mappingOf]; omega
+    exact Nat.lt_of_lt_of_le (l.bound _ _ hit) (Nat.le_add_right ..)
+  · exact fun a bound => l.unused a (Nat.le_trans (Nat.mul_le_mul_right _ (Nat.le_add_right ..)) bound)
   · intro a ok
-    simp only [Kernel.setAccess] at ok
+    simp only [perms] at ok
     split at ok
     next inside =>
       have lo := g.low
-      have addr : BitVec.toNat p.address = p.first * pageBytes := g.address
+      obtain ⟨i,hi,e⟩ := List.mem_range'.mp inside
       unfold PageRange.stop taskSize userPages pageBytes at *
       omega
     exact l.low a ok
   intro k a ok
-  simp only [Kernel.setAccess,Memory.storeBytes,pages,fresh_lookup,← g.inside] at ok ⊢
+  simp only [perms] at ok
+  rw [fresh_lookup]
   split
   next inside =>
     rw [ite_eq_left inside] at ok
-    let frame := v.kernel.nextFrame + a.toNat / pageBytes - p.first
+    let frame := x.nextFrame + a.toNat / pageBytes - p.first
     have ready : (mappingOf prot frame .normal).promised.allows k = true ∧
         (∀ b, X.footprint.allows .write b → X.footprint.allows k b) := by
       unfold Rivet.Access.ofProtection at allowed
@@ -164,15 +152,54 @@ theorem Flat.fresh (l : Flat X s v) (g : Grant v.kernel.mm p)
             rw [beq_iff_eq.mp eq]
             cases k <;> first | contradiction | exact ⟨rfl,fun _ h => h.1⟩ | exact ⟨rfl,fun _ h => h⟩
         contradiction
-    rw [ite_eq_left ready.1]
-    have floor : v.kernel.nextFrame * pageBytes ≤ frame * pageBytes + a.toNat % pageBytes := by
+    simp only [← show frame = x.nextFrame + a.toNat / pageBytes - p.first from rfl,ready.1,↓reduceIte]
+    have floor : x.nextFrame * pageBytes ≤ frame * pageBytes + a.toNat % pageBytes := by
       obtain ⟨i,hi,e⟩ := List.mem_range'.mp inside
       unfold frame pageBytes at *
       omega
-    have init := l.unused _ floor
-    exact ⟨_,rfl,init.1,ready.2 _ init.2⟩
+    exact ⟨_,rfl,ready.2 _ (l.unused _ floor).2⟩
   next out =>
     rw [ite_eq_right out] at ok
-    exact l.byte k a ok
+    exact l.owned k a ok
+
+theorem Flat.fresh (l : Flat X s v) (g : Grant v.kernel.mm p)
+    {kind : Rivet.Access} (allowed : Rivet.Access.ofProtection prot = some kind)
+    {y : State} (pages : y.pages = freshPages p prot v.kernel.mm)
+    (next : y.nextFrame = v.kernel.nextFrame + p.count) :
+    Flat X {s with kernel := s.kernel.setAccess p.address (p.count * pageBytes) kind
+                   memory := s.memory.storeBytes p.address (p.count * pageBytes) (fun _ => 0)}
+      {v with kernel := y} := by
+  have perms : rights (freshPages p prot v.kernel.mm) = fun a =>
+      if a.toNat / pageBytes ∈ p.toList then kind else rights v.kernel.pages a := by
+    funext a
+    simp only [rights,PageMap.space,Table.get_ofFn,freshPages_get]
+    split
+    · unfold Rivet.Access.ofProtection at allowed
+      split at allowed
+      · next h => cases allowed; rw [beq_iff_eq.mp h]; rfl
+      split at allowed
+      · next h => cases allowed; rw [beq_iff_eq.mp h]; rfl
+      split at allowed
+      · next h => cases allowed; rw [beq_iff_eq.mp h]; rfl
+      contradiction
+    rfl
+  constructor
+  · change Layout X y.pages y.nextFrame v.mem
+    rw [pages,next]
+    exact l.toLayout.fresh g allowed perms
+  · change (s.kernel.setAccess _ _ _).access = rights y.pages
+    funext a
+    simp only [pages,perms,Kernel.setAccess,l.permissions,g.inside]
+  · change s.memory.storeBytes _ _ _ = bytesAtAddress y.pages v.mem
+    funext a
+    simp only [pages,Memory.storeBytes,l.contents,bytesAtAddress,PageMap.space,Table.get_ofFn,
+      freshPages_get,← g.inside]
+    split
+    next inside =>
+      obtain ⟨i,hi,e⟩ := List.mem_range'.mp inside
+      simp only [Option.map_some,UserPage.promised,mappingOf]
+      rw [(l.unused _ (by simp only [Bits.toNat,pageBytes] at *; omega)).1]
+      rfl
+    rfl
 
 end Rivet.Internal
