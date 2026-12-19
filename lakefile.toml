@@ -4,8 +4,3 @@ defaultTargets = ["Rivet"]
 [[lean_lib]]
 name = "Rivet"
 precompileLibrary = true
-
-[[lean_exe]]
-name = "rivet-lift"
-root = "RivetLift"
-supportInterpreter = true
