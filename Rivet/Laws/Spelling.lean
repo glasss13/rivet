@@ -37,6 +37,7 @@ dsimproc [rivet] natMin (min (_ : Nat) _) := fun e => do
   let_expr Min.min _ _ x y := e | return .continue
   let (some x, some y) := (← Lean.Meta.getNatValue? x, ← Lean.Meta.getNatValue? y) | return .continue
   return .done (Lean.toExpr (min x y))
+simproc [rivet] natLt ((_ : Nat) < _) := Nat.reduceLT
 simproc [rivet] natLe ((_ : Nat) ≤ _) := fun e => do
   let_expr LE.le _ _ x y := e | return .continue
   let (some x, some y) := (← Lean.Meta.getNatValue? x, ← Lean.Meta.getNatValue? y) | return .continue
