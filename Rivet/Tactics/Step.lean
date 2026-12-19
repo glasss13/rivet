@@ -65,6 +65,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
 
 meta def branches : List (Name × String × Name × Name) :=
   [(``Contract.jcc, "a conditional jump", `taken, `fallthrough),
+   (``Contract.cmpxchgReg, "`cmpxchg`", `exchanged, `failed),
    (``Contract.cmpxchg, "`cmpxchg`", `exchanged, `failed)]
 
 private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (op : X86.Instr) (raw : Expr) :
@@ -192,6 +193,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .pshuflw => pure ``VectorOp.pshuflw
       | _ => throwError unsupported
     vector (mkApp (mkConst kind) (toExpr (order : BitVec 8))) dst src
+  | .exchange (.cmpxchg sz (.reg (.low dst)) (.low src)) =>
+    return (``Contract.cmpxchgReg, #[mkConst (size sz), ← gpr dst, ← gpr src])
   | .exchange (.cmpxchg sz (.mem l addr) (.low src)) =>
     return (``Contract.cmpxchg, #[mkConst (size sz), lock l, ← address addr, ← gpr src])
   | .stack (.leave .b64) => return (``Contract.leave, #[])

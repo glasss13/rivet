@@ -101,4 +101,104 @@ theorem Contract.cmpxchg (pc : U64) (w : Size) (lock : Insn.Lock) (d : Displacem
     intro eq
     exact ne (by rw [BitVec.sub_eq_iff_eq_add] at eq; simpa using eq)
 
+theorem computes_exchangeReg {env : WpEnv} {a : IntRegs} {x : InstrState} {dst src : Gpr} {w : Size}
+    {Q : IntRegs → Contents → Prop}
+    (k : let acc := (a.gpr.get .rax).setWidth w.bits
+         let val := (a.gpr.get dst).setWidth w.bits
+         let flags := Insn.compareFlags acc val a.flags
+         if acc = val then
+           Q {a.set dst (written w (a.gpr.get dst) ((a.gpr.get src).setWidth w.bits)) with flags} x.mem
+         else ∀ redo : Bool,
+           let b := if w == .b32 && redo then a.set dst (val.setWidth 64) else a
+           Q {b.set .rax (written w (a.gpr.get .rax) val) with flags} x.mem) :
+    env.Computes (.exchange (.cmpxchg w (.reg (.low dst)) (.low src))) a x Q := by
+  rintro r _ rfl
+  change env.Runs (Insn.Exchange.run (.cmpxchg w (.reg (.low dst)) (.low src))) r x _
+  rw [Insn.Exchange.run]
+  refine .bind (.done rfl (.bind (.done rfl (.bind (.done rfl ?_)))))
+  simp only [Insn.compareExchange]
+  refine .bind (.bind (.done (a := (r.gpr.get dst).setWidth w.bits) rfl ?_))
+  dsimp only [intRegs] at k
+  split at k
+  next eq =>
+    have yes := beq_iff_eq.mpr eq.symm
+    simp only [Bits.zext,yes,↓reduceIte,bne]
+    refine .bind (.done rfl (.done rfl ?_))
+    simp only [yes,Bool.not_true]
+    cases w <;> exact ⟨rfl,_,rfl,k⟩
+  next ne =>
+    have no := beq_eq_false_iff_ne.mpr (Ne.symm ne)
+    simp only [Bits.zext,no,Bool.false_eq_true,↓reduceIte,bne]
+    cases w
+    case b32 =>
+      refine .bind (.bind (.lift (.choice fun b => ?_)))
+      cases b <;> refine .done rfl (.done rfl ?_) <;> simp only [no,Bool.not_false]
+      · exact ⟨rfl,_,rfl,k false⟩
+      · exact ⟨rfl,_,rfl,k true⟩
+    all_goals
+      refine .bind (.done rfl (.done rfl ?_))
+      simp only [no,Bool.not_false]
+      exact ⟨rfl,_,rfl,k false⟩
+
+theorem Contract.cmpxchgReg (pc : U64) (w : Size) (dst src : Rivet.Reg) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.exchange (.cmpxchg w (.reg (.low (reg dst))) (.low (reg src)))))
+    (low : pc.toNat + bs.length ≤ 2^47) (dest : dst ≠ .fsBase) (source : src ≠ .fsBase) :
+    let acc := (s.registers .rax).setWidth w.bits
+    let val := (s.registers dst).setWidth w.bits
+    let new := (s.registers src).setWidth w.bits
+    Reaches s {registers := [.rax,dst]} (fun t => ∃ redo : Bool, t = if acc = val then
+        {s.writeRegister dst (written w (s.registers dst) new) with
+          status := .running (pc + BitVec.ofNat 64 bs.length)
+          zeroFlag := true, carryFlag := false, overflowFlag := false, signFlag := false}
+      else
+        { (if w == .b32 && redo then s.writeRegister dst (val.setWidth 64) else s).writeRegister .rax
+            (written w (s.registers .rax) val) with
+          status := .running (pc + BitVec.ofNat 64 bs.length)
+          zeroFlag := false, carryFlag := decide (acc < val), overflowFlag := acc.ssubOverflow val,
+          signFlag := (acc - val).msb }) := by
+  intro acc val new
+  refine oneOf location fetched decoded low ?_
+  intro X a v m f j saved env o eq restarts r ord now
+  suffices env.Computes (.exchange (.cmpxchg w (.reg (.low (reg dst))) (.low (reg src))))
+      {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} ⟨saved,v.mem,false⟩
+      (fun b u => Running X s {registers := [.rax,dst]} _ {a with toIntRegs := b} {v with mem := u}) from
+    this r ord (congrArg Visible.toIntRegs now)
+  apply computes_exchangeReg
+  dsimp only
+  rw [show a.gpr.get .rax = s.registers .rax from m.regs .rax (by decide),m.regs dst dest,m.regs src source]
+  split
+  next same =>
+    refine ⟨_,?_,?_,false,rfl⟩
+    · refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m dst _ _ _,?_,?_,?_,?_,
+        by simp [MachineState.writeRegister,Ne.symm dest,m.fs],m.xmm,m.files,m.system,m.forward⟩
+      · change (acc - val == 0#w.bits) = true
+        simp [show acc = val from same]
+      · exact (subCarry w acc val).trans (by simp [show acc = val from same])
+      · exact (msb_eq (acc-val)).trans (by simp [show acc = val from same])
+      · exact (subOverflow acc val).trans (by simp [show acc = val from same,BitVec.ssubOverflow_eq])
+    refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+    intro _ g ne
+    simp at ne
+    simp [MachineState.writeRegister,ne]
+  next different =>
+    intro redo
+    refine ⟨_,?_,?_,redo,rfl⟩
+    all_goals split
+    all_goals first
+      | refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,?_,subCarry w acc val,msb_eq (acc-val),
+          subOverflow acc val,by simp [MachineState.writeRegister,Ne.symm dest,m.fs],m.xmm,m.files,m.system,m.forward⟩
+      | refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+    all_goals first
+      | intro g ne
+        simp only [MachineState.writeRegister,IntRegs.set,Table.get_set',distinct,m.regs _ ne,val,
+          show reg g = Gpr.rax ↔ g = Rivet.Reg.rax from distinct (g := .rax)]
+      | change (acc - val == 0#w.bits) = false
+        rw [beq_eq_false_iff_ne]
+        intro eq
+        exact different (by rw [BitVec.sub_eq_iff_eq_add] at eq; simpa [acc,val] using eq)
+      | intro _ g ne
+        simp at ne
+        simp [MachineState.writeRegister,ne]
+
 end Rivet.Internal
