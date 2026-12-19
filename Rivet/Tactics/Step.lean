@@ -144,15 +144,15 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
   let signed : X86.Insn.Sign → Name
     | .signed => ``X86.Insn.Sign.signed
     | .unsigned => ``X86.Insn.Sign.unsigned
+  let source {sz : X86.Size} : X86.Insn.RegMem sz → MetaM Expr
+    | .reg (.low g) => do pure (mkApp (mkConst ``Source.reg) (← gpr g))
+    | .mem addr => do pure (mkApp (mkConst ``Source.mem) (← address addr))
+    | _ => throwError unsupported
   let indirect (rule : Name) (t : X86.Insn.Tracking) (src : X86.Insn.RegMem .b64) : MetaM (Name × Array Expr) := do
     let tracking := match t with
       | .tracked => ``X86.Insn.Tracking.tracked
       | .noTrack => ``X86.Insn.Tracking.noTrack
-    let arg ← match src with
-      | .reg (.low g) => pure (mkApp (mkConst ``Indirect.reg) (← gpr g))
-      | .mem addr => pure (mkApp (mkConst ``Indirect.mem) (← address addr))
-      | _ => throwError unsupported
-    return (rule, #[mkConst tracking, arg])
+    return (rule, #[mkConst tracking, ← source src])
   match op with
   | .string ⟨.stos .once, sz, .b64⟩ => return (``Contract.stos, #[mkConst (width sz)])
   | .string ⟨.movs .ds .once, sz, .b64⟩ => return (``Contract.movs, #[mkConst (width sz)])
@@ -182,8 +182,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
   | .exchange (.cmpxchg sz (.mem .locked addr) (.low src)) =>
     return (``Contract.cmpxchg, #[mkConst (size sz), ← address addr, ← gpr src])
   | .stack (.leave .b64) => return (``Contract.leave, #[])
-  | .arithmetic (.div sign sz (.reg (.low src)) .set) =>
-    return (``Contract.div, #[mkConst (signed sign), mkConst (← wide sz), ← gpr src])
+  | .arithmetic (.div sign sz src .set) =>
+    return (``Contract.div, #[mkConst (signed sign), mkConst (← wide sz), ← source src])
   | .arithmetic (.not sz (.inPlace (.reg (.low r)))) =>
     return (``Contract.not, #[mkConst (size sz), ← gpr r])
   | .arithmetic (.withCarry op sz (.inPlace (.reg (.low r) src))) =>
@@ -192,21 +192,21 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .sbb => ``X86.Insn.CarryOp.sbb
     return (``Contract.carry, #[mkConst (size sz), mkConst kind, ← gpr r, ← operand src])
   | .move (.cwd sz) => return (``Contract.cwd, #[mkConst (word sz)])
-  | .bitOps (.countZeros .low sz dst (.reg (.low src)) .set) =>
-    return (``Contract.tzcnt, #[mkConst (← wide sz.size), ← gpr dst, ← gpr src])
-  | .bitOps (.scan start sz dst (.reg (.low src))) =>
+  | .bitOps (.countZeros .low sz dst src .set) =>
+    return (``Contract.tzcnt, #[mkConst (← wide sz.size), ← gpr dst, ← source src])
+  | .bitOps (.scan start sz dst src) =>
     let half := match start with
       | .low => ``X86.Insn.Half.low
       | .high => ``X86.Insn.Half.high
-    return (``Contract.scan, #[mkConst half, mkConst (← wide sz.size), ← gpr dst, ← gpr src])
+    return (``Contract.scan, #[mkConst half, mkConst (← wide sz.size), ← gpr dst, ← source src])
   | .bitOps (.bt sz (.reg (.low g)) idx) =>
     return (``Contract.bt, #[mkConst (word sz), ← gpr g, ← regImm idx])
   | .bitOps (.setcc c (.reg (.low r))) =>
     if usesParity c then throwError unsupported
     return (``Contract.setcc, #[toExpr c, ← mkEqRefl (toExpr false), ← gpr r])
-  | .move (.cmovcc c sz (.inPlace r) (.reg (.low q))) =>
+  | .move (.cmovcc c sz (.inPlace r) q) =>
     if usesParity c then throwError unsupported
-    return (``Contract.cmovcc, #[toExpr c, ← mkEqRefl (toExpr false), mkConst (word sz), ← gpr r, ← gpr q])
+    return (``Contract.cmovcc, #[toExpr c, ← mkEqRefl (toExpr false), mkConst (word sz), ← gpr r, ← source q])
   | .move (.lea sz r addr) =>
     return (``Contract.leaReg, #[mkConst (word sz), ← gpr r, ← address addr])
   | .move .nop => return (``Contract.nop, #[])
@@ -237,12 +237,12 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .cl => mkConst ``X86.Insn.ShiftCount.cl
       | .imm n => mkApp (mkConst ``X86.Insn.ShiftCount.imm) (toExpr (n : BitVec 8))
     return (``Contract.shift, #[mkConst (← wide sz), mkConst kind, ← gpr r, arg])
-  | .arithmetic (.mul sign sz (.reg (.low src)) .set) =>
-    return (``Contract.mul, #[mkConst (signed sign), mkConst (← wide sz), ← gpr src])
-  | .arithmetic (.imul sz (.inPlace dst) (.reg (.low src)) .set) =>
-    return (``Contract.imul, #[mkConst (← wide sz.size), ← gpr dst, ← gpr src, toExpr (none : Option (BitVec 64))])
-  | .arithmetic (.imulImm sz dst (.reg (.low src)) n .set) =>
-    return (``Contract.imul, #[mkConst (← wide sz.size), ← gpr dst, ← gpr src, toExpr (some (n.setWidth 64 : BitVec 64))])
+  | .arithmetic (.mul sign sz src .set) =>
+    return (``Contract.mul, #[mkConst (signed sign), mkConst (← wide sz), ← source src])
+  | .arithmetic (.imul sz (.inPlace dst) src .set) =>
+    return (``Contract.imul, #[mkConst (← wide sz.size), ← gpr dst, ← source src, toExpr (none : Option (BitVec 64))])
+  | .arithmetic (.imulImm sz dst src n .set) =>
+    return (``Contract.imul, #[mkConst (← wide sz.size), ← gpr dst, ← source src, toExpr (some (n.setWidth 64 : BitVec 64))])
   | .arithmetic (.alu op sz (.inPlace (.reg (.low r) src)) .set) =>
     let w := size sz
     let kind := match op with

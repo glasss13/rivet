@@ -1,5 +1,5 @@
 module
-public import Rivet.Laws.Integer
+public import Rivet.Laws.Operands
 
 @[expose] public section
 namespace Rivet.Internal
@@ -10,17 +10,20 @@ set_option maxRecDepth 4096
 theorem writeReg {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {g : Rivet.Reg} {value : U64}
     (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs i) (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase)
-    (exec : ∀ {X a v}, Matches X s a v → ∀ (env : WpEnv) (state : InstrState) (r : Regs),
+    (exec : ∀ {X a v}, Matches X s a v → ∀ (env : WpEnv) (saved r : Regs),
+      env.space = v.kernel.space → env.footprint = X.footprint → Plain saved.user →
+      env.Restarts ⟨saved,v.mem,false⟩ → Ordinary env.config r →
       intRegs r.user = {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} →
-      ∀ Q, Q () {r with gpr := r.gpr.set (reg g) value} state → env.Runs i.dispatch r state Q) :
+      ∀ Q, Q () {r with gpr := r.gpr.set (reg g) value} ⟨saved,v.mem,false⟩ →
+        env.Runs i.dispatch r ⟨saved,v.mem,false⟩ Q) :
     Reaches s {registers := [g]} (· = {s.writeRegister g value with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine one location fetched decoded low ?_ ?_
   · refine ⟨?_, fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, rfl⟩
     intro _ r ne
     simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
-  intro X a v m _ _ saved env _ _ _ r _ now
-  refine exec m env _ r now _ ⟨rfl,(intRegs r.user).set (reg g) value,rfl,?_⟩
+  intro X a v m _ _ saved env o _ rst r ord now
+  refine exec m env saved r rfl rfl o.user rst ord now _ ⟨rfl,(intRegs r.user).set (reg g) value,rfl,?_⟩
   rw [now]
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g value _ _,m.zf,m.cf,m.sf,m.ov,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,m.forward⟩
@@ -33,7 +36,7 @@ theorem Contract.mov (pc : U64) (w : Size) (g : Rivet.Reg) (src : Input) (s : Ma
       (written w (s.registers g) ((src.read s.registers).setWidth w.bits)) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
-  intro X a v m env state r now Q k
+  intro X a v m env saved r _ _ _ _ _ now Q k
   rw [← m.regs g real, ← src.value m source, ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
   cases w <;> cases src <;> exact k
 
@@ -45,7 +48,7 @@ theorem Contract.not (pc : U64) (w : Size) (g : Rivet.Reg) (s : MachineState)
       (written w (s.registers g) (~~~((s.registers g).setWidth w.bits))) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
-  intro X a v m env state r now Q k
+  intro X a v m env saved r _ _ _ _ _ now Q k
   rw [← m.regs g real, ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
   cases w <;> exact k
 
@@ -56,7 +59,7 @@ theorem Contract.cwd (pc : U64) (w : Size16Up) (s : MachineState)
       (written w.size (s.registers .rdx) (Bits.sshiftRight ((s.registers .rax).setWidth w.bits) w.bits)) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low (by decide) ?_
-  intro X a v m env state r now Q k
+  intro X a v m env saved r _ _ _ _ _ now Q k
   rw [← m.regs .rax (by decide), ← m.regs .rdx (by decide),
       ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
   cases w <;> exact k
@@ -70,7 +73,7 @@ theorem Contract.setcc (pc : U64) (cc : Insn.Cond) (supported : usesParity cc = 
       (Bits.splice (s.registers g) 0 (Bits.ofBool 8 (cc.holds (branchFlags s)))) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
-  intro X a v m env state r now Q k
+  intro X a v m env saved r _ _ _ _ _ now Q k
   have eq : cc.holds a.flags = cc.holds (branchFlags s) := by
     cases cc <;> simp [usesParity, Insn.Cond.holds, branchFlags, m.zf, m.cf, m.ov, m.sf] at supported ⊢
   rw [← eq, ← show r.flags = a.flags from congrArg IntRegs.flags now, ← m.regs g real,
@@ -85,31 +88,36 @@ theorem Contract.leaReg (pc : U64) (w : Size16Up) (g : Rivet.Reg) (d : Displacem
       (written w.size (s.registers g) ((d.pointer s (pc + BitVec.ofNat 64 bs.length)).setWidth w.bits)) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
-  intro X a v m env state r now Q k
+  intro X a v m env saved r _ _ _ _ _ now Q k
   rw [← m.regs g real, ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
   refine .bind (.done rfl (.bind (.done (Displacement.effective m valid r now) ?_)))
   cases w <;> exact k
 
 theorem Contract.cmovcc (pc : U64) (cc : Insn.Cond) (supported : usesParity cc = false)
-    (w : Size16Up) (g src : Rivet.Reg) (s : MachineState) {bs : List Byte}
+    (w : Size16Up) (g : Rivet.Reg) (src : Source) (s : MachineState) {bs : List Byte}
     (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.move (.cmovcc cc w (.inPlace (reg g)) (.reg (.low (reg src))))))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src ≠ .fsBase) :
+    (decoded : Portable bs (.move (.cmovcc cc w (.inPlace (reg g)) (src.operand w.size))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.valid s (pc + BitVec.ofNat 64 bs.length) w.size) :
     Reaches s {registers := [g]} (· = {s.writeRegister g (written w.size (s.registers g)
-      (if cc.holds (branchFlags s) then (s.registers src).setWidth w.bits else (s.registers g).setWidth w.bits)) with
+      (if cc.holds (branchFlags s) then src.value s (pc + BitVec.ofNat 64 bs.length) w.size else (s.registers g).setWidth w.bits)) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
-  intro X a v m env state r now Q k
+  intro X a v m env saved r space footprint plain rst ord now Q k
+  have read := Source.read m source space footprint plain rst r ord now
   have eq : cc.holds a.flags = cc.holds (branchFlags s) := by
     cases cc <;> simp [usesParity, Insn.Cond.holds, branchFlags, m.zf, m.cf, m.ov, m.sf] at supported ⊢
-  rw [← eq, ← show r.flags = a.flags from congrArg IntRegs.flags now, ← m.regs g real, ← m.regs src source,
+  rw [← eq, ← show r.flags = a.flags from congrArg IntRegs.flags now, ← m.regs g real,
       ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
   refine .bind (.done rfl (.bind (.done rfl ?_)))
   dsimp only
   cases h : cc.holds r.flags <;> rw [h] at k
   · refine .bind ?_
     refine ⟨trivial, fun skip _ => ?_⟩
-    cases skip <;> cases w <;> exact k
+    cases skip
+    · refine .bind (.done rfl (.bind (read _ ?_)))
+      cases w <;> exact k
+    cases w <;> exact k
+  refine .bind (.done rfl (.bind (.done rfl (.bind (read _ ?_)))))
   cases w <;> exact k
 
 theorem Contract.extend (pc : U64) (sign : Insn.Sign) (w : Size16Up) (width : Size32Down)
@@ -121,7 +129,7 @@ theorem Contract.extend (pc : U64) (sign : Insn.Sign) (w : Size16Up) (width : Si
       (sign.extend w.bits ((s.registers src).setWidth width.size.bits))) with
       status := .running (pc + BitVec.ofNat 64 bs.length)}) := by
   refine writeReg location fetched decoded low real ?_
-  intro X a v m env state r now Q k
+  intro X a v m env saved r _ _ _ _ _ now Q k
   rw [← m.regs g real, ← m.regs src source,
       ← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
   cases w <;> cases width <;> exact k

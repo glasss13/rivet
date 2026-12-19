@@ -16,28 +16,30 @@ theorem lowProduct {n} (sg : Insn.Sign) (x y : Bits n) :
   cases sg <;> simp only [Insn.Sign.extend, Bits.zext, Bits.sext] <;> congr 1 <;> ext i hi <;>
     simp [BitVec.getElem_signExtend,hi,show i < 2*n by omega]
 
-theorem computes_mul {env : WpEnv} {a : IntRegs} {state : InstrState} {src : Rivet.Reg}
+theorem computes_mul {env : WpEnv} {a : IntRegs} {state : InstrState}
     {sg : Insn.Sign} {w : Size32Up} {Q : IntRegs → Contents → Prop}
+    {src : Source} {value : Bits w.bits} (read : Reads env a state (src.operand w.size) value)
     (k : let x := (a.gpr.get .rax).setWidth w.bits
-         let y := (a.gpr.get (reg src)).setWidth w.bits
+         let y := value
          let z := sg.product x y
          ∀ f : Flags, f.df = a.flags.df → f.cf = sg.overflows w.bits z → f.of = f.cf →
            Q { (a.set .rax ((x * y).setWidth 64)).set .rdx ((Bits.slice z w.bits w.bits).setWidth 64)
                 with flags := f } state.mem) :
-    env.Computes (.arithmetic (.mul sg w.size (.reg (.low (reg src))) .set)) a state Q := by
-  rintro r _ rfl
+    env.Computes (.arithmetic (.mul sg w.size (src.operand w.size) .set)) a state Q := by
+  rintro r ord rfl
   dsimp only at k
   rw [← lowProduct sg] at k
+  refine .bind (.done rfl (.bind (.done rfl (.bind (read r ord rfl _ ?_)))))
   cases w <;> refine ⟨trivial, fun free _ => ?_⟩ <;> cases free
   all_goals try refine ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ?_⟩⟩⟩⟩
   all_goals refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_⟩ <;> rfl
 
-theorem Contract.mul (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Rivet.Reg) (s : MachineState)
+theorem Contract.mul (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Source) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.arithmetic (.mul sg w.size (.reg (.low (reg src))) .set)))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (source : src ≠ .fsBase) :
+    (decoded : Portable bs (.arithmetic (.mul sg w.size (src.operand w.size) .set)))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (source : src.valid s (pc + BitVec.ofNat 64 bs.length) w.size) :
     let x := (s.registers .rax).setWidth w.bits
-    let y := (s.registers src).setWidth w.bits
+    let y := src.value s (pc + BitVec.ofNat 64 bs.length) w.size
     let z := sg.product x y
     Reaches s {registers := [.rax, .rdx]} (fun t => ∃ sign zero, t =
       { (s.writeRegister .rax ((x*y).setWidth 64)).writeRegister .rdx ((Bits.slice z w.bits w.bits).setWidth 64)
@@ -45,14 +47,14 @@ theorem Contract.mul (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Rivet.Reg
              carryFlag := sg.overflows w.bits z, overflowFlag := sg.overflows w.bits z }) := by
   intro x y z
   refine oneOf location fetched decoded low ?_
-  intro X a v m _ _ saved env _ _ _ r ord now
-  suffices env.Computes (.arithmetic (.mul sg w.size (.reg (.low (reg src))) .set))
+  intro X a v m _ _ saved env o _ rst r ord now
+  suffices env.Computes (.arithmetic (.mul sg w.size (src.operand w.size) .set))
       {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} ⟨saved,v.mem,false⟩
       (fun b u => Running X s {registers := [.rax,.rdx]} _ {a with toIntRegs := b} {v with mem := u}) from
     this r ord (congrArg Visible.toIntRegs now)
-  apply computes_mul
+  refine computes_mul (Source.read m source rfl rfl o.user rst) ?_
   dsimp only
-  rw [m.regs src source, show a.gpr.get .rax = _ from m.regs .rax (by decide)]
+  rw [show a.gpr.get .rax = _ from m.regs .rax (by decide)]
   intro f df cf ov
   refine ⟨_,?_,?_,f.sf,f.zf,rfl⟩
   · refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,rfl,cf,rfl,ov.trans cf,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
@@ -64,37 +66,40 @@ theorem Contract.mul (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Rivet.Reg
   simp at ne
   simp [MachineState.writeRegister, ne.1, ne.2]
 
-def imul (w : Size32Up) (g src : Rivet.Reg) (factor : Option U64) : Instr :=
+def imul (w : Size32Up) (g : Rivet.Reg) (src : Source) (factor : Option U64) : Instr :=
   match factor with
-  | none => .arithmetic (.imul w.embed (.inPlace (reg g)) (.reg (.low (reg src))) .set)
-  | some n => .arithmetic (.imulImm w.embed (reg g) (.reg (.low (reg src))) (n.setWidth w.embed.bits) .set)
+  | none => .arithmetic (.imul w.embed (.inPlace (reg g)) (src.operand w.embed.size) .set)
+  | some n => .arithmetic (.imulImm w.embed (reg g) (src.operand w.embed.size) (n.setWidth w.embed.bits) .set)
 
-theorem computes_imul {env : WpEnv} {a : IntRegs} {state : InstrState} {g src : Rivet.Reg}
+theorem computes_imul {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg} {src : Source}
     {factor : Option U64} {w : Size32Up} {Q : IntRegs → Contents → Prop}
-    (k : let x := (a.gpr.get (reg src)).setWidth w.bits
+    {value : Bits w.bits} (read : Reads env a state (src.operand w.size) value)
+    (k : let x := value
          let y := (factor.getD (a.gpr.get (reg g))).setWidth w.bits
          let z := Insn.Sign.signed.product x y
          ∀ f : Flags, f.df = a.flags.df → f.cf = Insn.Sign.signed.overflows w.bits z → f.of = f.cf →
            Q { a.set (reg g) ((x * y).setWidth 64) with flags := f } state.mem) :
     env.Computes (imul w g src factor) a state Q := by
-  rintro r _ rfl
+  rintro r ord rfl
   dsimp only at k
   rw [← lowProduct .signed] at k
   cases factor
   case' none =>
     rw [show ∀ x y : Bits w.bits, Insn.Sign.signed.product x y = Insn.Sign.signed.product y x from
       fun x y => BitVec.mul_comm _ _] at k
-  all_goals cases w <;> refine ⟨trivial, fun free _ => ?_⟩ <;> cases free
+    cases w <;> refine .bind (.done rfl (.bind (.done rfl (.bind (read r ord rfl _ ?_)))))
+  case' some => cases w <;> refine .bind (.done rfl (.bind (read r ord rfl _ ?_)))
+  all_goals refine ⟨trivial, fun free _ => ?_⟩ <;> cases free
   all_goals try refine ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ?_⟩⟩⟩⟩
   all_goals refine ⟨rfl,_,rfl,k _ ?_ ?_ ?_⟩ <;> rfl
 
 attribute [rivet] Option.getD
 
-theorem Contract.imul (pc : U64) (w : Size32Up) (g src : Rivet.Reg) (factor : Option U64) (s : MachineState)
+theorem Contract.imul (pc : U64) (w : Size32Up) (g : Rivet.Reg) (src : Source) (factor : Option U64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (Internal.imul w g src factor))
-    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src ≠ .fsBase) :
-    let x := (s.registers src).setWidth w.bits
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src.valid s (pc + BitVec.ofNat 64 bs.length) w.size) :
+    let x := src.value s (pc + BitVec.ofNat 64 bs.length) w.size
     let y := (factor.getD (s.registers g)).setWidth w.bits
     let z := Insn.Sign.signed.product x y
     Reaches s {registers := [g]} (fun t => ∃ sign zero, t =
@@ -103,14 +108,14 @@ theorem Contract.imul (pc : U64) (w : Size32Up) (g src : Rivet.Reg) (factor : Op
              carryFlag := Insn.Sign.signed.overflows w.bits z, overflowFlag := Insn.Sign.signed.overflows w.bits z }) := by
   intro x y z
   refine oneOf location fetched decoded low ?_
-  intro X a v m _ _ saved env _ _ _ r ord now
+  intro X a v m _ _ saved env o _ rst r ord now
   suffices env.Computes (Internal.imul w g src factor)
       {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} ⟨saved,v.mem,false⟩
       (fun b u => Running X s {registers := [g]} _ {a with toIntRegs := b} {v with mem := u}) from
     this r ord (congrArg Visible.toIntRegs now)
-  apply computes_imul
+  refine computes_imul (Source.read m source rfl rfl o.user rst) ?_
   dsimp only
-  rw [m.regs src source,m.regs g real]
+  rw [m.regs g real]
   intro f df cf ov
   refine ⟨_,?_,?_,f.sf,f.zf,rfl⟩
   · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g ((x*y).setWidth 64) _ _,rfl,cf,rfl,ov.trans cf,

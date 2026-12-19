@@ -132,66 +132,70 @@ theorem Contract.testMem (pc : BitVec 64) (w : Size) (d : Displacement) (src : I
   intro f df zf n o c
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,zf,c,n,o,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
 
-inductive Indirect
+inductive Source
   | reg (g : Rivet.Reg)
   | mem (d : Displacement)
 
-def Indirect.operand : Indirect → Insn.RegMem .b64
+def Source.operand (w : Size) : Source → Insn.RegMem w
   | .reg g => .reg (.low (Rivet.Internal.reg g))
   | .mem d => .mem d.address
 
-@[rivet] def Indirect.valid (s : MachineState) (next : U64) : Indirect → Prop
+@[rivet] def Source.valid (s : MachineState) (next : U64) (w : Size) : Source → Prop
   | .reg g => g ≠ .fsBase
-  | .mem d => d.valid ∧ permits s.kernel Access.readable (d.pointer s next) 8
+  | .mem d => d.valid ∧ permits s.kernel Access.readable (d.pointer s next) w.bytes
 
-@[rivet] def Indirect.target (s : MachineState) (next : U64) : Indirect → U64
-  | .reg g => s.registers g
-  | .mem d => readLittleEndian s.memory (d.pointer s next) 8
+@[rivet] def Source.value (s : MachineState) (next : U64) (w : Size) : Source → Bits w.bits
+  | .reg g => (s.registers g).setWidth w.bits
+  | .mem d => (readLittleEndian s.memory (d.pointer s next) w.bytes).setWidth w.bits
 
-theorem Indirect.read {X s a v next} {i : Indirect} {env : WpEnv} {saved : Regs} {r : Regs}
-    (m : Matches X s a v) (valid : i.valid s next)
+def Reads (env : WpEnv) (a : IntRegs) (state : InstrState) {w : Size}
+    (arg : Insn.RegMem w) (value : Bits w.bits) : Prop :=
+  ∀ r : Regs, Ordinary env.config r → intRegs r.user = a →
+    ∀ P : Bits w.bits → Regs → InstrState → Prop, P value r state → env.Runs arg.read r state P
+
+theorem Source.read {X s a v next} {i : Source} {w : Size} {env : WpEnv} {saved : Regs}
+    (m : Matches X s a v) (valid : i.valid s next w)
     (space : env.space = v.kernel.space) (footprint : env.footprint = X.footprint)
-    (plain : Plain saved.user) (rst : env.Restarts ⟨saved,v.mem,false⟩)
-    (o : Ordinary env.config r) (now : intRegs r.user = {a.toIntRegs with rip := next})
-    {P} (k : P (i.target s next) r ⟨saved,v.mem,false⟩) :
-    env.Runs i.operand.read r ⟨saved,v.mem,false⟩ P := by
+    (plain : Plain saved.user) (rst : env.Restarts ⟨saved,v.mem,false⟩) :
+    Reads env {a.toIntRegs with rip := next} ⟨saved,v.mem,false⟩ (i.operand w) (i.value s next w) := by
+  intro r o now P k
   cases i with
   | reg g =>
-    simp only [target] at k
+    simp only [value] at k
     rw [← m.regs g valid,← show r.gpr = a.gpr from congrArg IntRegs.gpr now] at k
     exact .done rfl k
   | mem d =>
     obtain ⟨ok,per⟩ := valid
-    refine readOperand plain rst o (d.flat r) (Displacement.effective m ok r now) .b64
-      (readLow m.toFlat per) ?_ k
+    refine readOperand plain rst o (d.flat r) (Displacement.effective m ok r now) w
+      (readLow m.toFlat per (by cases w <;> decide)) ?_ k
     rw [space,footprint]
-    exact m.word (k := .read) per
+    exact m.word (k := .read) per (by cases w <;> decide)
 
-theorem Contract.indirectJump (pc : U64) (t : Insn.Tracking) (i : Indirect) (s : MachineState)
+theorem Contract.indirectJump (pc : U64) (t : Insn.Tracking) (i : Source) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.branch (.jmpIndirect t .b64 i.operand))) (low : pc.toNat + bs.length ≤ 2 ^ 47)
-    (valid : i.valid s (pc + BitVec.ofNat 64 bs.length))
-    (target : (i.target s (pc + BitVec.ofNat 64 bs.length)).toNat < 2^47) :
-    Reaches s {} (· = {s with status := .running (i.target s (pc + BitVec.ofNat 64 bs.length))}) := by
+    (decoded : Portable bs (.branch (.jmpIndirect t .b64 (i.operand .b64)))) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (valid : i.valid s (pc + BitVec.ofNat 64 bs.length) .b64)
+    (target : (i.value s (pc + BitVec.ofNat 64 bs.length) .b64).toNat < 2^47) :
+    Reaches s {} (· = {s with status := .running (i.value s (pc + BitVec.ofNat 64 bs.length) .b64)}) := by
   refine one location fetched decoded low ?_ ?_
   · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro X a v m f j saved env o _ rst r ord now
-  refine .bind (.done rfl (.bind (Indirect.read m valid rfl rfl o.user rst ord now ?_)))
+  refine .bind (.done rfl (.bind (Source.read m valid rfl rfl o.user rst r ord now _ ?_)))
   refine .bind (.jump ord target (.done (tracking (ord.setRip _) t) ?_))
-  refine ⟨rfl,{intRegs r.user with rip := i.target s (pc + BitVec.ofNat 64 bs.length)},rfl,?_⟩
+  refine ⟨rfl,{intRegs r.user with rip := i.value s (pc + BitVec.ofNat 64 bs.length) .b64},rfl,?_⟩
   rw [now]
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
 
-theorem Contract.indirectCall (pc : U64) (t : Insn.Tracking) (i : Indirect) (s : MachineState)
+theorem Contract.indirectCall (pc : U64) (t : Insn.Tracking) (i : Source) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.branch (.callIndirect t .b64 i.operand))) (low : pc.toNat + bs.length ≤ 2 ^ 47)
-    (valid : i.valid s (pc + BitVec.ofNat 64 bs.length))
-    (target : (i.target s (pc + BitVec.ofNat 64 bs.length)).toNat < 2^47)
+    (decoded : Portable bs (.branch (.callIndirect t .b64 (i.operand .b64)))) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (valid : i.valid s (pc + BitVec.ofNat 64 bs.length) .b64)
+    (target : (i.value s (pc + BitVec.ofNat 64 bs.length) .b64).toNat < 2^47)
     (writable : permits s.kernel Access.writable (s.registers .rsp - 8#64) 8) :
     let p := s.registers .rsp - 8#64
     Reaches s {registers := [.rsp], memory := [Rivet.Internal.Region.written p 8]}
       (· = { (s.writeMemory p .qword (pc + BitVec.ofNat 64 bs.length)).writeRegister .rsp p with
-        status := .running (i.target s (pc + BitVec.ofNat 64 bs.length)) }) := by
+        status := .running (i.value s (pc + BitVec.ofNat 64 bs.length) .b64) }) := by
   intro p
   have kept := writeKept 8 writable (pc + BitVec.ofNat 64 bs.length)
   refine one location fetched decoded low ⟨?_, kept.2, kept.3, kept.4, kept.5, kept.6⟩ ?_
@@ -204,9 +208,9 @@ theorem Contract.indirectCall (pc : U64) (t : Insn.Tracking) (i : Indirect) (s :
     rw [show r.gpr = a.gpr from congrArg IntRegs.gpr now,show a.gpr.get .rsp = _ from m.regs .rsp (by decide)]
     unfold p
     bv_omega
-  refine .bind (.done rfl (.bind (Indirect.read m valid rfl rfl o.user rst ord now ?_)))
+  refine .bind (.done rfl (.bind (Source.read m valid rfl rfl o.user rst r ord now _ ?_)))
   refine .bind (.callTo o.user rst (writeLow m.toFlat 8 writable) m.apart ord addr room rfl target ?_)
-  let dest := i.target s (pc + BitVec.ofNat 64 bs.length)
+  let dest := i.value s (pc + BitVec.ofNat 64 bs.length) .b64
   have ordinary : Ordinary env.config {r with rip := dest,gpr := r.gpr.set .rsp p} :=
     ⟨{ord.user with},ord.system,ord.hidden⟩
   refine .done (tracking ordinary t) ⟨rfl,{(intRegs r.user).set .rsp p with rip := dest},rfl,?_⟩
