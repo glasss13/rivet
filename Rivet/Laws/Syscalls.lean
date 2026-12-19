@@ -1,6 +1,7 @@
 module
 public import Rivet.Laws.Instructions
 public import Rivet.Machine.Read
+public import Rivet.Machine.Descriptor
 @[expose] public section
 namespace Rivet.Internal
 open X86 X86.User X86.User.Linux X86.User.WpEnv
@@ -50,6 +51,144 @@ theorem _root_.Rivet.Syscall.exit_group (pc : BitVec 64) (s : MachineState)
   rw [m.regs .rdi (by decide)]
   exact ⟨{s with status := .exited ((s.registers .rdi).setWidth 8)},_,rfl,rfl,files,⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl,
     fun _ _ => rfl, fun _ _ => rfl, rfl⟩,rfl⟩
+
+private theorem intArg {w x : U64} (h : w = x) :
+    (Param.int.truncate w).setWidth 32 = x.setWidth 32 := by
+  simp [h,Param.truncate,Bits.zext]
+
+private theorem descriptorReturn {X : Context} {s : MachineState} {a : Visible} {v : V} {u : UserRegs}
+    {P : MachineState → Prop} {changed : Bool} {pc rcx r11 : U64} {q : Request} {reply : q.Reply}
+    (m : Matches X s a v)
+    (entry : visible u = { a with toIntRegs := { (a.set .rcx rcx).set .r11 r11 with rip := pc } })
+    (r : U64) (fs : FileSystem)
+    (files : fs = updateFiles s.files (.reply 0 q reply)) (kept : changed = false → fs = s.files)
+    (post : P { ((s.writeRegister .rax r).writeRegister .rcx rcx).writeRegister .r11 r11 with
+      files := fs, status := .running pc }) :
+    Running X s { registers := [.rax,.rcx,.r11], files := changed } P
+      (visible (returned u r)) (v.answered 0 q reply) := by
+  refine ⟨_,?_,?_,post⟩
+  · have vis : visible (returned u r) =
+        {visible u with toIntRegs := (visible u).set .rax r} := rfl
+    rw [vis,entry]
+    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system,m.forward⟩
+    · intro g ne
+      cases g <;> first | rfl | contradiction | exact m.regs _ ne
+    · change fs = _
+      rw [files,m.files]
+      simp only [View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,List.foldl_nil]
+      rfl
+  · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ => kept,rfl⟩
+    intro _ g ne
+    simp at ne
+    simp [MachineState.writeRegister,ne]
+
+theorem _root_.Rivet.Syscall.fadvise64 (pc : BitVec 64) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (number : s.registers .rax = 221#64) :
+    let fd := (s.registers .rdi).setWidth 32
+    Reaches s { registers := [.rax, .rcx, .r11] } (fun final =>
+      (∃ rcx r11, (s.files.descriptors fd ≠ none ∧ 0 ≤ (s.registers .rdx).toInt ∧
+          (s.registers .r10).setWidth 32 ≤ 5#32) ∧
+        final = { ((s.writeRegister .rax 0#64).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          status := .running (pc + BitVec.ofNat 64 bs.length) }) ∨
+      (∃ rcx r11 returned, (syscallError returned = true ∧
+          (s.files.descriptors fd = none → returned = 0xfffffffffffffff7#64)) ∧
+        final = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          status := .running (pc + BitVec.ofNat 64 bs.length) })) := by
+  intro fd
+  refine Syscall.prove location fetched decoded low ?_
+  intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
+  have gpr : u.gpr = (a.gpr.set .rcx rcx).set .r11 r11 := congrArg (fun z : Visible => z.gpr) entry
+  have num : u.gpr.get .rax = 221#64 := by rw [gpr]; exact (m.regs .rax (by decide)).trans number
+  have descriptor : (Param.int.truncate (u.gpr.get .rdi)).setWidth 32 = fd := by
+    rw [gpr]
+    exact intArg (m.regs .rdi (by decide))
+  have arg : u.gpr.get .rdx = s.registers .rdx := by rw [gpr]; exact m.regs .rdx (by decide)
+  have last : (Param.int.truncate (u.gpr.get .r10)).setWidth 32 = (s.registers .r10).setWidth 32 := by
+    rw [gpr]
+    exact intArg (m.regs .r10 (by decide))
+  refine advise_wp (m.system.passes _) (m.system.inherited _) num idle trivial (fun _ _ => ⟨rfl,.inr rfl⟩) ?_ ?_
+  · intro fs _
+    exact ⟨_,rfl,rfl,.inr ⟨by decide,fun _ => rfl⟩⟩
+  rintro reply fs _ path ⟨_,answer⟩
+  have same := fileState path
+  simp only [View.asked,View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles] at same
+  have prior : fs = s.files := same.trans m.files.symm
+  rw [prior] at answer
+  change reply.signal = none ∧ adviseReply s.files ((Param.int.truncate (u.gpr.get .rdi)).setWidth 32)
+    (u.gpr.get .rdx) ((Param.int.truncate (u.gpr.get .r10)).setWidth 32) reply.result at answer
+  rw [descriptor,arg,last] at answer
+  obtain ⟨quiet,result⟩ := answer
+  refine ⟨trivial,quiet,?_⟩
+  let r := reply.result
+  suffices h : p.After x (visible (returned u r)) (v.answered 0 (adviseRequest u) reply) by
+    obtain ⟨y,step,there⟩ := h
+    exact fun _ => .inl ⟨y,step,{plain with},idle,there⟩
+  apply k
+  refine descriptorReturn m entry r s.files rfl (fun _ => rfl) ?_
+  rcases result with ⟨ok,valid⟩ | error
+  · refine .inl ⟨rcx,r11,valid,?_⟩
+    rw [show r = 0#64 from ok]
+    rfl
+  · exact .inr ⟨rcx,r11,r,error,rfl⟩
+
+theorem _root_.Rivet.Syscall.lseek (pc : BitVec 64) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (number : s.registers .rax = 8#64) :
+    let fd := (s.registers .rdi).setWidth 32
+    Reaches s { registers := [.rax, .rcx, .r11], files := true } (fun final =>
+      (∃ rcx r11 position,
+        s.files.seek fd (s.registers .rsi).toInt ((s.registers .rdx).setWidth 32) =
+          some position ∧
+        final = { ((s.writeRegister .rax (BitVec.ofNat 64 position)).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          files := s.files.setPosition fd position
+          status := .running (pc + BitVec.ofNat 64 bs.length) }) ∨
+      (∃ rcx r11 returned, (syscallError returned = true ∧
+          ((s.files.descriptors fd).isSome = false → returned = 0xfffffffffffffff7#64)) ∧
+        final = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          status := .running (pc + BitVec.ofNat 64 bs.length) })) := by
+  intro fd
+  refine Syscall.prove location fetched decoded low ?_
+  intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
+  have gpr : u.gpr = (a.gpr.set .rcx rcx).set .r11 r11 := congrArg (fun z : Visible => z.gpr) entry
+  have num : u.gpr.get .rax = 8#64 := by rw [gpr]; exact (m.regs .rax (by decide)).trans number
+  have descriptor : (Param.int.truncate (u.gpr.get .rdi)).setWidth 32 = fd := by
+    rw [gpr]
+    exact intArg (m.regs .rdi (by decide))
+  have arg : u.gpr.get .rsi = s.registers .rsi := by rw [gpr]; exact m.regs .rsi (by decide)
+  have last : (Param.int.truncate (u.gpr.get .rdx)).setWidth 32 = (s.registers .rdx).setWidth 32 := by
+    rw [gpr]
+    exact intArg (m.regs .rdx (by decide))
+  refine seek_wp (m.system.passes _) (m.system.inherited _) num idle trivial (fun _ _ => ⟨rfl,.inr rfl⟩) ?_ ?_
+  · intro fs _
+    exact ⟨_,rfl,rfl,.inr ⟨by decide,by decide,fun _ => rfl⟩⟩
+  rintro reply fs _ path ⟨_,answer⟩
+  have same := fileState path
+  simp only [View.asked,View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles] at same
+  have prior : fs = s.files := same.trans m.files.symm
+  rw [prior] at answer
+  change reply.signal = none ∧ seekReply s.files ((Param.int.truncate (u.gpr.get .rdi)).setWidth 32)
+    (u.gpr.get .rsi) ((Param.int.truncate (u.gpr.get .rdx)).setWidth 32) reply.result at answer
+  rw [descriptor,arg,last] at answer
+  obtain ⟨quiet,result⟩ := answer
+  refine ⟨trivial,quiet,?_⟩
+  let r := reply.result
+  suffices h : p.After x (visible (returned u r)) (v.answered 0 (seekRequest u) reply) by
+    obtain ⟨y,step,there⟩ := h
+    exact fun _ => .inl ⟨y,step,{plain with},idle,there⟩
+  apply k
+  refine descriptorReturn m entry r (if !isErrno r then s.files.setPosition fd r.toNat else s.files) ?_ nofun ?_
+  · rw [← descriptor]
+    rfl
+  rcases result with ⟨ok,valid⟩ | ⟨bad,error⟩
+  · refine .inl ⟨rcx,r11,r.toNat,valid,?_⟩
+    simp only [r,ok,Bool.not_false,↓reduceIte,BitVec.ofNat_toNat]
+    rfl
+  · refine .inr ⟨rcx,r11,r,error,?_⟩
+    simp only [r,bad,Bool.not_true,Bool.false_eq_true,↓reduceIte]
+    rfl
 
 theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -108,40 +247,25 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
   obtain ⟨quiet,result⟩ := answer ready
   refine ⟨trivial,quiet,?_⟩
   let r := reply.result
-  let t := { ((s.writeRegister .rax r).writeRegister .rcx rcx).writeRegister .r11 r11 with
-    files := s.files.put fd (if !isErrno r then data.take r.toNat else [])
-    status := .running (pc + BitVec.ofNat 64 bs.length) }
   suffices h : p.After x (visible (returned u r)) (v.answered 0
       (writeRequest (fd.setWidth 64) count bytes) reply) by
     obtain ⟨y,step,there⟩ := h
     exact fun _ => .inl ⟨y,step,{plain with},idle,there⟩
   apply k
-  refine ⟨t,?_,?_,?_⟩
-  · have vis : visible (returned u r) =
-        {visible u with toIntRegs := (visible u).set .rax r} := rfl
-    rw [vis,entry]
-    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,{m.system with},m.forward⟩
-    · intro g ne
-      cases g <;> first | rfl | contradiction | exact m.regs _ ne
-    · change s.files.put _ _ = _
-      simp only [View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
-        List.foldl_nil,writeRequest,updateFiles,truncate,m.files]
-      dsimp only [r]
-      split
-      · rw [← List.map_take, List.map_map]
-        rw [show (BitVec.toFin ∘ fun b : Fin 256 => (BitVec.ofFin b : BitVec 8)) = id from rfl, List.map_id]
-      · rfl
-  · refine ⟨?_,fun _ _ _ => rfl, fun _ _ _ => rfl,fun _ _ => rfl,nofun,rfl⟩
-    intro _ g ne
-    simp at ne
-    simp [t, MachineState.writeRegister,ne]
+  refine descriptorReturn m entry r (s.files.put fd (if !isErrno r then data.take r.toNat else [])) ?_ nofun ?_
+  · simp only [writeRequest,updateFiles,truncate]
+    dsimp only [r]
+    split
+    · rw [← List.map_take, List.map_map]
+      rw [show (BitVec.toFin ∘ fun b : Fin 256 => (BitVec.ofFin b : BitVec 8)) = id from rfl, List.map_id]
+    · rfl
   · rcases result with ⟨ok,written⟩ | ⟨bad,error⟩
     · refine .inl ⟨rcx,r11,r,written,?_⟩
       have le : r.toNat ≤ count.toNat := written.2.1
-      simp only [t, data, r, ok, Bool.not_false, ↓reduceIte, readSlice, ← List.map_take,
+      simp only [data, r, ok, Bool.not_false, ↓reduceIte, readSlice, ← List.map_take,
         List.take_range, Nat.min_eq_left le]
     · refine .inr ⟨rcx,r11,r,error,?_⟩
-      simp only [t, r, bad, Bool.not_true, Bool.false_eq_true, ↓reduceIte, FileSystem.put_nil]
+      simp only [r, bad, Bool.not_true, Bool.false_eq_true, ↓reduceIte, FileSystem.put_nil]
       rfl
 
 theorem _root_.Rivet.Syscall.read (pc : BitVec 64) (s : MachineState)

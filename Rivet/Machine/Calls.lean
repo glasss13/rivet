@@ -332,8 +332,8 @@ abbrev writeRow : Signature :=
   ⟨.write, .wide, [Signature.fd .writable, .inCounted 2, .long], .always,
     [.sigpipe, .sigxfsz], .writes⟩
 
-def ioPromises (row : Signature) (i : Nat) (x : State) (fd start count : U64) (args : List Marshalled) (y : State) :=
-  let words := [fd,start,count]
+def ioPromises (row : Signature) (i : Nat) (x : State) (fd : U64) (rest : List U64) (args : List Marshalled) (y : State) :=
+  let words := fd :: rest
   let excused := fun result => row.admits words args (fun _ => false) result ||
     (result == negErrno EFAULT && args.any (·.arg == .fault))
   (row.fdPromises (y.since i x.fds) words (args.map (·.arg.contents)) excused).map
@@ -344,7 +344,7 @@ def ioFilter (promises : State → List (SyscallReply → Bool)) (a : SyscallRep
   admitIf (·.all fun fits => fits a) (promises y) y
 
 theorem writeDenied {x : State} (f : x.Inherits i fd.toNat) (args : List Marshalled) :
-    ioFilter (ioPromises writeRow i x fd start count args) ⟨0xfffffffffffffff7#64,[],none⟩ x = some x := by
+    ioFilter (ioPromises writeRow i x fd [start,count] args) ⟨0xfffffffffffffff7#64,[],none⟩ x = some x := by
   simp [ioFilter,admitIf,ioPromises,Signature.fdPromises,Signature.transferPromises,
     Signature.fd,Param.fdRefusal,State.notFound,FdNeed.refusal,FdInfo.lacks,Param.goodFd,State.goodFd,
     Signature.success,FdUse.closesOne,f.1,f.2.1]
@@ -354,7 +354,7 @@ theorem writeDenied {x : State} (f : x.Inherits i fd.toNat) (args : List Marshal
 
 theorem on_write {x : State} (f : x.Inherits i fd.toNat) {args ask} :
     writeRow.onTable i x [fd,start,count] args ask =
-      keepingPromises x (ioPromises writeRow i x fd start count args) ask := by
+      keepingPromises x (ioPromises writeRow i x fd [start,count] args) ask := by
   simp only [Signature.onTable, FdUse.around, argNat, Signature.onFiles,
     FdUse.placing, fileUses, FileUse.reads, FileUse.writes, FileUse.moving, FileUse.onBody,
     FileUse.atStart, Answered.number, Answered.word]
@@ -366,7 +366,7 @@ theorem send_write {x : State} (low : start.toNat ≤ taskSize)
     (writeRow.invoke i x [fd, start, count] (fun _ => true)
       (marshalArg [fd, start, count])).bind (syscallReturn i u) =
           .ask (.pinLoose ⟨start, count.toNat, .read⟩) fun bytes =>
-      ((keepingPromises x (ioPromises writeRow i x fd start count
+      ((keepingPromises x (ioPromises writeRow i x fd [start,count]
           [lentWord fd, sentBytes (bytes ++ []) count.toNat, lentWord count])
         (drainThenSend i writeRow anyResult
           [lentWord fd, sentBytes (bytes ++ []) count.toNat, lentWord count])).bind
@@ -379,6 +379,67 @@ theorem send_write {x : State} (low : start.toNat ≤ taskSize)
 
 def writeRequest (fd count : U64) (bytes : List Byte) : Request :=
   .syscall .write [.value fd,.input bytes,.value count] false
+
+abbrev descriptorRequest (row : Signature) (args : List Marshalled) : Request :=
+  .syscall row.call (args.map (·.arg)) false
+
+theorem descriptor_wp {row : Signature} {args : List Marshalled} {fits : U64 → Bool}
+    {promises : State → List (SyscallReply → Bool)} {next : SyscallReply → M UserRegs}
+    (plain : v.kernel.Plain i) (granted : v.Intact S.linux pins)
+    (slow : row.result.interruptible = true) (noOut : args.filterMap (·.out) = [])
+    (ebad : wellFormedReply fits args ⟨0xfffffffffffffff7#64,[],none⟩ = true)
+    (success : ioFilter promises ⟨0xfffffffffffffff7#64,[],none⟩ v.kernel = some v.kernel)
+    (asked : goal.allowed (v.asked i (descriptorRequest row args)).trace)
+    (due : ∀ w, W.Reachable (v.asked i (descriptorRequest row args)).trace w →
+      W.describes w i (descriptorRequest row args) ∧ (goal.mayWait ∨ W.willReply w i (descriptorRequest row args)))
+    (offered : ∀ w, W.Reachable (v.asked i (descriptorRequest row args)).trace w →
+      ∃ w2, W.Replies w i (descriptorRequest row args) ⟨0xfffffffffffffff7#64,[],none⟩ w2)
+    (answered : ∀ a w w2, W.Reachable (v.asked i (descriptorRequest row args)).trace w →
+      W.Replies w i (descriptorRequest row args) a w2 →
+      let after := v.answered i (descriptorRequest row args) a
+      goal.allowed after.trace ∧ KernelProgWp f S.linux W goal i Q (next a) pins after) :
+    KernelProgWp f S.linux W goal i Q
+      ((keepingPromises v.kernel promises (drainThenSend i row fits args)).bind next) pins v := by
+  unfold keepingPromises
+  split
+  all_goals
+    refine get_wp granted ?_
+    simp only [KernelProg.bind,plain.singleThreaded,plain.stores.1,sendAndReceive,slow,Bool.not_false,Bool.and_true,↓reduceIte]
+    have still : expose i v.kernel = v.kernel := ite_eq_left (beq_iff_eq.2 plain.single)
+    refine ⟨?_,?_⟩
+    · rw [still]; exact ⟨granted,id⟩
+    simp only [KernelProg.bind,plain.uncut,still,Bool.false_eq_true,↓reduceIte]
+    refine ⟨⟨asked,granted,id⟩,plain.calm, fun w path => ⟨due w path,?_,?_⟩⟩
+  case isTrue.refine_2.refine_1 =>
+    intro _
+    obtain ⟨w2,reply⟩ := offered w path
+    exact ⟨_,v.kernel,w2,admitIf_some.mpr ⟨ebad,rfl⟩,reply⟩
+  case isFalse.refine_2.refine_1 =>
+    intro _
+    obtain ⟨w2,reply⟩ := offered w path
+    refine ⟨_,v.kernel,w2,?_,reply⟩
+    unfold ioFilter at success
+    simp only [admitIf_some.mpr ⟨ebad,rfl⟩,Option.bind_some,orRefusal,success]
+    rfl
+  all_goals intro a state w2 accepted reply
+  case' isFalse.refine_2.refine_2 =>
+    obtain ⟨z,earlier,other⟩ := Option.bind_eq_some_iff.mp accepted
+    have eq : z = state := by
+      simp only [orRefusal,admitIf] at other
+      split at other
+      · exact Option.some.inj other
+      · split at other
+        · exact Option.some.inj other
+        · contradiction
+    subst state
+    clear accepted
+    have accepted := earlier
+  all_goals
+    obtain ⟨ok,rfl⟩ := admitIf_some.mp accepted
+    obtain ⟨allowed,post⟩ := answered a w w2 path reply
+    refine ⟨⟨allowed,granted,id⟩,?_⟩
+    simp only [unmarshal,noOut,List.zip_nil_left]
+    exact post
 
 theorem write_wp (passes : (v.kernel.task i).seccomp.Passes .write)
     (file : v.kernel.Inherits i fd.toNat) (t : Transfer u.gpr 1#64 fd start count) (plain : v.kernel.Plain i)
@@ -406,49 +467,15 @@ theorem write_wp (passes : (v.kernel.task i).seccomp.Passes .write)
   let args := [lentWord descriptor, sentBytes bytes bytes.length, lentWord (u.gpr.get .rdx)]
   have ebad : wellFormedReply anyResult args ⟨0xfffffffffffffff7#64,[],none⟩ = true :=
     by rfl
-  unfold keepingPromises
-  split
-  all_goals
-    refine get_wp granted ?_
-    simp only [KernelProg.bind,plain.singleThreaded,plain.stores.1,sendAndReceive,Result.interruptible,Bool.not_false,Bool.and_true,↓reduceIte]
-    have still : expose i v.kernel = v.kernel := ite_eq_left (beq_iff_eq.2 plain.single)
-    refine ⟨?_,?_⟩
-    · rw [still]; exact ⟨granted,id⟩
-    simp only [KernelProg.bind,plain.uncut,still,Bool.false_eq_true,↓reduceIte]
-    refine ⟨⟨asked,granted,id⟩,plain.calm, fun w path => ⟨due w path,?_,?_⟩⟩
-  case isTrue.refine_2.refine_1 =>
-    intro _
-    obtain ⟨w2,reply⟩ := offered w path
-    exact ⟨_,v.kernel,w2,admitIf_some.mpr ⟨ebad,rfl⟩,reply⟩
-  case isFalse.refine_2.refine_1 =>
-    intro _
-    obtain ⟨w2,reply⟩ := offered w path
-    refine ⟨_,v.kernel,w2,?_,reply⟩
-    have success := writeDenied (start := u.gpr.get .rsi) (count := u.gpr.get .rdx) file args
-    unfold ioFilter args descriptor at success
-    unfold args descriptor at ebad
-    simp only [admitIf_some.mpr ⟨ebad,rfl⟩,Option.bind_some,orRefusal,success]
-    rfl
-  all_goals intro a state w2 accepted reply
-  case' isFalse.refine_2.refine_2 =>
-    obtain ⟨z,earlier,other⟩ := Option.bind_eq_some_iff.mp accepted
-    have eq : z = state := by
-      simp only [orRefusal,admitIf] at other
-      split at other
-      · exact Option.some.inj other
-      · split at other
-        · exact Option.some.inj other
-        · contradiction
-    subst state
-    clear accepted
-    have accepted := earlier
-  all_goals
-    obtain ⟨ok,rfl⟩ := admitIf_some.mp accepted
-    obtain ⟨allowed,quiet,post⟩ := answered a w w2 path reply
-    refine ⟨⟨allowed,granted,id⟩,?_⟩
-    show KernelProgWp _ _ _ _ _ _ (((forM _ (Option.toList _)).bind _).bind _) _ _
-    rw [quiet]
-    exact finish_wp (v := v.answered i (writeRequest descriptor (u.gpr.get .rdx) bytes) a) plain granted post
+  refine descriptor_wp plain granted rfl rfl ebad
+    (writeDenied (start := u.gpr.get .rsi) (count := u.gpr.get .rdx) file args)
+    asked due offered ?_
+  intro a w w2 path reply
+  obtain ⟨allowed,quiet,post⟩ := answered a w w2 path reply
+  refine ⟨allowed,?_⟩
+  show KernelProgWp _ _ _ _ _ _ (((forM _ (Option.toList _)).bind _).bind _) _ _
+  rw [quiet]
+  exact finish_wp (v := v.answered i (writeRequest descriptor (u.gpr.get .rdx) bytes) a) plain granted post
 
 end Linux
 end X86.User

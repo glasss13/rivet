@@ -19,7 +19,7 @@ def readArgs (fd start count : U64) : List Marshalled :=
 
 theorem readDenied {x : State} (f : x.Inherits i fd.toNat) (rs : List Reading)
     (args : List Marshalled) :
-    ioFilter (ioPromises readRow i x fd start count args) ⟨0xfffffffffffffff7#64,[[]],none⟩
+    ioFilter (ioPromises readRow i x fd [start,count] args) ⟨0xfffffffffffffff7#64,[[]],none⟩
       {x with readings := rs} = some {x with readings := rs} := by
   have kind := show (({x with readings := rs}.since i x.fds).fdInfo fd.toNat).kind = none from f.1
   have access := show (({x with readings := rs}.since i x.fds).fdInfo fd.toNat).access = none from f.2.1
@@ -33,7 +33,7 @@ theorem readDenied {x : State} (f : x.Inherits i fd.toNat) (rs : List Reading)
 theorem on_read {x : State} (f : x.Inherits i fd.toNat) {args ask} :
     readRow.onTable i x [fd,start,count] args ask =
     readingSignals i fd.toNat x (x.recordRoom args)
-      (keepingPromises x (ioPromises readRow i x fd start count args) ask) := by
+      (keepingPromises x (ioPromises readRow i x fd [start,count] args) ask) := by
   simp only [Signature.onTable, FdUse.around, argNat, Signature.onFiles,
     FdUse.placing, fileUses, FileUse.reads, FileUse.writes, FileUse.moving, FileUse.onBody,
     FileUse.atStart, Answered.number, Answered.word]
@@ -47,7 +47,7 @@ theorem send_read {x : State} (low : start.toNat ≤ taskSize) (active : ∀ pag
           .ask (.pinLoose ⟨start, count.toNat, .write⟩) fun _ =>
       (.ask (.unpin (·.kind == .write)) fun _ =>
       ((readingSignals i fd.toNat x (x.recordRoom (readArgs fd start count))
-        (keepingPromises x (ioPromises readRow i x fd start count (readArgs fd start count))
+        (keepingPromises x (ioPromises readRow i x fd [start,count] (readArgs fd start count))
           (drainThenSend i readRow anyResult (readArgs fd start count)))).bind
         fun a => (forM (raiseOnSelf i none) (a.signal.filter (readRow.mayRaise [])).toList).bind
           fun _ =>

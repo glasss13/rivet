@@ -604,7 +604,10 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   let (name, operands) ← contractFor scope old pc candidate operation
   let branch? := branches.find? (·.1 == name)
   let transfer? := if name == ``Syscall.write then some ("write", `written)
-    else if name == ``Syscall.read then some ("read", `read) else none
+    else if name == ``Syscall.read then some ("read", `read)
+    else if name == ``Syscall.lseek then some ("lseek", `sought)
+    else if name == ``Syscall.fadvise64 then some ("fadvise64", `advised)
+    else none
   let splitHint (yes no : Name) :=
     let before := if advanced then m!"`rivet_step to 0x{Fetch.hex pc}`, then " else m!""
     let step := match named?, target? with

@@ -19,6 +19,8 @@ def updateFiles (fs : FileSystem) (e : Event interface) :=
     if !isErrno a.result then fs.consume (fd.setWidth 32) a.result.toNat else fs
   | .reply _ (.syscall .write [.value fd, .input bytes, .value _] false) a =>
     fs.put (fd.setWidth 32) ((if !isErrno a.result then bytes.take a.result.toNat else []).map BitVec.toFin)
+  | .reply _ (.syscall .lseek [.value fd, .value _, .value _] false) a =>
+    if !isErrno a.result then fs.setPosition (fd.setWidth 32) a.result.toNat else fs
   | _ => fs
 
 def writeReply (fs : FileSystem) (fd : BitVec 32) (count r : U64) : Prop :=
@@ -34,11 +36,24 @@ def readReply (fs : FileSystem) (fd : BitVec 32) (count : U64) (a : SyscallReply
   (isErrno a.result = true ∧ syscallError a.result = true ∧
     (fs.readable fd = false → a.result = 0xfffffffffffffff7#64) ∧ a.outputs = [[]])
 
+def seekReply (fs : FileSystem) (fd : BitVec 32) (offset : U64) (whence : BitVec 32) (r : U64) : Prop :=
+  (isErrno r = false ∧ fs.seek fd offset.toInt whence = some r.toNat) ∨
+  (isErrno r = true ∧ syscallError r = true ∧
+    ((fs.descriptors fd).isSome = false → r = 0xfffffffffffffff7#64))
+
+def adviseReply (fs : FileSystem) (fd : BitVec 32) (len : U64) (advice : BitVec 32) (r : U64) : Prop :=
+  (r = 0#64 ∧ fs.descriptors fd ≠ none ∧ 0 ≤ len.toInt ∧ advice ≤ 5#32) ∨
+  (syscallError r = true ∧ (fs.descriptors fd = none → r = 0xfffffffffffffff7#64))
+
 def accepts (fs : FileSystem) : Event interface → Prop
   | .reply _ (.syscall .write [.value fd, .input _, .value count] false) a =>
     fs.writeReady (fd.setWidth 32) count.toNat → a.signal = none ∧ writeReply fs (fd.setWidth 32) count a.result
   | .reply _ (.syscall .read [.value fd, .output _, .value count] false) a =>
     fs.readReady (fd.setWidth 32) count.toNat → a.signal = none ∧ readReply fs (fd.setWidth 32) count a
+  | .reply _ (.syscall .lseek [.value fd, .value offset, .value whence] false) a =>
+    a.signal = none ∧ seekReply fs (fd.setWidth 32) offset (whence.setWidth 32) a.result
+  | .reply _ (.syscall .fadvise64 [.value fd, .value _, .value len, .value advice] false) a =>
+    a.signal = none ∧ adviseReply fs (fd.setWidth 32) len (advice.setWidth 32) a.result
   | _ => True
 
 def _root_.Rivet.outputWorld (initial : FileSystem) : World interface FileSystem :=
