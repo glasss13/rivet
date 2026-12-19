@@ -3,8 +3,7 @@ public import Rivet.Machine.Slots
 public import Rivet.Machine.Run
 public import Rivet.Laws.Changes
 public import Rivet.Laws.Regions
-public import Rivet.Laws.Files
-import all Rivet.Interpreter.Memory
+import all Rivet.Machine.Memory
 @[expose] public section
 namespace Rivet.Internal
 open X86 X86.User X86.User.Linux X86.User.WpEnv
@@ -48,8 +47,6 @@ def xmmIndex (r : Xmm) := BitVec.ofNat 5 r.ctorIdx
 structure System (kernel : Rivet.Kernel) (state : State) : Prop where
   tid : kernel.tid = (state.task 0).tid
   pid : kernel.pid = state.pid
-  low : kernel.breakStart = BitVec.ofNat 64 state.startBrk
-  brk : kernel.programBreak = BitVec.ofNat 64 state.brk
   passes : ∀ call, kernel.passes call → (state.task 0).seccomp.Passes call
   inherited : ∀ n, kernel.inherited n → state.Has 0 n ∧ state.Inherits 0 n
 
@@ -62,7 +59,7 @@ structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop 
   ov : a.flags.of = s.overflowFlag
   fs : a.fsBase = s.registers .fsBase
   xmm : ∀ r, (a.vec.get (xmmIndex r)).zext 128 = s.xmmRegisters r
-  files : s.files = v.trace.foldl updateFiles X.initial
+  stdout : s.stdout = stdoutOf v.trace
   system : System s.kernel v.kernel
 
 abbrev stream (m : Rivet.Memory) (p : U64) (n : Nat) : List Byte :=

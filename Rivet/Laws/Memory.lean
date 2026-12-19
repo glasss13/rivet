@@ -1,7 +1,7 @@
 module
-public import Rivet.Interpreter.Memory
+public import Rivet.Machine.Memory
 public import Rivet.Laws.Arithmetic
-import all Rivet.Interpreter.Memory
+import all Rivet.Machine.Memory
 -- The store laws compare half-open ranges of natural addresses and require a nonwrapping read.
 -- Splitting reads and comparing them as words work across address wraparound.
 @[expose] public section

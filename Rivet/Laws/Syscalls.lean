@@ -6,17 +6,22 @@ open X86 X86.User X86.User.Linux X86.User.WpEnv
 set_option maxHeartbeats 1000000
 set_option maxRecDepth 4096
 
+@[rivet] theorem errno_eq (r : BitVec 64) :
+    isErrno r = decide (2^64 - 4095 ≤ r.toNat) := by
+  apply Bool.eq_iff_iff.mpr
+  simp [isErrno, MAX_ERRNO, leb_iff, Bits.toNat]
+
 theorem _root_.Rivet.Syscall.prove {pc : U64} {s : MachineState} {bs : List Byte}
     {c : Changes} {P : MachineState → Prop}
     (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2^47)
     (proof : ∀ {X a v}, Matches X s a v → ∀ {σ} (p : Program σ) x endAt,
       (∀ b w, Running X s c P b w → p.After x b w) →
-      (∀ t e, Exited X s c P t e → endAt t e) →
+      (∀ t e, Exited s c P t e → endAt t e) →
       ∀ u rcx r11, Plain u → v.kernel.Plain 0 →
       visible u = { a with toIntRegs := { (a.set .rcx rcx).set .r11 r11 with
         rip := pc + BitVec.ofNat 64 bs.length } } →
-      KernelProgWp X.footprint p.scope.linux (outputWorld X.initial) (spec endAt) 0
+      KernelProgWp X.footprint p.scope.linux outputWorld (spec endAt) 0
         ((p.plan 0).After x false) (syscall .any p.scope 0 u) [] v) :
     Reaches s c P := by
   constructor
@@ -39,9 +44,9 @@ theorem _root_.Rivet.Syscall.exit_group (pc : BitVec 64) (s : MachineState)
   apply exitGroup_wp idle (m.system.passes _ allowed) (by rw [gpr]; exact (m.regs .rax (by decide)).trans number)
   apply stop
   rw [gpr]
-  change Exited _ _ _ _ _ (.exited ((a.gpr.get (reg .rdi)).slice 0 8))
+  change Exited _ _ _ _ (.exited ((a.gpr.get (reg .rdi)).slice 0 8))
   rw [m.regs .rdi (by decide)]
-  exact ⟨{s with status := .exited ((s.registers .rdi).setWidth 8)},_,rfl,rfl,m.files,⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl,
+  exact ⟨{s with status := .exited ((s.registers .rdi).setWidth 8)},_,rfl,rfl,m.stdout,⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl,
     fun _ _ => rfl, fun _ _ => rfl, rfl⟩,rfl⟩
 
 theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
@@ -53,10 +58,10 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     (user : (s.registers .rsi).toNat ≤ taskSize)
     (readable : permits s.kernel Access.readable (s.registers .rsi) (s.registers .rdx).toNat) :
     let data := readSlice s.memory (s.registers .rsi) (s.registers .rdx).toNat
-    Reaches s {registers := [.rax,.rcx,.r11], files := true} (fun t =>
-      ∃ rcx r11 r, (isErrno r = true ∨ (0 < r.toNat ∧ r.toNat ≤ (s.registers .rdx).toNat)) ∧
+    Reaches s {registers := [.rax,.rcx,.r11], stdout := true} (fun t =>
+      ∃ rcx r11 r : BitVec 64, (isErrno r = true ∨ (0 < r.toNat ∧ r.toNat ≤ (s.registers .rdx).toNat)) ∧
         t = { ((s.writeRegister .rax r).writeRegister .rcx rcx).writeRegister .r11 r11 with
-          files := s.files.put 1#32 (if !isErrno r then data.take r.toNat else [])
+          stdout := s.stdout ++ (if !isErrno r then data.take r.toNat else [])
           status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
   intro data
   refine Syscall.prove location fetched decoded low ?_
@@ -72,13 +77,13 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     (m.system.passes _ allowed) (m.system.inherited _ openFd).2 (by rw [gpr]; exact args.entered rcx r11) idle
     (m.system.inherited _ openFd).1 (m.bytes (k := .read) readable) size
     ⟨trivial, fun _ _ => ⟨rfl,.inr rfl⟩, fun _ _ _ =>
-      ⟨⟨1#64, [], none⟩, ⟨rfl,.inr (by change 1 ≤ bytes.length; omega)⟩, _,rfl,by decide,rfl⟩, ?_⟩
-  rintro reply sent ⟨_,_,_,_,nz,quiet⟩
+      ⟨⟨1#64, [], none⟩, ⟨rfl,.inr (by change 1 ≤ bytes.length; omega)⟩, (),by decide,rfl⟩, ?_⟩
+  rintro reply sent ⟨_,_,_,nz,quiet⟩
   refine ⟨trivial, fun _ raised => (nomatch quiet.symm.trans raised), ?_⟩
   intro pending idle'
   let r := reply.result
   let t := { ((s.writeRegister .rax r).writeRegister .rcx rcx).writeRegister .r11 r11 with
-    files := s.files.put 1#32 (if !isErrno r then data.take r.toNat else [])
+    stdout := s.stdout ++ (if !isErrno r then data.take r.toNat else [])
     status := .running (pc + BitVec.ofNat 64 bs.length) }
   suffices h : p.After x (visible (returned u r)) (holding (v.answered 0
       (.syscall .write [.value 1#64,.input bytes,.value (s.registers .rdx)] false) reply) pending) by
@@ -92,10 +97,9 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,{m.system with}⟩
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
-    · change s.files.put _ _ = _
-      simp only [holding,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
-        List.foldl_nil,updateFiles,taken_write,m.files]
-      rw [show bytesWritten 1#64 (.request 0 (.syscall .write [.value 1#64, .input bytes, .value (s.registers .rdx)] false)) = [] from rfl, List.map_nil, FileSystem.put_nil]
+    · change s.stdout ++ _ = _
+      rw [m.stdout]
+      simp only [holding,stdoutOf,output_answered,taken_write,List.map_append]
       dsimp only [r]
       split
       · rw [← List.map_take, List.map_map]
@@ -145,7 +149,7 @@ theorem _root_.Rivet.Syscall.arch_prctl (pc : BitVec 64) (s : MachineState)
   · have vis : visible u' =
         {visible u with fsBase := s.registers .rsi, toIntRegs := (visible u).set .rax 0#64} := rfl
     rw [vis,entry]
-    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,rfl,m.xmm,m.files,m.system⟩
+    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,rfl,m.xmm,m.stdout,m.system⟩
     intro g ne
     cases g <;> first | rfl | contradiction | exact m.regs _ ne
   · refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
@@ -160,7 +164,7 @@ theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte
     (allowed : s.kernel.passes call)
     (fits : Bits.field (BitVec.ofNat 64 call.number) 0 32 = call.number)
     (ordinary : (call.number == Sysno.restart_syscall.number) = false)
-    (answer : ∀ {S : Scope} {u : UserRegs} {v : V} {f : Footprint} {W : World interface FileSystem}
+    (answer : ∀ {S : Scope} {u : UserRegs} {v : V} {f : Footprint} {W : World interface Unit}
       {Q : UserRegs → V → Prop} {exit : Exit},
       System s.kernel v.kernel → u.gpr.get .rax = BitVec.ofNat 64 call.number →
       KernelProgWp f S.linux W (spec exit) 0 Q (syscallReturn 0 u result) []
@@ -190,9 +194,9 @@ theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte
     refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system⟩
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
-    · change s.files = _
-      simp only [View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles,bytesWritten,
-        List.map_nil,FileSystem.put_nil,m.files]
+    · change s.stdout = _
+      simp only [m.stdout,stdoutOf,output,View.note,List.flatMap_append,List.flatMap_singleton,
+        bytesWritten,List.append_nil]
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ g ne
   simp at ne

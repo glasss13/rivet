@@ -2,7 +2,7 @@ module
 public import Rivet.Laws.Memory
 public import Rivet.Laws.Changes
 public import Rivet.Laws.SimpSet
-import all Rivet.Interpreter.Memory
+import all Rivet.Machine.Memory
 @[expose] public section
 namespace Rivet
 
@@ -81,15 +81,6 @@ theorem Kernel.Writable.readable {kernel : Kernel} {r : Region} (writes : kernel
   intro address inside
   have h := writes address inside
   cases hacc : kernel.access address <;> simp_all [Access.writable, Access.readable]
-
-structure Kernel.FreshMapping (kernel : Kernel) (region : Region) (base : BitVec 64) (size : Nat) : Prop where
-  positive : 0 < size
-  low : 4096 ≤ base.toNat
-  aligned : base.toNat % 4096 = 0
-  below : base.toNat + size ≤ 2^63
-  placed : region.Has base size
-  length : region.length = size
-  unmapped : kernel.Unmapped region
 
 theorem Kernel.All.apart {kernel : Kernel} {first second : Region} {p q : Access → Bool}
     (left : kernel.All first p) (right : kernel.All second q)
@@ -215,58 +206,6 @@ theorem Kernel.All.weaken {kernel : Kernel} {r : Region} {test weaker : Access �
   have := holds address inside
   cases h : kernel.access address <;> simp_all
 
-theorem Kernel.All.setAccess_both {kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat}
-    {access : Access} {test : Access → Bool} (allowed : test access = true) (holds : kernel.All r test) :
-    (kernel.setAccess pointer size access).All r test := by
-  intro address within
-  simp only [Kernel.setAccess]
-  split
-  · exact allowed
-  · exact holds address within
-
-theorem Kernel.All.setAccess_inside {kernel : Kernel} {q r : Region} {pointer : BitVec 64} {size : Nat}
-    {access : Access} {test : Access → Bool} (placed : q.Has pointer size) (fills : q.length ≤ size)
-    (inside : Region.Inside r q) (allowed : test access = true) : (kernel.setAccess pointer size access).All r test := by
-  intro address within
-  have := placed.start
-  have := placed.finish
-  simp only [Region.Contains, Region.Inside] at within inside
-  simp only [Kernel.setAccess, show pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size by omega,
-    and_self, ↓reduceIte, allowed]
-
-theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : BitVec 64} {size : Nat}
-    {access : Access} {test : Access → Bool} (placed : q.Has pointer size) (apart : r.Apart q)
-    (holds : kernel.All r test) : (kernel.setAccess pointer size access).All r test := by
-  intro address within
-  have := placed.start
-  have := placed.finish
-  simp only [Region.Contains, Region.Apart] at within apart
-  simp only [Kernel.setAccess, show ¬(pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size) by omega,
-    ↓reduceIte]
-  exact holds address within
-
-theorem Kernel.All.setBreak {kernel : Kernel} {r : Region} {test : Access → Bool} {target : BitVec 64}
-    (holds : kernel.All r test) : (kernel.setBreak target).All r test := holds
-
-@[rivet] theorem Kernel.setAccess_overwrite (kernel : Kernel) (pointer : BitVec 64) (size : Nat) (first second : Access) :
-    (kernel.setAccess pointer size first).setAccess pointer size second = kernel.setAccess pointer size second := by
-  simp only [Kernel.setAccess]
-  congr 1
-  funext address
-  split <;> rfl
-
-theorem Kernel.setAccess_same {kernel : Kernel} {q : Region} {pointer : BitVec 64} {size : Nat} {access : Access}
-    (placed : q.Has pointer size) (same : kernel.All q (· == access)) :
-    kernel.setAccess pointer size access = kernel := by
-  have := placed.start
-  have := placed.finish
-  simp only [Kernel.setAccess]
-  congr 1
-  funext address
-  split
-  · next inside => exact (beq_iff_eq.mp (same address (by simp only [Region.Contains]; omega))).symm
-  · rfl
-
 theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Bool} {pointer : BitVec 64} {size : Nat}
     (holds : kernel.All r test) (placed : r.Has pointer size) : permits kernel test pointer size = true := by
   rw [permits_iff]
@@ -274,23 +213,6 @@ theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Boo
   have := placed.start
   have := placed.finish
   exact ⟨by omega, fun address low high => holds address ⟨by omega, by omega⟩⟩
-
-@[rivet] theorem Kernel.setAccess_breakStart (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) :
-    (kernel.setAccess base length access).breakStart = kernel.breakStart := rfl
-@[rivet] theorem Kernel.setAccess_programBreak (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) :
-    (kernel.setAccess base length access).programBreak = kernel.programBreak := rfl
-@[rivet] theorem Kernel.setAccess_tid (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) :
-    (kernel.setAccess base length access).tid = kernel.tid := rfl
-@[rivet] theorem Kernel.setBreak_breakStart (kernel : Kernel) (target : BitVec 64) :
-    (kernel.setBreak target).breakStart = kernel.breakStart := rfl
-@[rivet] theorem Kernel.setBreak_programBreak (kernel : Kernel) (target : BitVec 64) :
-    (kernel.setBreak target).programBreak = target := rfl
-@[rivet] theorem Kernel.setBreak_tid (kernel : Kernel) (target : BitVec 64) :
-    (kernel.setBreak target).tid = kernel.tid := rfl
-
-@[rivet] theorem Access.ofProtection_none : Access.ofProtection 0#64 = some .protNone := rfl
-@[rivet] theorem Access.ofProtection_read : Access.ofProtection 1#64 = some .readOnly := rfl
-@[rivet] theorem Access.ofProtection_readWrite : Access.ofProtection 3#64 = some .readWrite := rfl
 
 namespace Region.Same
 

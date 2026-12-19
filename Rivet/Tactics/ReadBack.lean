@@ -141,11 +141,11 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
       return (mkLambda `out .default out kept, some (kept.mvarId!, some m!"the {what} is not in the \
         change{indentExpr c}\nso it must end as it started. If it does change, list it: `{flag.getString!} := true`."))
     let (kernel, kernelLeaf) ← untouched ``Changes.kernel ``MachineState.kernel "kernel"
-    let (files, filesLeaf) ← untouched ``Changes.files ``MachineState.files "files"
+    let (stdout, stdoutLeaf) ← untouched ``Changes.stdout ``MachineState.stdout "stdout"
     let guard := mkLambda `limited .default registersType.bindingDomain!
     goal.assign (← mkAppOptM ``MachineState.SameExcept.mk
-      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, guard files, code])
-    return found ++ kernelLeaf.toArray ++ filesLeaf.toArray |>.push (code.mvarId!, none)
+      #[t, s, c, guard registers, guard xmm, guard memory, guard kernel, guard stdout, code])
+    return found ++ kernelLeaf.toArray ++ stdoutLeaf.toArray |>.push (code.mvarId!, none)
   if !type.isAppOf ``Region.Has && (← splits type) then
     return ← (← goal.constructor).toArray.flatMapM (leaves scope)
   return #[(← goal.replaceTargetDefEq type, none)]
@@ -173,10 +173,9 @@ meta def stops (scope : Walk) (type : Expr) : MetaM (Option MessageData) := do
         why := why.push m!"\nThe kernel was read back to the nested block that ended in {← describe state}: its change \
           lists the kernel. Expose the kernel facts you need in the postcondition."
       continue
-    if let some state := read.app1? ``MachineState.files then
+    if let some state := read.app1? ``MachineState.stdout then
       unless (history.keptBy state).isEmpty do
-        why := why.push m!"\nThe files were read back to the nested block that ended in {← describe state}: its change \
-          lists the files. Expose the file facts you need in the postcondition."
+        why := why.push m!"\nThe block ending in {← describe state} may change stdout. Expose its output in the postcondition."
       continue
     if let some (memory, address, size) := read.app3? ``readLittleEndian <|> read.app3? ``readSlice then
       if moves history memory then

@@ -1,14 +1,29 @@
 module
-public import Rivet.Interpreter.Memory
-public import Rivet.Interpreter.Files
-public import Rivet.Interpreter.Decode
+public import Rivet.Machine.Memory
 @[expose] public section
 namespace Rivet
+
+inductive Reg where
+  | rax | rbx | rcx | rdx | rsi | rdi | rbp | rsp
+  | r8 | r9 | r10 | r11 | r12 | r13 | r14 | r15
+  | fsBase
+  deriving DecidableEq
+
+inductive Xmm where
+  | xmm0 | xmm1 | xmm2 | xmm3 | xmm4 | xmm5 | xmm6 | xmm7
+  | xmm8 | xmm9 | xmm10 | xmm11 | xmm12 | xmm13 | xmm14 | xmm15
+  deriving DecidableEq
+
+abbrev Internal.xmmBytes : Nat := 16
+
+abbrev Code := BitVec 64 → Option (Fin 256)
+
+def Code.ofBytes (base : BitVec 64) (bytes : List (Fin 256)) : Code := fun address =>
+  if base.toNat ≤ address.toNat then bytes[address.toNat - base.toNat]? else none
 
 inductive ExecutionStatus where
   | running (address : BitVec 64)
   | exited (code : BitVec 8)
-  | fault
   deriving DecidableEq
 
 structure MachineState where
@@ -20,11 +35,8 @@ structure MachineState where
   overflowFlag : Bool
   memory : Memory
   kernel : Kernel
-  files : FileSystem
+  stdout : List (Fin 256)
   status : ExecutionStatus
-
-def readPath (memory : Memory) (pointer : BitVec 64) : Path :=
-  (readSlice memory pointer 4096).takeWhile (· != 0)
 
 def MachineState.writeRegister (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
@@ -33,23 +45,6 @@ def MachineState.writeRegister (state : MachineState) (register : Reg) (value : 
 def MachineState.writeMemory (state : MachineState) (address : BitVec 64)
     (value : BitVec 64) : MachineState :=
   { state with memory := state.memory.storeBytes address 8 (littleEndianAt value address) }
-
-def Condition.holds (condition : Condition) (state : MachineState) : Bool :=
-  match condition with
-  | .equal => state.zeroFlag
-  | .notEqual => !state.zeroFlag
-  | .below => state.carryFlag
-  | .aboveOrEqual => !state.carryFlag
-  | .belowOrEqual => state.carryFlag || state.zeroFlag
-  | .above => !state.carryFlag && !state.zeroFlag
-  | .sign => state.signFlag
-  | .notSign => !state.signFlag
-  | .less => state.signFlag != state.overflowFlag
-  | .greaterOrEqual => state.signFlag == state.overflowFlag
-  | .lessOrEqual => state.signFlag != state.overflowFlag || state.zeroFlag
-  | .greater => state.signFlag == state.overflowFlag && !state.zeroFlag
-  | .overflow => state.overflowFlag
-  | .notOverflow => !state.overflowFlag
 
 def MachineState.code (state : MachineState) : Code := fun address =>
   if (state.kernel.access address).executable then some (state.memory address) else none

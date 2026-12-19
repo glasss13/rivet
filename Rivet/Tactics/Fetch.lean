@@ -1,5 +1,5 @@
 module
-public import Rivet.Interpreter.Decode
+public import Rivet.Machine.State
 public meta import X86.Encode.Portable
 public meta import X86.Decode.Encodable
 public meta import Lean.Elab.Tactic.Basic
@@ -22,7 +22,7 @@ meta def addressValue? (address : Expr) : MetaM (Option Nat) := do
 
 meta section
 deriving instance ToExpr for Reg
-deriving instance ToExpr for Condition
+deriving instance ToExpr for X86.Insn.Cond
 
 def propose (code : Expr) (pc : Nat) : MetaM (Except MessageData (X86.Instr × Expr)) := withTransparency .all do
   let mut bytes := #[]

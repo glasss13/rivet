@@ -63,23 +63,14 @@ with the same change list using `last.trans first`.
 
 ## Prove a Linux executable
 
-Use `Block.correct` to prove Rattle’s `Linux.Correct`. Establish entry and
-preconditions on every valid `initialState`, then derive the exit code and
-file contents from the block’s postcondition. `initialState.segment` gives
-permissions and bytes for fixed-address ELF segments. See [Retry](tests/Retry.lean).
+Prove `Correct file launch post` with `block.correct layout_ok valid`.
+For each `start : Starts file launch s`, use `start.entry layout_ok` for
+the code and entry address, and `start.segment` for permissions and bytes.
+Show that the block’s postcondition implies `post t.stdout code` on exit.
 
-The block rules cover one thread. `outputWorld` tracks stdout and assumes
-replies to `write` return a nonzero count or an error without a signal.
-An interrupted write can return `EINTR`.
-
-`rivet_step` looks up `Rivet.Syscall.<name>` using Rattle’s Linux syscall
-table. See [Syscalls](Rivet/Laws/Syscalls.lean) for the checked rules and
-`Syscall.prove` for adding a rule in your proof. The kernel checks the rule
-against Rattle’s dispatcher. Missing rules stop automation.
-
-`rivet-check` replays one native trace with Rattle’s executable interpreter.
-The trace supplies external replies and choices such as mapping addresses.
-It checks the resulting registers, memory changes, output and exit status.
+Proofs cover one thread. List `stdout := true` when output may change.
+A nonempty stdout write returns a positive count or an error (including
+`EINTR`) without a signal. See [syscall rules](Rivet/Laws/Syscalls.lean).
 
 ## What Rivet can see
 

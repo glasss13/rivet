@@ -65,7 +65,7 @@ theorem Contract.alu (pc : BitVec 64) (w : Size32Up) (op : Insn.AluOp) (g : Rive
   rw [src.value m source,m.regs g real]
   intro fl zero carry sign overflow
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.stdout,m.system⟩
 
 attribute [rivet] Insn.ShiftOp.apply Insn.PlainShift.op Insn.ShiftOp.carry Insn.countBits Bits.sshiftRight
 
@@ -145,7 +145,7 @@ theorem Contract.shift (pc : BitVec 64) (w : Size32Up) (op : Insn.PlainShift) (g
   intro fl zero carry sign overflow
   refine ⟨_,?_,?_,fl.of,rfl⟩
   · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
-      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.stdout,m.system⟩
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
@@ -186,7 +186,7 @@ theorem Contract.cmp (pc : BitVec 64) (g : Rivet.Reg) (src : Input) (s : Machine
   apply computes_cmp
   dsimp only
   rw [src.value m source,m.regs g real]
-  refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry x y,rfl,rfl,m.fs,m.xmm,m.files,m.system⟩
+  refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry x y,rfl,rfl,m.fs,m.xmm,m.stdout,m.system⟩
   change (x - y == 0#64) = (x == y)
   apply Bool.eq_iff_iff.mpr
   simp only [beq_iff_eq]
@@ -201,7 +201,7 @@ theorem Contract.nop (pc : BitVec 64) (s : MachineState)
   intro X a v m f j saved env o _ rst r ord eq
   refine ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq]
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system⟩
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.stdout,m.system⟩
 
 theorem computes_lea {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg} {d : U64}
     {Q : IntRegs → Contents → Prop} (k : Q (a.set (reg g) (a.rip + d)) state.mem) :
@@ -223,6 +223,6 @@ theorem Contract.lea (pc : BitVec 64) (g : Rivet.Reg) (d : U64) (s : MachineStat
   intro X a v m f j saved env o _ rst
   apply computes_lea
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (next+d) _ _,m.zf,m.cf,m.sf,m.ov,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.stdout,m.system⟩
 
 end Rivet.Internal

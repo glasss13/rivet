@@ -1,8 +1,8 @@
 module
+public import X86User.Correct
 public import Rivet.Machine.Program
 import Rivet.Machine.Refinement
 public import Rivet.Machine.Trace
-public import Rivet.Interpreter.Files
 import X86Proof.Proofs.Adequate
 @[expose] public section
 namespace Rivet.Internal
@@ -13,22 +13,18 @@ abbrev Events := List (Event interface)
 abbrev Continue := Visible → V → Prop
 abbrev Exit := Events → ExitStatus → Prop
 
-def updateFiles (fs : FileSystem) (e : Event interface) :=
-  fs.put 1#32 ((bytesWritten 1#64 e).map BitVec.toFin)
+def stdoutOf (trace : Events) := (output 1#64 trace).map BitVec.toFin
 
 def progress : Event interface → Prop
   | .reply _ (.syscall .write _ _) a => a.result ≠ 0#64 ∧ a.signal = none
   | _ => True
 
-def _root_.Rivet.outputWorld (initial : FileSystem) : World interface FileSystem :=
-  .ofReplies initial
-    (fun fs i q a next => next = updateFiles fs (.reply i q a) ∧ progress (.reply i q a))
-    (fun _ => true)
+def outputWorld : World interface Unit :=
+  .ofReplies () (fun _ i q a _ => progress (.reply i q a)) (fun _ => true)
 
 structure Context where
   config : UserConfig
   footprint : Footprint
-  initial : FileSystem
 
 def spec (exit : Exit) : TraceSpec interface := ⟨fun _ => True, exit, False⟩
 
@@ -37,7 +33,7 @@ variable (X : Context)
 def Transition (a : Visible) (v : V) (Q : Continue) (E : Exit) : Prop :=
   ∀ σ (p : Program σ) x (endAt : Exit), (∀ b w, Q b w → p.After x b w) →
     (∀ t e, E t e → endAt t e) →
-    p.Steps (fun _ _ _ => true) X.config X.footprint (outputWorld X.initial) (spec endAt) 0 x a v
+    p.Steps (fun _ _ _ => true) X.config X.footprint outputWorld (spec endAt) 0 x a v
 
 inductive Run (post : Continue) (exit : Exit) : Visible → V → Prop
   | done {a v} (h : post a v) : Run post exit a v
@@ -68,9 +64,9 @@ theorem Tree.ends (p : Tree X E a v) : ((trees X E).plan 0).Ends ⟨a, v, p⟩ :
 
 theorem Run.total {u} {s : UserMachine interface State}
     (run : Run X (fun _ _ => False) E (visible u) v)
-    (valid : X.footprint.Valid) (alone : Alone X.footprint ⟨s, X.initial, []⟩ 0 v)
+    (valid : X.footprint.Valid) (alone : Alone X.footprint ⟨s, (), []⟩ 0 v)
     (ready : s.threads.get 0 = .ready u) (plain : Plain u) (idle : v.kernel.Plain 0) :
-    Total x86Isa X.config Scope.alone.linux (outputWorld X.initial) ⟨s, X.initial, []⟩ fun _ => E := by
+    Total x86Isa X.config Scope.alone.linux outputWorld ⟨s, (), []⟩ fun _ => E := by
   have built : Nonempty (Tree X E (visible u) v) := by
     clear alone idle
     generalize visible u = a at *
@@ -79,7 +75,7 @@ theorem Run.total {u} {s : UserMachine interface State}
     | step R now _ ih => exact ⟨.step R now fun _ _ h => Classical.choice (ih _ _ h)⟩
   obtain ⟨p⟩ := built
   refine (adequate _ _ _ _ (isaWithin fun _ _ _ => true) X.config _ (trees X E).scope.linux
-    (outputWorld X.initial) (spec E) ((trees X E).plan 0) _ 0 ⟨_, _, p⟩ u v
+    outputWorld (spec E) ((trees X E).plan 0) _ 0 ⟨_, _, p⟩ u v
     (Program.follows valid (.of_still (fun _ _ _ _ => id) fun _ _ => rfl) ?_) alone ready
     ⟨plain, idle, rfl, rfl⟩ trivial ⟨0, _, rfl, .start⟩).2.2 id p.ends
   rintro ⟨_, _, _, now, next⟩ _ _ ⟨rfl, rfl⟩

@@ -1,5 +1,5 @@
 module
-public import Rivet.Interpreter.Machine
+public import Rivet.Machine.State
 @[expose] public section
 namespace Rivet
 

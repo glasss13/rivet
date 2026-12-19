@@ -1,6 +1,5 @@
 module
 public import X86Proof.Output
-public import Rivet.Interpreter.Syntax
 @[expose] public section
 namespace Rivet
 
@@ -31,16 +30,6 @@ inductive Access where
   | readWrite
   deriving DecidableEq
 
-def Access.ofProtection (protection : BitVec 64) : Option Access :=
-  if protection == 0#64 then some .protNone
-  else if protection == 1#64 then some .readOnly
-  else if protection == 3#64 then some .readWrite
-  else none
-
-def Access.mapped : Access → Bool
-  | .unmapped => false
-  | _ => true
-
 def Access.readable : Access → Bool
   | .readOnly | .readExec | .readWrite => true
   | _ => false
@@ -55,20 +44,10 @@ def Access.executable : Access → Bool
 
 structure Kernel where
   access : BitVec 64 → Access
-  breakStart : BitVec 64 := 0#64
-  programBreak : BitVec 64 := 0#64
   tid : BitVec 64 := 1#64
   pid : BitVec 64 := tid
   passes : X86.User.Sysno → Prop := fun _ => False
   inherited : Nat → Prop := fun _ => False
-
-def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) : Kernel :=
-  { kernel with access := fun address =>
-      if base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + length then access
-      else kernel.access address }
-
-def Kernel.setBreak (kernel : Kernel) (target : BitVec 64) : Kernel :=
-  { kernel with programBreak := target }
 
 private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) : Nat → Nat → Bool
   | _, 0 => true

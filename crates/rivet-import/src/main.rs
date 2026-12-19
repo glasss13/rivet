@@ -1,3 +1,4 @@
+mod elf;
 mod emit;
 
 use anyhow::{Context, Result};
@@ -19,8 +20,8 @@ fn main() -> Result<()> {
     let args = Arguments::parse();
     let bytes =
         fs::read(&args.input).with_context(|| format!("reading {}", args.input.display()))?;
-    let layout = rivet_import::layout(&bytes)
-        .with_context(|| format!("importing {}", args.input.display()))?;
+    let layout =
+        elf::layout(&bytes).with_context(|| format!("importing {}", args.input.display()))?;
     let namespace = args
         .namespace
         .as_deref()

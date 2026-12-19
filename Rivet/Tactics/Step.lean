@@ -1,9 +1,10 @@
 module
 public import Rivet.Laws.Integer
 public import Rivet.Laws.Syscalls
+public meta import Rivet.Laws.Instructions
 public meta import X86.Encode.Portable
 public meta import X86User.Abi.Sysno
-public meta import Rivet.Interpreter.Syntax
+public meta import Rivet.Machine.State
 public import Rivet.Laws.Spelling
 public import Rivet.Tactics.Fetch
 public import Rivet.Tactics.Walk
@@ -53,8 +54,7 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   match failures with
   | #[] =>
     let start := ((← scope.walk (mkApp (mkConst ``MachineState.code) state)).expr.app1? ``MachineState.code).getD state
-    throwError "rivet_step: no hypothesis says what code `{start}` holds. State it: `(loaded : {start}.Holds code)`, \
-      or for a whole program `(starts : Starts file layout args env stack {start})`."
+    throwError "rivet_step: prove `{start}.Holds code` before stepping."
   | #[(_, message)] => throwError message
   | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 
@@ -68,12 +68,13 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     let number ← scope.walk (mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rax))
     let some ⟨_, value⟩ ← getBitVecValue? number.expr
       | throwError "{at_}, and the syscall number in `rax` is unknown{indentExpr number.expr}"
-    let some call := X86.User.Sysno.decode (value.toNat % 2^32)
-      | throwError "{at_}, and Rattle does not assign syscall {value.toNat}"
+    let number := value.toNat % 2^32
+    let some call := X86.User.Sysno.decode number
+      | throwError "{at_}, and Rivet does not recognize syscall number {number}"
     let info ← getConstInfoInduct ``X86.User.Sysno
     let contract := Name.str `Rivet.Syscall (info.ctors[call.ctorIdx]!.getString!)
     unless (← getEnv).contains contract do
-      throwError "{at_}, and syscall {value.toNat} needs a proved `{contract}` rule"
+      throwError "{at_}, and syscall {number} needs a proved `{contract}` rule"
     return (contract, #[])
   let unsupported := m!"rivet_step: no checked rule for {raw} at 0x{Fetch.hex pc}"
   let gpr : X86.Gpr → MetaM Expr
@@ -173,23 +174,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
   | .branch (.jmp .b64 d) => return (``Contract.jump, #[toExpr d])
   | .branch (.ret .b64 _) => return (``Contract.ret, #[])
   | .branch (.jcc c .b64 d) =>
-    let cc ← match c with
-      | .equal => pure Condition.equal
-      | .notEqual => pure Condition.notEqual
-      | .below => pure Condition.below
-      | .aboveOrEqual => pure Condition.aboveOrEqual
-      | .belowOrEqual => pure Condition.belowOrEqual
-      | .above => pure Condition.above
-      | .negative => pure Condition.sign
-      | .nonNegative => pure Condition.notSign
-      | .less => pure Condition.less
-      | .greaterOrEqual => pure Condition.greaterOrEqual
-      | .lessOrEqual => pure Condition.lessOrEqual
-      | .greater => pure Condition.greater
-      | .overflow => pure Condition.overflow
-      | .noOverflow => pure Condition.notOverflow
-      | _ => throwError unsupported
-    return (``Contract.jcc, #[toExpr cc,toExpr d])
+    if usesParity c then throwError unsupported
+    return (``Contract.jcc, #[toExpr c, ← mkEqRefl (toExpr false), toExpr d])
   | .move (.mov .b64 (.reg (.low x) (.mem ⟨.fs,.regs none none,d,.b64⟩))) =>
     return (``Contract.loadFS, #[← gpr x,toExpr d])
   | .move (.mov .b64 (.mem ⟨_, .regs (some r) index, d, .b64⟩ (.reg (.low x)))) =>
@@ -284,8 +270,6 @@ meta def noAddress (tactic : String) (state : Expr) : MetaM MessageData := do
       if rhs.isAppOfArity ``ExecutionStatus.exited 1 then
         return m!"{tactic}: the program has exited:{indentExpr part}\nNothing runs after that. End the block: \
           `exact Block.done`."
-      if rhs.isConstOf ``ExecutionStatus.fault then
-        return m!"{tactic}: `{state}` has faulted. No instruction can run. Check the block's postcondition."
       let some address := rhs.app1? ``ExecutionStatus.running | continue
       return m!"{tactic}: I could not evaluate the address{indentExpr address}\n\
         Prove `{state}.status = .running <concrete address>` before stepping."

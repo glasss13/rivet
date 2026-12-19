@@ -7,7 +7,10 @@ open X86 X86.User X86.User.Linux X86.User.WpEnv
 set_option maxHeartbeats 1000000
 set_option maxRecDepth 4096
 
-attribute [rivet] Condition.holds ExecutionStatus.running.injEq ExecutionStatus.exited.injEq
+attribute [rivet] Insn.Cond.holds ExecutionStatus.running.injEq ExecutionStatus.exited.injEq
+
+@[rivet] theorem msb_eq {n} (x : BitVec n) : Bits.msb x = x.msb :=
+  (BitVec.msb_eq_getLsbD_last x).symm
 
 theorem distinct {r g : Rivet.Reg} : reg r = reg g ↔ r = g := by
   cases r <;> cases g <;> decide
@@ -53,7 +56,7 @@ theorem Contract.inc (pc : BitVec 64) (g : Rivet.Reg) (s : MachineState)
   apply computes_inc
   dsimp only
   rw [m.regs g real]
-  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m g y _ _, rfl, m.cf, rfl, rfl, (by simp [MachineState.writeRegister, Ne.symm real, m.fs]), m.xmm, m.files, m.system⟩
+  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m g y _ _, rfl, m.cf, rfl, rfl, (by simp [MachineState.writeRegister, Ne.symm real, m.fs]), m.xmm, m.stdout, m.system⟩
 
 
 theorem computes_dec {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
@@ -84,7 +87,7 @@ theorem Contract.dec (pc : BitVec 64) (g : Rivet.Reg) (s : MachineState)
   apply computes_dec
   dsimp only
   rw [m.regs g real]
-  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m g y _ _, rfl, m.cf, rfl, rfl, (by simp [MachineState.writeRegister, Ne.symm real, m.fs]), m.xmm, m.files, m.system⟩
+  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m g y _ _, rfl, m.cf, rfl, rfl, (by simp [MachineState.writeRegister, Ne.symm real, m.fs]), m.xmm, m.stdout, m.system⟩
 
 
 theorem computes_movImm {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
@@ -107,7 +110,7 @@ theorem Contract.movImm (pc : BitVec 64) (g : Rivet.Reg) (n : U64) (s : MachineS
   intro X a v m onFault j saved env _ _ restarts
   apply computes_movImm
   exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m g n _ _, m.zf, m.cf, m.sf, m.ov,
-    by simp [MachineState.writeRegister, Ne.symm real, m.fs], m.xmm, m.files, m.system⟩
+    by simp [MachineState.writeRegister, Ne.symm real, m.fs], m.xmm, m.stdout, m.system⟩
 
 theorem computes_mov32 {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
     {n : BitVec 32} {Q : IntRegs → Contents → Prop}
@@ -129,7 +132,7 @@ theorem Contract.mov32 (pc : BitVec 64) (g : Rivet.Reg) (n : BitVec 32) (s : Mac
   intro X a v m onFault j saved env _ _ restarts
   apply computes_mov32
   exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m g (n.setWidth 64) _ _, m.zf, m.cf, m.sf, m.ov,
-    by simp [MachineState.writeRegister, Ne.symm real, m.fs], m.xmm, m.files, m.system⟩
+    by simp [MachineState.writeRegister, Ne.symm real, m.fs], m.xmm, m.stdout, m.system⟩
 
 inductive RegisterMove
   | copy (width : Size32Up)
@@ -170,50 +173,41 @@ theorem Contract.movReg (pc : BitVec 64) (move : RegisterMove) (g : Rivet.Reg) (
   apply computes_movReg
   rw [m.regs src read]
   exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m g (movValue move (s.registers src)) _ _, m.zf, m.cf, m.sf, m.ov,
-    by simp [MachineState.writeRegister, Ne.symm real, m.fs], m.xmm, m.files, m.system⟩
+    by simp [MachineState.writeRegister, Ne.symm real, m.fs], m.xmm, m.stdout, m.system⟩
 
-def cond : Condition → Insn.Cond
-  | .equal => .equal
-  | .notEqual => .notEqual
-  | .below => .below
-  | .aboveOrEqual => .aboveOrEqual
-  | .belowOrEqual => .belowOrEqual
-  | .above => .above
-  | .sign => .negative
-  | .notSign => .nonNegative
-  | .less => .less
-  | .greaterOrEqual => .greaterOrEqual
-  | .lessOrEqual => .lessOrEqual
-  | .greater => .greater
-  | .overflow => .overflow
-  | .notOverflow => .noOverflow
+def usesParity : Insn.Cond → Bool
+  | .parityEven | .parityOdd => true
+  | _ => false
 
-theorem Contract.jcc (pc : BitVec 64) (cc : Condition) (offset : U64) (s : MachineState)
+@[rivet] def branchFlags (s : MachineState) : Flags :=
+  ⟨s.carryFlag, false, false, s.zeroFlag, s.signFlag, s.overflowFlag, false⟩
+
+theorem Contract.jcc (pc : BitVec 64) (cc : Insn.Cond)
+    (supported : usesParity cc = false) (offset : U64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
-    (decoded : Portable bs (.branch (.jcc (cond cc) .b64 offset))) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (decoded : Portable bs (.branch (.jcc cc .b64 offset))) (low : pc.toNat + bs.length ≤ 2 ^ 47)
     (target : (pc + BitVec.ofNat 64 bs.length + offset).toNat < 2 ^ 47) :
     let next := pc + BitVec.ofNat 64 bs.length
-    Reaches s {} (· = if cc.holds s then {s with status := .running (next + offset)}
+    Reaches s {} (· = if cc.holds (branchFlags s) then {s with status := .running (next + offset)}
       else {s with status := .running next}) := by
   intro next
   refine one location fetched decoded low ?_ ?_
   · split <;> exact ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl,
       fun _ _ => rfl, fun _ _ => rfl, rfl⟩
   intro X a v m onFault j saved env _ _ restarts
-  have eq : (cond cc).holds a.flags = cc.holds s := by
-    cases cc <;> simp [cond, Insn.Cond.holds, Condition.holds, m.zf,m.cf,m.ov,m.sf,
-      Bool.or_comm, Bool.and_comm, Bool.not_or]
+  have eq : cc.holds a.flags = cc.holds (branchFlags s) := by
+    cases cc <;> simp [usesParity, Insn.Cond.holds, branchFlags, m.zf, m.cf, m.ov, m.sf] at supported ⊢
   refine .jcc target ?_ ?_
   · intro h
-    change (cond cc).holds a.flags = true at h
+    change cc.holds a.flags = true at h
     rw [eq] at h
     rw [ite_eq_left h]
-    exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system⟩
+    exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.stdout, m.system⟩
   · intro h
-    change (cond cc).holds a.flags = false at h
+    change cc.holds a.flags = false at h
     rw [eq] at h
     rw [ite_eq_right (by simp [h])]
-    exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system⟩
+    exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.stdout, m.system⟩
 
 
 inductive Displacement
@@ -314,7 +308,7 @@ theorem Contract.store (pc : BitVec 64) (base source : Rivet.Reg) (d : Displacem
   refine .st o.user rst (writeLow m.toFlat writable) (d.flat base) (Displacement.effective m rb valid) m.apart room rfl ?_
   dsimp only
   rw [m.regs source rs]
-  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system⟩
+  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, m.regs, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.stdout, m.system⟩
 
 theorem Contract.load (pc : BitVec 64) (base dest : Rivet.Reg) (d : Displacement) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -333,7 +327,7 @@ theorem Contract.load (pc : BitVec 64) (base dest : Rivet.Reg) (d : Displacement
   intro X a v m f j saved env o _ rst
   have room := m.toFlat.word (k := .read) readable
   refine .ld o.user rst (readLow m.toFlat readable) (d.flat base) (Displacement.effective m rb valid) room ?_
-  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m dest (readLittleEndian s.memory p 8) _ _, m.zf, m.cf, m.sf, m.ov, (by simp [MachineState.writeRegister, Ne.symm rd, m.fs]), m.xmm, m.files, m.system⟩
+  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m dest (readLittleEndian s.memory p 8) _ _, m.zf, m.cf, m.sf, m.ov, (by simp [MachineState.writeRegister, Ne.symm rd, m.fs]), m.xmm, m.stdout, m.system⟩
 
 def fsLoad (dest : Rivet.Reg) (d : U64) : Instr :=
   .move (.mov .b64 (.reg (.low (reg dest)) (.mem ⟨.fs,.regs none none,d,.b64⟩)))
@@ -370,7 +364,7 @@ theorem Contract.loadFS (pc : BitVec 64) (dest : Rivet.Reg) (d : BitVec 64) (s :
   refine .loadSlot o.user rst (readLow m.toFlat readable) ord (m.toFlat.word (k := .read) readable) naming ?_
   refine ⟨rfl,(intRegs r.user).set (reg dest) (readLittleEndian s.memory p 8),rfl,?_⟩
   rw [show intRegs r.user = _ from congrArg Visible.toIntRegs eq]
-  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m dest (readLittleEndian s.memory p 8) _ _, m.zf, m.cf, m.sf, m.ov, (by simp [MachineState.writeRegister, Ne.symm rd, m.fs]), m.xmm, m.files, m.system⟩
+  exact ⟨⟨m.apart, m.low, m.byte⟩, rfl, setReg m dest (readLittleEndian s.memory p 8) _ _, m.zf, m.cf, m.sf, m.ov, (by simp [MachineState.writeRegister, Ne.symm rd, m.fs]), m.xmm, m.stdout, m.system⟩
 
 inductive Input
   | reg (g : Rivet.Reg)
@@ -431,7 +425,7 @@ theorem Contract.test (pc : BitVec 64) (w : Size) (g : Rivet.Reg) (src : Input) 
   dsimp only
   rw [src.value m source,m.regs g real]
   intro f zf n o c
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,zf,c,n,o,m.fs,m.xmm,m.files,m.system⟩
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,zf,c,n,o,m.fs,m.xmm,m.stdout,m.system⟩
 
 theorem computes_push {s : WpEnv} {a : IntRegs} {x : InstrState} {sp : U64}
     {src : Input} {old Q} (plain : Plain x.saved.user) (restarts : s.Restarts x)
@@ -467,7 +461,7 @@ theorem Contract.push (pc : BitVec 64) (src : Input) (s : MachineState)
   refine computes_push o.user rst (writeLow m.toFlat writable) m.apart addr room rfl ?_
   dsimp only
   rw [src.value m real]
-  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system⟩
+  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.stdout, m.system⟩
 
 theorem Contract.call (pc : BitVec 64) (d : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -489,7 +483,7 @@ theorem Contract.call (pc : BitVec 64) (d : BitVec 64) (s : MachineState)
   have ok := m.toFlat.write writable (pc + BitVec.ofNat 64 bs.length)
   have addr : a.gpr.get .rsp = p + 8#64 := (m.regs .rsp (by decide)).trans (by unfold p; bv_omega)
   refine .call o.user rst (writeLow m.toFlat writable) m.apart addr room rfl target ?_
-  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.files, m.system⟩
+  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, setReg m .rsp p _ _, m.zf, m.cf, m.sf, m.ov, m.fs, m.xmm, m.stdout, m.system⟩
 
 
 theorem Contract.ret (pc : BitVec 64) (s : MachineState)
@@ -506,7 +500,7 @@ theorem Contract.ret (pc : BitVec 64) (s : MachineState)
   intro X a v m f j saved env o _ rst
   refine .ret o.user rst (readLow m.toFlat readable) (m.regs .rsp (by decide))
     (m.word (k := .read) readable) target ?_
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m .rsp _ _ _,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system⟩
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m .rsp _ _ _,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.stdout,m.system⟩
 
 theorem Contract.pop (pc : BitVec 64) (g : Rivet.Reg) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -523,7 +517,7 @@ theorem Contract.pop (pc : BitVec 64) (g : Rivet.Reg) (s : MachineState)
   refine .pop o.user rst (readLow m.toFlat readable) (m.regs .rsp (by decide))
     (m.word (k := .read) readable) ?_
   refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,
-    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+    by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.stdout,m.system⟩
   intro r ne
   change (((a.gpr.set (reg .rsp) _).set (reg g) _).get (reg r)) = _
   simp only [MachineState.writeRegister,Table.get_set',distinct,m.regs _ ne]
@@ -537,6 +531,6 @@ theorem Contract.jump (pc : BitVec 64) (d : BitVec 64) (s : MachineState)
   · exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro X a v m f j saved env o _ rst
   refine .jump target ?_
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system⟩
+  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.stdout,m.system⟩
 
 end Rivet.Internal
