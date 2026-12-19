@@ -274,7 +274,6 @@ theorem _root_.Rivet.Syscall.clock_gettime (pc : BitVec 64) (s : MachineState)
     (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
     (number : s.registers .rax = 228#64)
     (clock : (s.registers .rdi).setWidth 32 ≤ 7#32)
-    (nonzero : s.registers .rsi ≠ 0#64)
     (writable : permits s.kernel Access.writable (s.registers .rsi) 16) :
     let time := s.registers .rsi
     Reaches s { registers := [.rax,.rcx,.r11], memory := [Rivet.Internal.Region.written time 16] } (fun final =>
@@ -286,6 +285,11 @@ theorem _root_.Rivet.Syscall.clock_gettime (pc : BitVec 64) (s : MachineState)
   refine Syscall.prove location fetched decoded low ?_
   intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
   have gpr : u.gpr = (a.gpr.set .rcx rcx).set .r11 r11 := congrArg (fun z : Visible => z.gpr) entry
+  have nonzero : time ≠ 0#64 := by
+    intro eq
+    have ok := (permits_iff.mp writable).2 time (Nat.le_refl _) (by unfold time; omega)
+    rw [eq,m.system.null] at ok
+    contradiction
   have lowTime : time.toNat ≤ taskSize := by
     have ok := (permits_iff.mp writable).2 time (Nat.le_refl _) (by unfold time; omega)
     apply Nat.le_of_lt
@@ -514,7 +518,7 @@ theorem _root_.Rivet.Syscall.set_tid_address (pc : U64) (s : MachineState)
     · rw [tasks,task]
     · rw [task]; exact idle.uncut
   have system : System s.kernel y := by
-    refine ⟨?_,m.system.pid,m.system.low,m.system.brk,?_,?_,m.system.active⟩
+    refine ⟨?_,m.system.pid,m.system.low,m.system.brk,?_,?_,m.system.active,m.system.null⟩
     · rw [task]; exact m.system.tid
     · rw [task]; exact m.system.passes
     · intro n

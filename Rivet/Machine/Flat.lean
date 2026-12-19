@@ -53,6 +53,7 @@ structure System (kernel : Rivet.Kernel) (state : State) : Prop where
   passes : ∀ call, (state.task 0).seccomp.Passes call
   inherited : ∀ n, state.Inherits 0 n
   active : ∀ page, state.mm.lazyFree page = false
+  null : kernel.access 0#64 = .unmapped
 
 structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop extends Flat X s v where
   pc : s.status = .running a.rip

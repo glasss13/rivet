@@ -86,9 +86,17 @@ theorem initialState.matches {config : UserConfig} {files : FileSystem}
     Matches ⟨config,image.pages.space.footprint,files,features⟩ (initialState image boot launch files)
       (visible image.regs) (image.machine boot launch).view := by
   have apart : image.pages.space.Apart := wf.spaceApart rfl
+  have null : image.pages.get 0 = none := by
+    cases e : image.pages.get 0 with
+    | none => rfl
+    | some m =>
+      have valid := (wf.pages 0 0 m e).1
+      contradiction
   refine ⟨⟨apart, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
     fun _ => rfl,rfl,⟨rfl,rfl,rfl,rfl,passes,
-      ProcessImage.inherited,initialState.active l⟩,by change image.regs.flags.df = false; rw [l.regs.flags]; rfl⟩
+      ProcessImage.inherited,initialState.active l,by
+        change pageAccess ((image.pages.get 0).map _) = .unmapped
+        rw [null]; rfl⟩,by change image.regs.flags.df = false; rw [l.regs.flags]; rfl⟩
   · intro p ok
     change (pageAccess ((image.pages.get (p.toNat / pageBytes)).map _)).readable = true at ok
     cases e : image.pages.get (p.toNat / pageBytes) with
