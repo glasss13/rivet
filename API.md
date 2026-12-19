@@ -131,3 +131,22 @@ example (s : MachineState) (spare : Nat)
   have bounds := vectorBounds (s.registers .rcx) small
   rivet_arith [bounds, room]
 ```
+
+## Lift a register calculation
+
+Use `rivet-lift` to prove the math separately. Each `START STOP REGISTER NAME`
+selects one 64-bit result from straight-line register instructions in
+`[START, STOP)`. Use `rivet_step` for memory, branches and incoming flags.
+
+```sh
+lake build Lz4RoundTripImage
+lake exe rivet-lift Lz4RoundTripImage \
+  0x401560 0x40156b rbp firstMatch \
+  0x401580 0x40158b rdx nextMatch > Proof/Matches.lean
+lake build Proof.Matches
+```
+
+Redirect stdout to a fresh file. The CLI checks every lift before printing.
+After `import Proof.Matches`, prove lemmas about `firstMatch` and use
+`rivet_call firstMatch_spec as u`. Add any other register or flag values
+the caller needs to the generated `ensures`.
