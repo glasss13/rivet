@@ -4,3 +4,7 @@ defaultTargets = ["Rivet"]
 [[lean_lib]]
 name = "Rivet"
 precompileLibrary = true
+
+[[require]]
+name = "rattle"
+path = "vendor/rattle"

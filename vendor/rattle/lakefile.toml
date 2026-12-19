@@ -1,0 +1,14 @@
+name = "rattle"
+leanOptions = { autoImplicit = false, maxRecDepth = 2048 }
+
+[[lean_lib]]
+name = "X86"
+globs = ["X86.*"]
+
+[[lean_lib]]
+name = "X86User"
+globs = ["X86User.*"]
+
+[[lean_lib]]
+name = "X86Proof"
+globs = ["X86Proof.*"]
