@@ -92,9 +92,28 @@ theorem initialState.matches {config : UserConfig} {files : FileSystem}
     | some m =>
       have valid := (wf.pages 0 0 m e).1
       contradiction
-  refine ⟨⟨apart, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
+  have allocated : ∀ k la pa, image.pages.space.lookup k la = some pa →
+      pa < (image.frames + image.stackLow) * pageBytes := by
+    intro k la pa hit
+    obtain ⟨m,page,rfl⟩ := AddressSpace.mapping_of_address hit
+    obtain ⟨user,found,rfl⟩ := Option.map_eq_some_iff.mp page
+    have bound := l.unused.1 _ _ found
+    change user.frame * pageBytes + la % pageBytes < _
+    unfold pageBytes
+    omega
+  have layout : Layout ⟨config,image.pages.space.footprint,files,features⟩
+      (initialState image boot launch files).kernel image.pages (image.frames + image.stackLow) image.contents := by
+    refine ⟨apart,?_,allocated,?_⟩
+    · intro p free
+      change pageAccess ((image.pages.get (p.toNat / pageBytes)).map _) = .unmapped
+      rw [free]; rfl
+    intro pa bound
+    refine ⟨l.unused.2 _ (Nat.le_trans (Nat.mul_le_mul_right _ (Nat.le_add_right _ _)) bound),trivial,?_⟩
+    rintro ⟨⟨la,hit⟩,_⟩
+    exact Nat.not_lt_of_le bound (allocated _ la pa hit)
+  refine ⟨⟨layout, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
     fun _ => rfl,rfl,⟨rfl,rfl,rfl,rfl,passes,
-      ProcessImage.inherited,initialState.active l,by
+      ProcessImage.inherited,initialState.active l,rfl,rfl,by
         change pageAccess ((image.pages.get 0).map _) = .unmapped
         rw [null]; rfl⟩,by change image.regs.flags.df = false; rw [l.regs.flags]; rfl⟩
   · intro p ok

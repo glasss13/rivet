@@ -160,7 +160,7 @@ theorem updateAt {c : Changes} {t : MachineState} {s : MachineState} {pc : U64} 
     let s' := {s with zeroFlag := fl.zf, carryFlag := fl.cf, signFlag := fl.sf, overflowFlag := fl.of}
     have df : fl.df = false := direction fl ok
     have m' : Matches X s' {a with flags := fl} v :=
-      ⟨⟨m.apart,m.low,m.byte⟩,m.pc,m.regs,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system,df⟩
+      ⟨m.flat,m.pc,m.regs,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system,df⟩
     have ptr := Displacement.effective (env := env.env) m' valid r (congrArg Visible.toIntRegs now)
     have atPtr : d.pointer s' (pc + BitVec.ofNat 64 bs.length) = p := by cases d <;> rfl
     rw [atPtr] at ptr
@@ -173,8 +173,8 @@ theorem updateAt {c : Changes} {t : MachineState} {s : MachineState} {pc : U64} 
       rw [read_bytes _ _ (by cases w <;> decide)]
       cases w <;> simp [Size.bytes,Size.bits]
     have u : Update env r ⟨saved,v.mem,false⟩ d.address p w ((readLittleEndian s.memory p w.bytes).setWidth w.bits) :=
-      ⟨o,rst,ord,d.flat r,ptr,writeLow m.toFlat w.bytes writable (by cases w <;> decide),m.apart,
-       by rw [bytes]; exact m.bytes (k := .read) readable, by rw [bytes]; exact m.bytes (k := .write) writable⟩
+      ⟨o,rst,ord,d.flat r,ptr,writeLow m.flat w.bytes writable (by cases w <;> decide),m.flat.apart,
+       by rw [bytes]; exact m.flat.bytes (k := .read) readable, by rw [bytes]; exact m.flat.bytes (k := .write) writable⟩
     refine (exec m fl ok fault j saved (fun f h => retry f v.mem (again _ _ ⟨f,h,rfl,rfl⟩))
       r (congrArg Visible.toIntRegs now) u).mono ?_
     rintro _ _ _ ⟨same,b,rfl,h⟩
@@ -216,9 +216,9 @@ theorem modifyWord {s : MachineState} {pc : U64} {bs : List Byte} {i : Instr} {d
   refine exec u (by rw [gpr]; exact m.regs) (eq.symm ▸ ok) retry _ ?_
   intro f forward cf zf sf ov
   refine ⟨rfl,{intRegs r.user with flags := f},rfl,?_⟩
-  have done := m.toFlat.write (by cases w <;> decide) writable z
+  have done := m.flat.write (by cases w <;> decide) writable z
   rw [now]
-  exact ⟨⟨done.apart,done.low,done.byte⟩,rfl,m.regs,zf,cf,sf,ov,m.fs,m.xmm,m.files,m.system,forward⟩
+  exact ⟨done,rfl,m.regs,zf,cf,sf,ov,m.fs,m.xmm,m.files,m.system,forward⟩
 
 @[rivet] def alignedUpdate (lock : Insn.Lock) (p : U64) (w : Size) : Prop :=
   match lock with

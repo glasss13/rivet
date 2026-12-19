@@ -36,12 +36,33 @@ def access : AccessKind → Rivet.Access → Bool
   | .execute => Rivet.Access.executable
   | _ => fun _ => false
 
-structure Flat (X : Context) (s : MachineState) (v : V) : Prop where
-  apart : v.kernel.space.Apart
-  low : ∀ p, (s.kernel.access p).readable → p.toNat < taskSize
-  byte : ∀ k p, access k (s.kernel.access p) →
-    ∃ pa, v.kernel.space.lookup k p.toNat = some pa ∧
-      v.mem.get pa = BitVec.ofFin (s.memory p) ∧ X.footprint.allows k pa
+structure Layout (X : Context) (kernel : Rivet.Kernel) (pages : PageMap) (next : Nat) (mem : Contents) : Prop where
+  apart : pages.space.Apart
+  absent : ∀ p : U64, pages.get (p.toNat / pageBytes) = none → kernel.access p = .unmapped
+  allocated : ∀ k la pa, pages.space.lookup k la = some pa → pa < next * pageBytes
+  unused : ∀ pa, next * pageBytes ≤ pa → mem.get pa = 0#8 ∧ X.footprint.allows .write pa
+
+theorem Layout.store {X kernel pages next mem} (l : Layout X kernel pages next mem)
+    (start : Nat) (data : List Byte) :
+    Layout X kernel pages next (pages.space.store mem start data) := by
+  refine ⟨l.apart,l.absent,l.allocated,?_⟩
+  intro pa bound
+  rw [AddressSpace.store,Contents.get_write,written_outside]
+  · exact l.unused pa bound
+  intro inside
+  obtain ⟨⟨a,b⟩,hit,rfl⟩ := List.mem_map.mp inside
+  obtain ⟨i,_,found⟩ := AddressSpace.mem_loc (List.of_mem_zip hit).1
+  exact Nat.not_lt_of_le bound (l.allocated _ _ _ found)
+
+structure MemoryMatch (X : Context) (kernel : Rivet.Kernel) (memory : Rivet.Memory)
+    (mm : MmState) (mem : Contents) : Prop extends Layout X kernel mm.pages mm.nextFrame mem where
+  low : ∀ p, (kernel.access p).readable → p.toNat < taskSize
+  byte : ∀ k p, access k (kernel.access p) →
+    ∃ pa, mm.pages.space.lookup k p.toNat = some pa ∧
+      mem.get pa = BitVec.ofFin (memory p) ∧ X.footprint.allows k pa
+
+abbrev Flat (X : Context) (s : MachineState) (v : V) :=
+  MemoryMatch X s.kernel s.memory v.kernel.mm v.mem
 
 def xmmIndex (r : Xmm) := BitVec.ofNat 5 r.ctorIdx
 
@@ -53,9 +74,12 @@ structure System (kernel : Rivet.Kernel) (state : State) : Prop where
   passes : ∀ call, (state.task 0).seccomp.Passes call
   inherited : ∀ n, state.Inherits 0 n
   active : ∀ page, state.mm.lazyFree page = false
+  seeds : state.seeds = []
+  faults : state.expectedFaults = []
   null : kernel.access 0#64 = .unmapped
 
-structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop extends Flat X s v where
+structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop where
+  flat : Flat X s v
   pc : s.status = .running a.rip
   regs : ∀ g, g ≠ .fsBase → a.gpr.get (reg g) = s.registers g
   zf : a.flags.zf = s.zeroFlag
@@ -67,6 +91,7 @@ structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop 
   files : s.files = v.trace.foldl updateFiles X.initial
   system : System s.kernel v.kernel
   forward : a.flags.df = false
+
 
 abbrev stream (m : Rivet.Memory) (p : U64) (n : Nat) : List Byte :=
   (readSlice m p n).map (fun b => BitVec.ofFin b)
@@ -115,7 +140,7 @@ theorem Flat.store (h : Flat X s v) {n : Nat} (per : permits s.kernel Access.wri
     (eqBytes : stream values p n = bytes ++ (stream s.memory p n).drop bytes.length) :
     Flat X {s with memory := s.memory.storeBytes p n values}
       {v with mem := v.kernel.space.store v.mem p.toNat bytes} := by
-  refine ⟨h.apart, h.low, ?_⟩
+  refine ⟨h.toLayout.store _ _, h.low, ?_⟩
   intro k q ok
   change access k (s.kernel.access q) = true at ok
   obtain ⟨pa, find, old, allow⟩ := h.byte k q ok

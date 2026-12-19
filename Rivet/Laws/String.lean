@@ -62,12 +62,12 @@ theorem Contract.stos (pc : U64) (w : Width) (s : MachineState)
     simp at ne
     simp [MachineState.writeRegister,MachineState.writeMemory,ne]
   intro X a v m f j saved env o _ rst
-  have room := m.toFlat.bytes (k := .write) writable
-  have ok := m.toFlat.write (by cases w <;> decide) writable ((s.registers .rax).setWidth w.bits)
+  have room := m.flat.bytes (k := .write) writable
+  have ok := m.flat.write (by cases w <;> decide) writable ((s.registers .rax).setWidth w.bits)
   refine computes_stos (a := {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length}) o.user rst m.forward (m.regs .rdi (by decide)) w.size
-    (writeLow m.toFlat w.bytes writable (by cases w <;> decide)) m.apart room (by simp [stream,readSlice]) ?_
+    (writeLow m.flat w.bytes writable (by cases w <;> decide)) m.flat.apart room (by simp [stream,readSlice]) ?_
   erw [m.regs .rax (by decide)]
-  exact ⟨⟨ok.apart, ok.low, ok.byte⟩, rfl, setReg m .rdi _ _ _, m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact ⟨ok, rfl, setReg m .rdi _ _ _, m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
 
 
 open Insn
@@ -192,17 +192,17 @@ theorem Contract.movs (pc : U64) (w : Width) (s : MachineState)
     simp [MachineState.writeRegister,MachineState.writeMemory,ne]
   intro X a v m f j saved env o _ rst
   have small : 0 < w.bytes ∧ w.bytes ≤ 16 := by cases w <;> decide
-  have held := m.toFlat.word (k := .read) readable small.2
-  have room := m.toFlat.bytes (k := .write) writable
-  have fromLow := readLow m.toFlat readable small
-  have toLow := writeLow m.toFlat w.bytes writable small
-  have ok := m.toFlat.write (n := 8 * w.bytes) (by omega) (by simpa using writable) (readLittleEndian s.memory p w.bytes)
+  have held := m.flat.word (k := .read) readable small.2
+  have room := m.flat.bytes (k := .write) writable
+  have fromLow := readLow m.flat readable small
+  have toLow := writeLow m.flat w.bytes writable small
+  have ok := m.flat.write (n := 8 * w.bytes) (by omega) (by simpa using writable) (readLittleEndian s.memory p w.bytes)
   cases w
   all_goals
     refine computes_movs (a := {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length}) o.user rst
-      m.forward (m.regs .rsi (by decide)) (m.regs .rdi (by decide)) _ fromLow toLow m.apart held room
+      m.forward (m.regs .rsi (by decide)) (m.regs .rdi (by decide)) _ fromLow toLow m.flat.apart held room
       (by simp [stream,readSlice]) ?_
-    refine ⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+    refine ⟨ok,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
     intro g ne
     change (((a.gpr.set (reg .rsi) _).set (reg .rdi) _).get (reg g)) = _
     simp only [MachineState.writeRegister,MachineState.writeMemory,Table.get_set',distinct,m.regs _ ne]
@@ -231,6 +231,6 @@ theorem Contract.emptyString (pc : U64) (copy : Bool) (w : Size) (s : MachineSta
     cases copy <;> exact bind_done rfl (bind_done rfl (bind_done count rfl))
   refine .done done ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq]
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
 
 end Rivet.Internal

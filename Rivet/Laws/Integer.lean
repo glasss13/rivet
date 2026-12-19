@@ -69,7 +69,7 @@ theorem Contract.alu (pc : BitVec 64) (w : Size) (op : Insn.AluOp) (g : Part w) 
   dsimp only
   rw [m.regs g.parent real]
   intro fl df zero carry sign overflow
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
+  exact ⟨m.flat,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
 
 attribute [rivet] Insn.CarryOp.apply Insn.CarryOp.flags
@@ -116,7 +116,7 @@ theorem Contract.carry (pc : BitVec 64) (w : Size) (op : Insn.CarryOp) (g : Part
   dsimp only
   rw [m.regs g.parent real,m.cf]
   intro fl df zero carry sign overflow
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
+  exact ⟨m.flat,rfl,setReg m g.parent (g.write (s.registers g.parent) z) _ _,zero,carry,sign,overflow,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
 
 attribute [rivet] Insn.ShiftOp.apply Insn.PlainShift.op Insn.ShiftOp.carry Insn.countBits Bits.sshiftRight
@@ -228,7 +228,7 @@ theorem Contract.shift (pc : BitVec 64) (w : Size) (op : Insn.ShiftOp) (g : Rive
   rw [m.regs g real,show a.gpr.get .rcx = s.registers .rcx from m.regs .rcx (by decide),m.zf,m.cf,m.sf,m.ov]
   intro fl df zero carry sign overflow
   refine ⟨_,?_,?_,fl.cf,fl.of,rfl⟩
-  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
+  · exact ⟨m.flat,rfl,setReg m g (written w (s.registers g) z) _ _,zero,carry,sign,overflow,
       by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ r ne
@@ -279,7 +279,7 @@ theorem Contract.cmp (pc : BitVec 64) (w : Size) (g : Rivet.Reg) (src : Input) (
   apply computes_cmp
   dsimp only
   rw [src.value m source,m.regs g real]
-  refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,?_,subCarry w x y,msb_eq (x - y),subOverflow x y,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  refine ⟨m.flat,rfl,m.regs,?_,subCarry w x y,msb_eq (x - y),subOverflow x y,m.fs,m.xmm,m.files,m.system,m.forward⟩
   change (x - y == 0#w.bits) = (x == y)
   apply Bool.eq_iff_iff.mpr
   simp only [beq_iff_eq]
@@ -294,7 +294,7 @@ theorem Contract.nop (pc : BitVec 64) (s : MachineState)
   intro X a v m f j saved env o _ rst r ord eq
   refine ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq]
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
 
 theorem Contract.endbr64 (pc : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
@@ -306,6 +306,6 @@ theorem Contract.endbr64 (pc : BitVec 64) (s : MachineState)
   refine .bind (.done rfl (.bind (.done rfl ?_)))
   refine .done (when_done (bind_done rfl (when_false (trackingOff ord)))) ⟨rfl,intRegs r.user,rfl,?_⟩
   rw [eq]
-  exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
+  exact ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩
 
 end Rivet.Internal

@@ -93,7 +93,7 @@ theorem oneXmm {pc : U64} {bs : List Byte} {s : MachineState} {i : Instr} {dst :
   intro vs changed
   refine ⟨rfl,intRegs r.user,vs,rfl,_,?_,?_,rfl⟩
   · rw [show intRegs r.user = _ from congrArg Visible.toIntRegs now]
-    refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,?_,m.files,m.system,m.forward⟩
+    refine ⟨m.flat,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,?_,m.files,m.system,m.forward⟩
     intro i
     dsimp only
     rw [changed]
@@ -207,8 +207,8 @@ theorem Contract.loadXmm (pc : U64) (alignment : Insn.Alignment) (lane : Insn.La
   refine oneXmm location fetched decoded low ?_
   intro X a v m f j saved env o rst r ord now Q k
   have ptr := Displacement.effective (env := env.env) m valid r (congrArg Visible.toIntRegs now)
-  have room := m.word (k := .read) readable
-  have bound := readLow m.toFlat readable
+  have room := m.flat.word (k := .read) readable
+  have bound := readLow m.flat readable
   refine .bind (.done (sseEnabled ord) (.bind (.done (alignedMove ord (d.flat r) ptr lane.size aligned) ?_)))
   refine .bind (.bind (.done rfl (.bind (.done ptr ?_))))
   refine .load128 (by cases alignment <;> simp [moveKind]) o.user rst ord room bound
@@ -235,7 +235,7 @@ theorem Contract.storeXmm (pc : U64) (alignment : Insn.Alignment) (lane : Insn.L
       ⟨rfl,v.mem,fun _ _ => rfl,rfl⟩ ?_ (fun _ _ h => .done h)
     rintro σ plan x endAt next _ good again b _ ⟨rfl,mem,out,rfl⟩
     have orig := m.fetch location fetched decoded low
-    have room := m.toFlat.bytes (k:=.write) writable
+    have room := m.flat.bytes (k:=.write) writable
     have len : (stream s.memory p 16).length = 16 := by simp [stream,readSlice]
     have writes : X.footprint.Writes loc := by unfold loc; rw [← len]; exact room.writes
     have code : PointsTo v.kernel.space X.footprint mem .execute b.rip.toNat bs :=
@@ -246,14 +246,14 @@ theorem Contract.storeXmm (pc : U64) (alignment : Insn.Alignment) (lane : Insn.L
     have regsv := congrArg Visible.toIntRegs now
     have vec : r.vec = b.vec := congrArg Visible.vec now
     have ptr := Displacement.effective (env := env.env) m valid r regsv
-    have bound := writeLow m.toFlat 16 writable
+    have bound := writeLow m.flat 16 writable
     obtain ⟨old,held,size⟩ := refresh room mem
     have restart : ∀ mem', Outside loc mem mem' → env.Restarts ⟨saved,mem',false⟩ :=
       fun mem' h => retry saved.flags mem' (again _ _ ⟨by rw [← initial]; rfl,mem',fun i ni => (h i ni).trans (out i ni),rfl⟩)
     refine .bind (.done (sseEnabled ord) (.bind (.done (alignedMove ord (d.flat r) ptr lane.size aligned)
       (.bind (.done rfl ?_)))))
     refine .bind (.done rfl (.bind (.done rfl (.bind (.done ptr ?_)))))
-    refine .store128 (by cases alignment <;> simp [moveKind]) o.user ord m.apart held (size.trans len)
+    refine .store128 (by cases alignment <;> simp [moveKind]) o.user ord m.flat.apart held (size.trans len)
       bound (Names.flat (d.flat r) ⟨bound,by decide⟩) restart ?_
     refine ⟨rfl,intRegs r.user,r.vec,rfl,?_⟩
     have store : mem.write (loc.place (s.xmmRegisters src)) =
@@ -272,9 +272,9 @@ theorem Contract.storeXmm (pc : U64) (alignment : Insn.Alignment) (lane : Insn.L
     change plan.After x _ {v with mem := mem.write (loc.place (Bits.zext 128 (b.vec.get (xmmIndex src))))}
     rw [m.xmm,store]
     apply next
-    have ok := m.toFlat.write (by decide) writable (s.xmmRegisters src)
+    have ok := m.flat.write (by decide) writable (s.xmmRegisters src)
     have kept := writeKept 16 writable (s.xmmRegisters src)
-    exact ⟨{s with memory := s.memory.storeBytes p 16 (littleEndianAt (s.xmmRegisters src) p), status := .running (pc + BitVec.ofNat 64 bs.length)},⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩,
+    exact ⟨{s with memory := s.memory.storeBytes p 16 (littleEndianAt (s.xmmRegisters src) p), status := .running (pc + BitVec.ofNat 64 bs.length)},⟨ok,rfl,m.regs,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,m.files,m.system,m.forward⟩,
       ⟨kept.1,kept.2,kept.3,kept.4,kept.5,kept.6⟩,rfl⟩
   · intro code stop
     rw [location] at stop

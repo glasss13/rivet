@@ -123,7 +123,7 @@ theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes
   unfold MachineState.code at at_k
   split at at_k
   next ok =>
-    have here := h.byte .execute _ ok
+    have here := h.flat.byte .execute _ ok
     have addr : BitVec.toNat (a.rip + BitVec.ofNat 64 k) = a.rip.toNat + k := by
       unfold Bits.toNat at *
       bv_omega

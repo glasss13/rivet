@@ -573,7 +573,8 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
     permit scope pc tag reduced asked
     return none
   let plain (g : MVarId) : TacticM Bool := do
-    if (← withReducible (observing? g.applyRfl)).isSome || (← withReducible g.assumptionCore) then return true
+    if (← withReducible (observing? g.applyRfl)).isSome then return true
+    if ← withReducible g.assumptionCore then return true
     return ← closes (← `(tactic| decide)) g
   if ← plain reduced then return none
   let some named ← scope.readBack reduced | return none
@@ -628,6 +629,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   let (name, operands) ← contractFor scope old pc candidate operation
   let branch? := branches.find? (·.1 == name)
   let transfer? := if name == ``Syscall.write then some ("write", `written)
+    else if name == ``Syscall.mmap then some ("mmap", `mapped)
     else if name == ``Syscall.read then some ("read", `read)
     else if name == ``Syscall.lseek then some ("lseek", `sought)
     else if name == ``Syscall.fadvise64 then some ("fadvise64", `advised)

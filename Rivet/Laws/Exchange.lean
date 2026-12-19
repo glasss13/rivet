@@ -80,21 +80,21 @@ theorem Contract.cmpxchg (pc : U64) (w : Size) (lock : Insn.Lock) (d : Displacem
   change (if acc = val then _ else _)
   split
   next eq =>
-    have ok := m.toFlat.write (by cases w <;> decide) writable new
-    refine ⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,m.regs,?_,?_,?_,?_,m.fs,m.xmm,m.files,m.system,df⟩
+    have ok := m.flat.write (by cases w <;> decide) writable new
+    refine ⟨ok,rfl,m.regs,?_,?_,?_,?_,m.fs,m.xmm,m.files,m.system,df⟩
     · change (acc - val == 0#w.bits) = true
       simp [eq]
     · exact (subCarry w acc val).trans (by simp [eq])
     · exact (msb_eq (acc-val)).trans (by simp [eq])
     · exact (subOverflow acc val).trans (by simp [eq,BitVec.ssubOverflow_eq])
   next ne =>
-    have ok := m.toFlat.store writable s.memory (Bits.toBytes val)
+    have ok := m.flat.store writable s.memory (Bits.toBytes val)
       (by rw [length_toBytes]; exact Nat.le_refl _) (by rw [bytes,List.drop_eq_nil_of_le (by simp [stream,readSlice]),List.append_nil])
     have same : s.memory.storeBytes p w.bytes s.memory = s.memory := by
       funext q
       simp [Rivet.Memory.storeBytes]
     rw [same] at ok
-    refine ⟨⟨ok.apart,ok.low,ok.byte⟩,rfl,setReg m .rax _ _ _,?_,subCarry w acc val,msb_eq (acc-val),
+    refine ⟨ok,rfl,setReg m .rax _ _ _,?_,subCarry w acc val,msb_eq (acc-val),
       subOverflow acc val,m.fs,m.xmm,m.files,m.system,df⟩
     change (acc - val == 0#w.bits) = false
     rw [beq_eq_false_iff_ne]
@@ -170,7 +170,7 @@ theorem Contract.cmpxchgReg (pc : U64) (w : Size) (dst src : Rivet.Reg) (s : Mac
   split
   next same =>
     refine ⟨_,?_,?_,false,rfl⟩
-    · refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m dst _ _ _,?_,?_,?_,?_,
+    · refine ⟨m.flat,rfl,setReg m dst _ _ _,?_,?_,?_,?_,
         by simp [MachineState.writeRegister,Ne.symm dest,m.fs],m.xmm,m.files,m.system,m.forward⟩
       · change (acc - val == 0#w.bits) = true
         simp [show acc = val from same]
@@ -186,7 +186,7 @@ theorem Contract.cmpxchgReg (pc : U64) (w : Size) (dst src : Rivet.Reg) (s : Mac
     refine ⟨_,?_,?_,redo,rfl⟩
     all_goals split
     all_goals first
-      | refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,?_,subCarry w acc val,msb_eq (acc-val),
+      | refine ⟨m.flat,rfl,?_,?_,subCarry w acc val,msb_eq (acc-val),
           subOverflow acc val,by simp [MachineState.writeRegister,Ne.symm dest,m.fs],m.xmm,m.files,m.system,m.forward⟩
       | refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
     all_goals first

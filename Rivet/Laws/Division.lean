@@ -64,7 +64,7 @@ theorem Contract.div (pc : U64) (sg : Insn.Sign) (w : Size32Up) (src : Source) (
   · exact safe
   intro f df
   refine ⟨_,?_,?_,f.cf,f.of,f.sf,f.zf,rfl⟩
-  · refine ⟨⟨m.apart,m.low,m.byte⟩,rfl,?_,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
+  · refine ⟨m.flat,rfl,?_,rfl,rfl,rfl,rfl,m.fs,m.xmm,m.files,m.system,df.trans m.forward⟩
     intro g ne
     simp only [IntRegs.set, Table.get_set', MachineState.writeRegister, m.regs g ne]
     cases g <;> rfl
