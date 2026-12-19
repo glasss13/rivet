@@ -51,7 +51,6 @@ structure System (kernel : Rivet.Kernel) (state : State) : Prop where
   low : kernel.breakStart = BitVec.ofNat 64 state.startBrk
   brk : kernel.programBreak = BitVec.ofNat 64 state.brk
   passes : ∀ call, (state.task 0).seccomp.Passes call
-  stdout : state.Has 0 1
   inherited : ∀ n, state.Inherits 0 n
   active : ∀ page, state.mm.lazyFree page = false
 

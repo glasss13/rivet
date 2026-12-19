@@ -48,24 +48,25 @@ theorem _root_.Rivet.Syscall.exit_group (pc : BitVec 64) (s : MachineState)
 theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
     (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
-    (number : s.registers .rax = 1#64) (fd : (s.registers .rdi).setWidth 32 = 1#32)
+    (number : s.registers .rax = 1#64)
     (readable : permits s.kernel Access.readable (s.registers .rsi) (s.registers .rdx).toNat)
-    (ready : s.files.writeReady 1#32 (s.registers .rdx).toNat)
+    (ready : s.files.writeReady ((s.registers .rdi).setWidth 32) (s.registers .rdx).toNat)
     (user : 0 < (s.registers .rdx).toNat ∨ (s.registers .rsi).toNat ≤ taskSize) :
+    let fd := (s.registers .rdi).setWidth 32
     let buffer := s.registers .rsi
     let count := s.registers .rdx
     Reaches s { registers := [.rax, .rcx, .r11], files := true } (fun final =>
       (∃ rcx r11 returned,
-        (s.files.writable 1#32 = true ∧ returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧
-          (count = 0#64 ∨ returned ≠ 0#64) ∧ (s.files.isPipe 1#32 = true → returned = count)) ∧
+        (s.files.writable fd = true ∧ returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧
+          (count = 0#64 ∨ returned ≠ 0#64) ∧ (s.files.isPipe fd = true → returned = count)) ∧
         final = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
-          files := s.files.put 1#32 (readSlice s.memory buffer returned.toNat)
+          files := s.files.put fd (readSlice s.memory buffer returned.toNat)
           status := .running (pc + BitVec.ofNat 64 bs.length) }) ∨
       (∃ rcx r11 returned, (syscallError returned = true ∧
-          (s.files.writable 1#32 = false → returned = 0xfffffffffffffff7#64)) ∧
+          (s.files.writable fd = false → returned = 0xfffffffffffffff7#64)) ∧
         final = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
           status := .running (pc + BitVec.ofNat 64 bs.length) })) := by
-  intro buffer count
+  intro fd buffer count
   let data := readSlice s.memory buffer count.toNat
   refine Syscall.prove location fetched decoded low ?_
   intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
@@ -74,36 +75,40 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     rcases user with pos | low
     case inr => exact low
     exact Nat.le_of_lt (m.low _ ((permits_iff.mp readable).2 _ (Nat.le_refl _) (by omega)))
-  have args : Transfer a.gpr 1#64 1#64 (s.registers .rsi) (s.registers .rdx) :=
+  have args : Transfer a.gpr 1#64 (fd.setWidth 64) (s.registers .rsi) (s.registers .rdx) :=
     ⟨(m.regs .rax (by decide)).trans number, by
       change ((a.gpr.get (reg .rdi)).setWidth 32).setWidth 64 = _
-      rw [m.regs .rdi (by decide), fd]; rfl,
+      rw [m.regs .rdi (by decide)],
       m.regs .rsi (by decide), m.regs .rdx (by decide), lowBuffer⟩
   let bytes := stream s.memory (s.registers .rsi) (s.registers .rdx).toNat
   have size : (s.registers .rdx).toNat = bytes.length := by simp [bytes, stream, readSlice]
-  refine write_wp (fd := 1#64) (start := s.registers .rsi) (count := s.registers .rdx)
+  refine write_wp (fd := fd.setWidth 64) (start := s.registers .rsi) (count := s.registers .rdx)
     (m.system.passes _) (m.system.inherited _) (by rw [gpr]; exact args.entered rcx r11) idle
-    m.system.stdout (m.bytes (k := .read) readable) size
-    ⟨trivial, fun _ _ => ⟨rfl,.inr rfl⟩, fun _ _ _ =>
-      ⟨⟨0xfffffffffffffff7#64, [], none⟩, ⟨rfl,.inl (by decide)⟩,
-        _, rfl, fun _ _ => ⟨rfl, .inr ⟨by decide, by decide, fun _ => rfl⟩⟩⟩, ?_⟩
-  rintro reply _ ⟨fs,_,path,_,answer⟩
+    (m.bytes (k := .read) readable) size
+    trivial (fun _ _ => ⟨rfl,.inr rfl⟩) ?_ ?_
+  · intro fs _
+    refine ⟨_,rfl,?_⟩
+    exact fun _ => ⟨rfl,.inr ⟨by decide,by decide,fun _ => rfl⟩⟩
+  rintro reply fs _ path ⟨_,answer⟩
   have same := fileState path
   simp only [View.asked,View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,
-    updateFiles,bytesWritten,List.map_nil,FileSystem.put_nil] at same
+    writeRequest,updateFiles] at same
   have prior : fs = s.files := same.trans m.files.symm
   rw [prior] at answer
-  obtain ⟨quiet,result⟩ := answer rfl ready
-  refine ⟨trivial, fun _ raised => (nomatch quiet.symm.trans raised), ?_⟩
-  intro pending idle'
+  change s.files.writeReady ((fd.setWidth 64).setWidth 32) count.toNat →
+    reply.signal = none ∧ writeReply s.files ((fd.setWidth 64).setWidth 32) count reply.result at answer
+  have truncate : (fd.setWidth 64).setWidth 32 = fd := by bv_omega
+  rw [truncate] at answer
+  obtain ⟨quiet,result⟩ := answer ready
+  refine ⟨trivial,quiet,?_⟩
   let r := reply.result
   let t := { ((s.writeRegister .rax r).writeRegister .rcx rcx).writeRegister .r11 r11 with
-    files := s.files.put 1#32 (if !isErrno r then data.take r.toNat else [])
+    files := s.files.put fd (if !isErrno r then data.take r.toNat else [])
     status := .running (pc + BitVec.ofNat 64 bs.length) }
-  suffices h : p.After x (visible (returned u r)) (holding (v.answered 0
-      (.syscall .write [.value 1#64,.input bytes,.value (s.registers .rdx)] false) reply) pending) by
+  suffices h : p.After x (visible (returned u r)) (v.answered 0
+      (writeRequest (fd.setWidth 64) count bytes) reply) by
     obtain ⟨y,step,there⟩ := h
-    exact fun _ => .inl ⟨y,step,{plain with},idle',there⟩
+    exact fun _ => .inl ⟨y,step,{plain with},idle,there⟩
   apply k
   refine ⟨t,?_,?_,?_⟩
   · have vis : visible (returned u r) =
@@ -113,9 +118,8 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
     · change s.files.put _ _ = _
-      simp only [holding,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
-        List.foldl_nil,updateFiles,taken_write,m.files]
-      rw [show bytesWritten 1#64 (.request 0 (.syscall .write [.value 1#64, .input bytes, .value (s.registers .rdx)] false)) = [] from rfl, List.map_nil, FileSystem.put_nil]
+      simp only [View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
+        List.foldl_nil,writeRequest,updateFiles,truncate,m.files]
       dsimp only [r]
       split
       · rw [← List.map_take, List.map_map]
@@ -184,7 +188,7 @@ theorem _root_.Rivet.Syscall.read (pc : BitVec 64) (s : MachineState)
   rintro reply fs _ path ⟨_,answer⟩
   have same := fileState path
   simp only [View.asked,View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,readRequest,
-    updateFiles,bytesWritten,List.map_nil,FileSystem.put_nil] at same
+    updateFiles] at same
   have prior : fs = s.files := same.trans m.files.symm
   rw [prior] at answer
   change s.files.readReady ((fd.setWidth 64).setWidth 32) count.toNat →
@@ -219,7 +223,7 @@ theorem _root_.Rivet.Syscall.read (pc : BitVec 64) (s : MachineState)
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
     · simp only [t,after,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
-        List.foldl_nil,readRequest,updateFiles,bytesWritten,List.map_nil,FileSystem.put_nil,m.files,truncate]
+        List.foldl_nil,readRequest,updateFiles,m.files,truncate]
       rfl
   · have kept := storeKept count.toNat writable (bytesAt data buffer s.memory)
     refine ⟨?_,kept.2,kept.3,kept.4,nofun,kept.6⟩
@@ -316,8 +320,7 @@ theorem _root_.Rivet.Syscall.query {pc : U64} {s : MachineState} {bs : List Byte
     · intro g ne
       cases g <;> first | rfl | contradiction | exact m.regs _ ne
     · change s.files = _
-      simp only [View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles,bytesWritten,
-        List.map_nil,FileSystem.put_nil,m.files]
+      simp only [View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles,m.files]
   refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
   intro _ g ne
   simp at ne

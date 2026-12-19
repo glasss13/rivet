@@ -106,7 +106,7 @@ theorem Has.ofCode (s : MachineState) (code : Rivet.Code) (p : BitVec 64) (bs : 
   exact holds _ _ found
 
 abbrev Portable (bs : List Byte) (i : Instr) : Prop :=
-  bs ∈ portableEncodings (Encode.baseline .long64 requiredFeatures) i
+  bs ∈ portableEncodings (Encode.baseline .long64 cpuFeatures) i
 
 variable {s : MachineState} {X : Context} {a : Visible} {v : V}
   {p : BitVec 64} {bs : List Byte} {i : Instr}

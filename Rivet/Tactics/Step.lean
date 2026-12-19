@@ -192,6 +192,8 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .sbb => ``X86.Insn.CarryOp.sbb
     return (``Contract.carry, #[mkConst (size sz), mkConst kind, ← gpr r, ← operand src])
   | .move (.cwd sz) => return (``Contract.cwd, #[mkConst (word sz)])
+  | .bitOps (.countZeros .low sz dst (.reg (.low src)) .set) =>
+    return (``Contract.tzcnt, #[mkConst (← wide sz.size), ← gpr dst, ← gpr src])
   | .bitOps (.scan start sz dst (.reg (.low src))) =>
     let half := match start with
       | .low => ``X86.Insn.Half.low

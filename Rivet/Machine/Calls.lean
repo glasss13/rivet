@@ -50,39 +50,9 @@ def View.asked (v : View interface κ) (i : Nat) (q : Request) : View interface 
 def View.answered (v : View interface κ) (i : Nat) (q : Request) (a : q.Reply) : View interface κ :=
   (v.asked i q).note (.reply i q a)
 
-variable (W goal i) in
-/-- It is right to ask `q`, and `P` follows each reply that fits. -/
-structure Exchange (q : Request) (Fits : q.Reply → Prop) (v : View interface κ)
-    (P : q.Reply → View interface κ → Prop) : Prop where
-  asked : goal.allowed (v.asked i q).trace
-  due : ∀ w, W.Reachable (v.asked i q).trace w →
-    W.describes w i q = true ∧ (goal.mayWait ∨ W.willReply w i q = true)
-  offered : ∀ w, W.Reachable (v.asked i q).trace w → W.willReply w i q = true →
-    ∃ a, Fits a ∧ ∃ w', W.Replies w i q a w'
-  answered : ∀ a, Fits a → (∃ w w', W.Reachable (v.asked i q).trace w ∧ W.Replies w i q a w') →
-    goal.allowed (v.answered i q a).trace ∧ P a (v.answered i q a)
-
 theorem admitIf_some {α : Type} {fits : α → Bool} {a} {x y : κ} :
     admitIf fits a x = some y ↔ fits a = true ∧ x = y := by
   simp [admitIf]
-
-theorem Exchange.wp {K : Kernel interface κ} {Q : UserRegs → View interface κ → Prop} {q : Request}
-    {Fits : q.Reply → Prop} {fits : q.Reply → Bool}
-    {k : Option q.Reply → KernelProg interface κ UserRegs}
-    {pins : List Pin} {v : View interface κ} {P : q.Reply → View interface κ → Prop}
-    {ready : κ → Bool} (x : Exchange W goal i q Fits v P) (waits : ready v.kernel = false)
-    (granted : v.Intact K pins) (tests : ∀ a, fits a = true ↔ Fits a)
-    (rest : ∀ a, Fits a → P a (v.answered i q a) →
-      KernelProgWp f K W goal i Q (k (some a)) pins (v.answered i q a)) :
-    KernelProgWp f K W goal i Q
-      (.ask (.send q fun x => x) fun _ => .ask (.receive q (admitIf fits) ready) k) pins v := by
-  refine ⟨⟨x.asked, granted, id⟩, waits, fun w after =>
-    ⟨x.due w after, fun due => ?_, fun a _ _ fitting replies => ?_⟩⟩
-  · have ⟨a, fitting, _, replies⟩ := x.offered w after due
-    exact ⟨a, _, _, admitIf_some.2 ⟨(tests a).2 fitting, rfl⟩, replies⟩
-  · obtain ⟨ok, rfl⟩ := admitIf_some.1 fitting
-    have fitting := (tests a).1 ok
-    exact (x.answered a fitting ⟨_, _, after, replies⟩).imp (⟨·, granted, id⟩) (rest a fitting)
 
 namespace Linux
 variable {Q : UserRegs → View interface State → Prop} {u : UserRegs} {v : View interface State}
@@ -145,185 +115,6 @@ theorem finish_wp {result} (plain : v.kernel.Plain i) (granted : v.Intact S.linu
   simp only [exitOrDeliver, refreshRseq, plain.noSequences, plain.uncut, plain.idle, plain.unwoken,
     plain.calm]
   exact resume_wp plain granted post
-
-def holding (v : View interface State) (pending : List SigInfo) : View interface State :=
-  { v with kernel.pending := pending }
-
-/-- The thread has a signal of its own to take, which kills. -/
-structure State.Doomed (x : State) (i : Nat) (g : SigInfo) : Prop where
-  own : g.target = (x.task i).tid ∧ g.processDirected = false
-  untimed : timerOf g = none
-  unblocked : sigismember (x.unblocked i) g.signo = true
-  kills : x.effectiveDisposition g.signo = .kill
-
-/-- PIPE and XFSZ are fatal now or when taken, dropped or held back. -/
-theorem State.Plain.post {x : State} {number more now} (plain : x.Plain i)
-    (raised : number = SIGPIPE ∨ number = SIGXFSZ) :
-    let g : SigInfo := ⟨(x.task i).tid, false, number, some SI_USER, more, none⟩
-    let y := postSignal g now x
-    (∃ pending, y = setGroupExit (.killed number) { x with pending := pending })
-      ∨ (y = { x with pending := x.pending ++ [g] } ∧ x.Doomed i g)
-      ∨ ∃ pending, y = { x with pending := pending } ∧ y.Plain i := by
-  intro g y
-  have all : flushSignals [] x = x := by simp [flushSignals, List.filter_eq_self.2]
-  have queued : queueSignal g (flushSignals [] x) =
-      if x.keepsSignal g then { x with pending := x.pending ++ [g] } else x := by
-    have once : isQueueable g = false := by obtain rfl | rfl := raised <;> rfl
-    simp [all, queueSignal, once]
-  have halts : x.disposition number ≠ .stop := by
-    simp only
-      [disposition, show stopSignals.contains number = false by obtain rfl | rfl := raised <;> rfl]
-    repeat' split
-    all_goals simp_all
-  have handled := plain.noHandlers number
-  have named : x.tasks.find? (·.tid == g.target) = some (x.task i) := by rw [plain.own]; simp [g]
-  have fatal : x.isFatal g = (x.keepsSignal g && x.disposition number == .kill
-      && !sigismember (x.task i).blocked number) := by
-    rw [isFatal, plain.own]; simp [KernelTask.accepts, isFor, g]
-  have result : y = if x.isFatal g && (now || false) then
-      setGroupExit (.killed number) (queueSignal g x) else queueSignal g (flushSignals [] x) := by
-    obtain rfl | rfl := raised <;> rfl
-  rw [all] at queued result
-  rw [result, queued]
-  cases kept : x.keepsSignal g
-  · exact .inr (.inr ⟨x.pending, by simp [fatal, kept], by simpa [fatal, kept] using plain⟩)
-  cases spared : x.isFatal g
-  case true =>
-    cases now
-    case true => exact .inl ⟨_, rfl⟩
-    refine .inr (.inl ⟨rfl, ⟨rfl, rfl⟩, rfl, ?_, ?_⟩)
-    · obtain rfl | rfl := raised <;> simp_all [unblocked, sigismember, Bits.bit, g]
-    · simp_all [keepsSignal, effectiveDisposition, g]
-      exact kept
-  have blocked : sigismember (x.task i).blocked number = true := by
-    cases e : x.disposition number <;> simp_all [keepsSignal, effectiveDisposition, g]
-  exact .inr (.inr ⟨_, rfl, { plain with
-    held := List.forall_mem_append.2 ⟨plain.held, List.forall_mem_singleton.2 blocked⟩ }⟩)
-
-theorem ends_again {x : State} {status} (dying : x.groupExit = some status) :
-    (setGroupExit status x).groupExit = some status := by
-  rw [setGroupExit, dying]
-  cases status <;> rfl
-
-theorem processEnd_wp {status final} (root : v.kernel.isRoot = true) (alone : v.kernel.alone = true)
-    (ends : (setGroupExit status v.kernel).groupExit = some final)
-    (post : goal.post v.trace final) :
-    KernelProgWp f S.linux W goal i Q (.exit (.thread (processEnd i status))) pins v := by
-  simp only [KernelProgWp, processEnd, root, alone, ends]
-  exact ⟨id, post⟩
-
-theorem doomed_wp {result status pending} (plain : v.kernel.Plain i)
-    (granted : v.Intact S.linux pins) (dies : goal.post v.trace status) :
-    KernelProgWp f S.linux W goal i Q (syscallReturn i u result) pins
-      { v with kernel := setGroupExit status { v.kernel with pending := pending } } := by
-  generalize e : setGroupExit status { v.kernel with pending := pending } = y
-  have dying : y.groupExit = some status := by rw [← e, setGroupExit, plain.alive]; rfl
-  have last : (removeTask i y).tasks.isEmpty = true := by
-    have own := plain.own
-    unfold State.task at own
-    cases found : v.kernel.tasks.find? (·.thread == i) <;> rw [found] at own
-    · simp [← e, removeTask, setGroupExit, own, KernelTask.new]
-    · simpa [← e, removeTask, setGroupExit, own] using List.find?_some found
-  have bare : (v.kernel.writesFiles = false ∧ v.kernel.alone = true) ∧
-    ((v.kernel.task i).clearChildTid =
-      0#64 ∧ (v.kernel.task i).robustList = 0#64) ∧ (v.kernel.task i).exposed = false := by
-    have unseen := plain.unseen
-    rw [State.exitObservable, plain.own] at unseen
-    simpa using unseen
-  have task : y.task i = v.kernel.task i := e ▸ rfl
-  have kept : View.Intact S.linux { v with kernel := y } pins := e ▸ granted
-  have ends {k : State → M UserRegs} : KernelProgWp f S.linux W goal i Q
-      ((unlessGroupExit i).bind k) pins { v with kernel := y } := by
-    refine get_wp kept ?_
-    simp only [KernelProg.bind, dying]
-    refine ⟨⟨by simp [View.Intact, KernelReq.pinnedAfter],
-      fun _ => switchTo_alone (e ▸ plain.stores.2)⟩, ?_⟩
-    simp only [KernelProg.bind, last, releaseThreadMemory, exitRobustList, bare, task,
-      ThreadGroup.dying, dying]
-    refine ⟨⟨by simp [View.Intact, KernelReq.pinnedAfter], id⟩, ?_⟩
-    simp only [KernelProg.bind, show (removeTask i y).writesFiles = false from e ▸ bare.1.1]
-    subst e
-    exact processEnd_wp plain.root bare.1.2 (ends_again dying) dies
-  refine get_wp kept ?_
-  simp only [exitOrDeliver, refreshRseq, task, plain.noSequences, plain.uncut,
-    show y.spuriouslyWoken = [] from e ▸ plain.unwoken]
-  cases y.mustDeliver i
-  · cases y.signalPending i <;> exact ends
-  · refine get_wp kept fun _ _ => ?_
-    simp only [KernelProg.bind, State.deliveryFuel, Nat.add_right_comm _ 2, deliverLoop, void, bind,
-      KernelProg.bind_assoc]
-    exact ends
-
-theorem unseenEnd_wp {status} (alive : v.kernel.groupExit = none)
-    (unseen : v.kernel.exitObservable = false) (root : v.kernel.isRoot = true)
-    (alone : v.kernel.alone = true) (granted : v.Intact S.linux pins)
-    (post : goal.post v.trace status) :
-    KernelProgWp f S.linux W goal i Q (exitGroup i status) pins v := by
-  refine change_wp rfl ⟨granted, id⟩ ?_
-  simp only [ThreadGroup.dying, alive, unseen]
-  show KernelProgWp _ _ _ _ _ _ (.exit (.thread _)) _ _
-  rw [KernelProgWp, processEnd, ite_eq_left (by exact Bool.and_eq_true_iff.2 ⟨root, alone⟩)]
-  exact ⟨id, post⟩
-
-theorem taken_wp {result g} (plain : v.kernel.Plain i) (doomed : v.kernel.Doomed i g)
-    (granted : v.Intact S.linux pins) (dies : goal.post v.trace (.killed g.signo)) :
-    KernelProgWp f S.linux W goal i Q (syscallReturn i u result) pins
-      (holding v (v.kernel.pending ++ [g])) := by
-  generalize e : holding v (v.kernel.pending ++ [g]) = w
-  have kept : w.Intact S.linux pins := e ▸ granted
-  have task : w.kernel.task i = v.kernel.task i := e ▸ rfl
-  have alive : w.kernel.groupExit = none := e ▸ plain.alive
-  have going : w.kernel.stopped = false := e ▸ plain.going
-  have held : w.kernel.pending = v.kernel.pending ++ [g] := e ▸ rfl
-  have kills : w.kernel.effectiveDisposition g.signo = .kill := e ▸ doomed.kills
-  have free := doomed.unblocked
-  have due : w.kernel.mustDeliver i = true := by
-    simp_all [State.mustDeliver, State.unblocked, isFor, doomed.own]
-  have all : w.kernel.deliverable i true = v.kernel.unblocked i := by
-    simp [State.deliverable, State.unblocked, ThreadGroup.dying, alive, task]
-  have next : w.kernel.nextSignal i (v.kernel.unblocked i) = some g := by
-    simp only [State.nextSignal, task, held, List.filter_append, plain.quiet]
-    simp [free, isFor, doomed.own]
-  have handled {set} : (dequeueSignal i set w.kernel).disposition g.signo ≠ .handle :=
-    e ▸ plain.noHandlers _
-  have taken : dequeueForDelivery i true w.kernel =
-      dequeueSignal i (v.kernel.unblocked i) w.kernel := by
-    simp [dequeueForDelivery, going, all, next, kills, Option.filter, doomed.untimed, spendHandler,
-      handled]
-  refine get_wp kept ?_
-  simp only [exitOrDeliver, refreshRseq, task, plain.noSequences, plain.uncut, due]
-  refine get_wp kept fun _ _ => ?_
-  simp only [KernelProg.bind, State.deliveryFuel, Nat.add_right_comm _ 2, deliverLoop, void, bind,
-    unlessGroupExit, KernelProg.bind_assoc]
-  refine get_wp kept ?_
-  simp only [alive, pure, KernelProg.bind]
-  refine change_wp taken ⟨kept, switchTo_kept rfl rfl rfl⟩ ?_
-  simp only [going, all, next, checkTimer, lookUpAction, doomed.untimed, Option.isSome,
-    Bool.and_false, Bool.false_eq_true, ite_false, ite_true, pure, KernelProg.bind, kills]
-  subst e
-  exact unseenEnd_wp plain.alive plain.unseen plain.root plain.stores.2 granted dies
-
-theorem incur_wp {number result} (plain : v.kernel.Plain i) (granted : v.Intact S.linux pins)
-    (raised : number = SIGPIPE ∨ number = SIGXFSZ) (dies : goal.post v.trace (.killed number))
-    (rest : ∀ pending, (holding v pending).kernel.Plain i →
-      Resumed Q { u with gpr := u.gpr.set .rax result } (holding v pending)) :
-    KernelProgWp f S.linux W goal i Q
-      ((raiseOnSelf i none number).bind fun _ => syscallReturn i u result) pins v := by
-  refine get_wp granted (get_wp granted fun _ _ _ _ => ?_)
-  have unspared {a b c} : ¬([SIGKILL, SIGSTOP].contains number && a && b && c) = true := by
-    obtain rfl | rfl := raised <;> nofun
-  have stands {g now} : killDuringDump g now v.kernel = v.kernel := by
-    simp [killDuringDump, State.dumping, plain.alive]
-  have sent {g a now} : arrive g now a v.kernel = pick g v.kernel (postSignal g a v.kernel) := by
-    simp [arrive, stands, State.exiting, plain.alive]
-  obtain ⟨pending, doomed⟩ | ⟨held, doomed⟩ | ⟨pending, held, plain⟩ := plain.post raised
-  · exact change_wp ((ite_eq_right unspared).trans (sent.trans doomed))
-      ⟨granted, switchTo_kept rfl rfl rfl⟩ (doomed_wp plain granted dies)
-  · exact change_wp ((ite_eq_right unspared).trans (sent.trans held)) ⟨granted, switchTo_kept rfl rfl rfl⟩
-      (taken_wp plain doomed granted dies)
-  · rw [held] at plain
-    exact change_wp ((ite_eq_right unspared).trans (sent.trans held)) ⟨granted, switchTo_kept rfl rfl rfl⟩
-      (finish_wp plain granted (rest pending plain))
 
 theorem KernelWp.intact {q P} (granted : v.Intact S.linux pins)
     (w : KernelWp f S.linux W goal i pins v q P) : v.Grants S.linux q.ranges ∧
@@ -477,22 +268,6 @@ def sentBytes (bytes : List Byte) (most : Nat) : Marshalled := ⟨.input bytes, 
 
 def anyResult (_ : U64) : Bool := true
 
-theorem handOver_wp {c : Signature} {lent : List Marshalled} {k : SyscallReply → M UserRegs}
-    {Fits P}
-    (plain : v.kernel.Plain i) (granted : v.Intact S.linux pins)
-    (slow : c.result.interruptible = true)
-    (x : Exchange W goal i (.syscall c.call (lent.map (·.arg)) false) Fits v P)
-    (tests : ∀ a, wellFormedReply anyResult lent a = true ↔ Fits a)
-    (rest : ∀ a after, Fits a → after.kernel = v.kernel → after.mem = v.mem → P a after →
-      KernelProgWp f S.linux W goal i Q ((unmarshal lent unmodelled (some a)).bind k) pins after) :
-    KernelProgWp f S.linux W goal i Q ((drainThenSend i c anyResult lent).bind k) pins v := by
-  refine get_wp granted ?_
-  simp only [KernelProg.bind, plain.singleThreaded, plain.stores.1, sendAndReceive, slow,
-    Bool.not_false, Bool.and_true, ↓reduceIte]
-  refine change_wp (ite_eq_left (beq_iff_eq.2 plain.single)) ⟨granted, id⟩ ?_
-  simp only [KernelProg.bind, plain.uncut]
-  exact x.wp plain.calm granted tests fun a fitting => rest a _ fitting rfl rfl
-
 theorem lend_bytes {size : Nat} (low : start.toNat ≤ taskSize) :
     marshalIn pinData [⟨start, size, .read⟩] (some size) =
       .ask (.pinLoose ⟨start, size, .read⟩) fun bytes => .ret (sentBytes (bytes ++ []) size) := by
@@ -503,76 +278,123 @@ abbrev writeRow : Signature :=
   ⟨.write, .wide, [Signature.fd .writable, .inCounted 2, .long], .always,
     [.sigpipe, .sigxfsz], .writes⟩
 
-theorem unwatched_write {x : State} (f : x.Inherits i fd.toNat)
-    (found : x.Has i fd.toNat) {args ask} :
-    writeRow.onTable i x [fd, start, count] args ask = ask := by
-  simp [Signature.onTable, FdUse.around, keepingPromises,
-    Signature.fdPromises, Signature.transferPromises, Signature.fd, Param.fdRefusal,
-    State.notFound, FdNeed.refusal, FdInfo.lacks, Param.goodFd, State.goodFd, Signature.success,
-    FdUse.closesOne, argNat, f.1, f.2, beq_eq_false_iff_ne.1 found, Signature.onFiles,
+def ioPromises (row : Signature) (i : Nat) (x : State) (fd start count : U64) (args : List Marshalled) (y : State) :=
+  let words := [fd,start,count]
+  let excused := fun result => row.admits words args (fun _ => false) result ||
+    (result == negErrno EFAULT && args.any (·.arg == .fault))
+  (row.fdPromises (y.since i x.fds) words (args.map (·.arg.contents)) excused).map
+    (fun fits (a : SyscallReply) => fits a.result) ++
+    row.transferPromises (y.since i x.fds) fd.toNat (x.fillsApart args 1)
+
+def ioFilter (promises : State → List (SyscallReply → Bool)) (a : SyscallReply) (y : State) :=
+  admitIf (·.all fun fits => fits a) (promises y) y
+
+theorem writeDenied {x : State} (f : x.Inherits i fd.toNat) (args : List Marshalled) :
+    ioFilter (ioPromises writeRow i x fd start count args) ⟨0xfffffffffffffff7#64,[],none⟩ x = some x := by
+  simp [ioFilter,admitIf,ioPromises,Signature.fdPromises,Signature.transferPromises,
+    Signature.fd,Param.fdRefusal,State.notFound,FdNeed.refusal,FdInfo.lacks,Param.goodFd,State.goodFd,
+    Signature.success,FdUse.closesOne,f.1,f.2.1]
+  by_cases missing : (x.since i x.fds).fdState fd.toNat = .free
+  · simp [missing,show negErrno EBADF = 0xfffffffffffffff7#64 by decide]
+  · simp [missing]
+
+theorem on_write {x : State} (f : x.Inherits i fd.toNat) {args ask} :
+    writeRow.onTable i x [fd,start,count] args ask =
+      keepingPromises x (ioPromises writeRow i x fd start count args) ask := by
+  simp only [Signature.onTable, FdUse.around, argNat, Signature.onFiles,
     FdUse.placing, fileUses, FileUse.reads, FileUse.writes, FileUse.moving, FileUse.onBody,
     FileUse.atStart, Answered.number, Answered.word]
+  simp [f.2]
+  rfl
 
 theorem send_write {x : State} (low : start.toNat ≤ taskSize)
-    (f : x.Inherits i fd.toNat) (found : x.Has i fd.toNat) :
+    (f : x.Inherits i fd.toNat) :
     (writeRow.invoke i x [fd, start, count] (fun _ => true)
       (marshalArg [fd, start, count])).bind (syscallReturn i u) =
           .ask (.pinLoose ⟨start, count.toNat, .read⟩) fun bytes =>
-      ((drainThenSend i writeRow anyResult
-          [lentWord fd, sentBytes (bytes ++ []) count.toNat, lentWord count]).bind
+      ((keepingPromises x (ioPromises writeRow i x fd start count
+          [lentWord fd, sentBytes (bytes ++ []) count.toNat, lentWord count])
+        (drainThenSend i writeRow anyResult
+          [lentWord fd, sentBytes (bytes ++ []) count.toNat, lentWord count])).bind
         fun a => (forM (raiseOnSelf i none) (a.signal.filter (writeRow.mayRaise [])).toList).bind
           fun _ =>
           .ret a.result).bind (syscallReturn i u) := by
-  simp only [Signature.invoke, unwatched_write f found]
+  simp only [Signature.invoke, on_write f]
   show ((((marshalIn pinData [⟨start, _, _⟩] _).bind _).bind _).bind _).bind _ = _
   exact lend_bytes low ▸ rfl
 
-structure Sent (size : Nat) (a : SyscallReply) : Prop where
-  outputs : a.outputs = []
-  most : isErrno a.result = true ∨ a.result.toNat ≤ size
-
-theorem fits_nothing {size raised} {result : U64} :
-    wellFormedReply anyResult [lentWord fd, sentBytes bytes size, lentWord count]
-      ⟨result, [], raised⟩ = true
-      ↔ Sent size ⟨result, [], raised⟩ := by
-  show (isErrno result || (result.toNat ≤ᵇ size && true)) = true ↔ _
-  rw [Bool.and_true, Bool.or_eq_true, leb_iff]
-  exact ⟨fun most => ⟨rfl, most⟩, fun sent => sent.most⟩
-
-theorem fits_sent {size : Nat} : (a : SyscallReply) →
-    (wellFormedReply anyResult [lentWord fd, sentBytes bytes size, lentWord count] a =
-        true ↔ Sent size a)
-  | ⟨_, [], _⟩ => fits_nothing
-  | ⟨_, _ :: _, _⟩ => ⟨nofun, fun sent => nomatch sent.outputs⟩
+def writeRequest (fd count : U64) (bytes : List Byte) : Request :=
+  .syscall .write [.value fd,.input bytes,.value count] false
 
 theorem write_wp (passes : (v.kernel.task i).seccomp.Passes .write)
     (file : v.kernel.Inherits i fd.toNat) (t : Transfer u.gpr 1#64 fd start count) (plain : v.kernel.Plain i)
-    (found : v.kernel.Has i fd.toNat)
     (buffer : PointsTo v.kernel.space f v.mem .read start.toNat bytes)
     (size : count.toNat = bytes.length)
-    (x : Exchange W goal i (.syscall .write [.value fd, .input bytes, .value count] false)
-      (Sent bytes.length) v fun a after =>
-        (∀ number, a.signal = some number → goal.post after.trace (.killed number)) ∧
-        ∀ pending, (holding after pending).kernel.Plain i →
-          Resumed Q (returned u a.result) (holding after pending)) :
+    (asked : goal.allowed (v.asked i (writeRequest fd count bytes)).trace)
+    (due : ∀ w, W.Reachable (v.asked i (writeRequest fd count bytes)).trace w →
+      W.describes w i (writeRequest fd count bytes) ∧ (goal.mayWait ∨ W.willReply w i (writeRequest fd count bytes)))
+    (offered : ∀ w, W.Reachable (v.asked i (writeRequest fd count bytes)).trace w →
+      ∃ w2, W.Replies w i (writeRequest fd count bytes) ⟨0xfffffffffffffff7#64,[],none⟩ w2)
+    (answered : ∀ a w w2, W.Reachable (v.asked i (writeRequest fd count bytes)).trace w →
+      W.Replies w i (writeRequest fd count bytes) a w2 →
+      let after := v.answered i (writeRequest fd count bytes) a
+      goal.allowed after.trace ∧ a.signal = none ∧ Resumed Q (returned u a.result) after) :
     KernelProgWp f S.linux W goal i Q (syscall .any S i u) [] v := by
   refine systemCall_wp t.rax passes rfl ?_
   obtain ⟨number, rfl, rfl, rfl, low⟩ := t
   rw [dispatch, callNumber, number]
   refine toWord_wp (perform_wp (use := .inCounted 2) (size ▸ refuses_held buffer :) ?_)
-  erw [send_write low file found, size]
+  erw [send_write low file, size]
   have granted := (grants_one (S := S) buffer).pin (pins := []) rfl
   refine borrow_wp buffer ?_
   rw [List.append_nil, KernelProg.bind_assoc]
-  refine handOver_wp plain granted rfl x fits_sent ?_
-  rintro a ⟨_, _, _⟩ _ rfl rfl ⟨dies, post⟩
-  show KernelProgWp _ _ _ _ _ _ (((forM _ (Option.toList _)).bind _).bind _) _ _
-  cases found : a.signal.filter (writeRow.mayRaise []) with
-  | none => exact finish_wp (v := ⟨_, _, _⟩) plain granted (post _ plain)
-  | some number =>
-    have ⟨raised, fatal⟩ := Option.filter_eq_some_iff.1 found
-    exact incur_wp (v := ⟨_, _, _⟩) plain granted
-      (by simpa [Signature.mayRaise, Raise.allows] using fatal) (dies _ raised) post
+  let descriptor := Param.int.truncate (u.gpr.get .rdi)
+  let args := [lentWord descriptor, sentBytes bytes bytes.length, lentWord (u.gpr.get .rdx)]
+  have ebad : wellFormedReply anyResult args ⟨0xfffffffffffffff7#64,[],none⟩ = true :=
+    by rfl
+  unfold keepingPromises
+  split
+  all_goals
+    refine get_wp granted ?_
+    simp only [KernelProg.bind,plain.singleThreaded,plain.stores.1,sendAndReceive,Result.interruptible,Bool.not_false,Bool.and_true,↓reduceIte]
+    have still : expose i v.kernel = v.kernel := ite_eq_left (beq_iff_eq.2 plain.single)
+    refine ⟨?_,?_⟩
+    · rw [still]; exact ⟨granted,id⟩
+    simp only [KernelProg.bind,plain.uncut,still,Bool.false_eq_true,↓reduceIte]
+    refine ⟨⟨asked,granted,id⟩,plain.calm, fun w path => ⟨due w path,?_,?_⟩⟩
+  case isTrue.refine_2.refine_1 =>
+    intro _
+    obtain ⟨w2,reply⟩ := offered w path
+    exact ⟨_,v.kernel,w2,admitIf_some.mpr ⟨ebad,rfl⟩,reply⟩
+  case isFalse.refine_2.refine_1 =>
+    intro _
+    obtain ⟨w2,reply⟩ := offered w path
+    refine ⟨_,v.kernel,w2,?_,reply⟩
+    have success := writeDenied (start := u.gpr.get .rsi) (count := u.gpr.get .rdx) file args
+    unfold ioFilter args descriptor at success
+    unfold args descriptor at ebad
+    simp only [admitIf_some.mpr ⟨ebad,rfl⟩,Option.bind_some,orRefusal,success]
+    rfl
+  all_goals intro a state w2 accepted reply
+  case' isFalse.refine_2.refine_2 =>
+    obtain ⟨z,earlier,other⟩ := Option.bind_eq_some_iff.mp accepted
+    have eq : z = state := by
+      simp only [orRefusal,admitIf] at other
+      split at other
+      · exact Option.some.inj other
+      · split at other
+        · exact Option.some.inj other
+        · contradiction
+    subst state
+    clear accepted
+    have accepted := earlier
+  all_goals
+    obtain ⟨ok,rfl⟩ := admitIf_some.mp accepted
+    obtain ⟨allowed,quiet,post⟩ := answered a w w2 path reply
+    refine ⟨⟨allowed,granted,id⟩,?_⟩
+    show KernelProgWp _ _ _ _ _ _ (((forM _ (Option.toList _)).bind _).bind _) _ _
+    rw [quiet]
+    exact finish_wp (v := v.answered i (writeRequest descriptor (u.gpr.get .rdx) bytes) a) plain granted post
 
 end Linux
 end X86.User

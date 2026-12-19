@@ -127,16 +127,6 @@ theorem inherited (n : Nat) : (x.state boot launch).Inherits 0 n := by
   unfold State.Inherits State.fdInfo
   split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem has {n} (given : n ∈ launch.descriptors) (small : n < 2 ^ 31) :
-    (x.state boot launch).Has 0 n := by
-  have live : (launch.descriptors.foldr (fun n t => t.set n FdState.live) (Table.const .free)).get n
-      = .live := by
-    generalize launch.descriptors = l at given
-    induction given <;> simp_all [Table.get_set]
-  simp [State.Has, State.since, State.fdState, state, FdTable.since, FdTable.of, FdTable.steady,
-    FdTable.finish, Table.get_ofFn, live, FdState.unless, small, FdTable.mayBeClosed,
-    FdTable.closers]
-
 theorem plain : (x.state boot launch).Plain 0 := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, fun k => ?_, nofun, rfl, rfl, rfl, rfl, rfl⟩
   have actions : (x.state boot launch).actions = launch.actions := rfl

@@ -27,8 +27,8 @@ theorem Internal.filesAfter {initial : FileSystem} {h : UserConfig} {K : X86.Use
 theorem Block.correct {entry : MachineState → Prop} {e : Effect} (block : Block entry e)
     {h : Host} {f : X86.User.File} {launch : Launch} {initial : FileSystem}
     {post : FileSystem → BitVec 8 → Prop} (good : h.settings.valid)
-    (features : h.config.Supports requiredFeatures) (loads : loadable f launch)
-    (passes : ∀ call, launch.seccomp.Passes call) (opened : 1 ∈ launch.descriptors)
+    (features : h.config.Supports cpuFeatures) (loads : loadable f launch)
+    (passes : ∀ call, launch.seccomp.Passes call)
     (beginning : ∀ image : ProcessImage, image.Valid h.boot f launch →
       let s := initialState image h.boot launch initial
       entry s ∧ e.requires s)
@@ -41,7 +41,7 @@ theorem Block.correct {entry : MachineState → Prop} {e : Effect} (block : Bloc
   change w = initial at init
   subst w
   obtain ⟨ent,pre⟩ := beginning image l
-  have r := (block _ ent pre).live (initialState.matches features l wf passes opened)
+  have r := (block _ ent pre).live (initialState.matches features l wf passes)
   have run := r.bind (Q := fun _ _ => False)
     (F := fun trace status => ∃ code, status = .exited code ∧
       post (trace.foldl updateFiles initial) code)

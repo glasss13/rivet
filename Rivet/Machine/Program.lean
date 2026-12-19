@@ -44,9 +44,6 @@ def State.Inherits (x : State) (i n : Nat) : Prop :=
   ((x.since i x.fds).fdInfo n).kind = none ∧ ((x.since i x.fds).fdInfo n).access = none
     ∧ x.openFiles.names.get n = none ∧ x.tasks.length = 1
 
-/-- The descriptor is not known to be closed. -/
-def State.Has (x : State) (i n : Nat) : Prop := ((x.since i x.fds).fdState n == .free) = false
-
 structure State.Plain (x : State) (i : Nat) : Prop where
   single : x.tasks.length = 1
   alive : x.groupExit = none

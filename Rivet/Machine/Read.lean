@@ -17,24 +17,13 @@ def readArgs (fd start count : U64) : List Marshalled :=
   [lentWord fd, ⟨.output count.toNat,
     some (outAtLeast [⟨start,count.toNat,.write⟩] (min · count.toNat)), some count.toNat⟩, lentWord count]
 
-def readPromises (i : Nat) (x : State) (fd start count : U64) (args : List Marshalled) (y : State) :=
-  let words := [fd,start,count]
-  let excused := fun result => readRow.admits words args (fun _ => false) result ||
-    (result == negErrno EFAULT && args.any (·.arg == .fault))
-  (readRow.fdPromises (y.since i x.fds) words (args.map (·.arg.contents)) excused).map
-    (fun fits (a : SyscallReply) => fits a.result) ++
-    readRow.transferPromises (y.since i x.fds) fd.toNat (x.fillsApart args 1)
-
-def readFilter (promises : State → List (SyscallReply → Bool)) (a : SyscallReply) (y : State) :=
-  admitIf (·.all fun fits => fits a) (promises y) y
-
 theorem readDenied {x : State} (f : x.Inherits i fd.toNat) (rs : List Reading)
     (args : List Marshalled) :
-    readFilter (readPromises i x fd start count args) ⟨0xfffffffffffffff7#64,[[]],none⟩
+    ioFilter (ioPromises readRow i x fd start count args) ⟨0xfffffffffffffff7#64,[[]],none⟩
       {x with readings := rs} = some {x with readings := rs} := by
   have kind := show (({x with readings := rs}.since i x.fds).fdInfo fd.toNat).kind = none from f.1
   have access := show (({x with readings := rs}.since i x.fds).fdInfo fd.toNat).access = none from f.2.1
-  simp [readFilter,admitIf,readPromises,Signature.fdPromises,Signature.transferPromises,
+  simp [ioFilter,admitIf,ioPromises,Signature.fdPromises,Signature.transferPromises,
     Signature.fd,Param.fdRefusal,State.notFound,FdNeed.refusal,FdInfo.lacks,Param.goodFd,State.goodFd,
     Signature.success,FdUse.closesOne,kind,access]
   by_cases missing : (({x with readings := rs}.since i x.fds).fdState fd.toNat) = .free
@@ -44,7 +33,7 @@ theorem readDenied {x : State} (f : x.Inherits i fd.toNat) (rs : List Reading)
 theorem on_read {x : State} (f : x.Inherits i fd.toNat) {args ask} :
     readRow.onTable i x [fd,start,count] args ask =
     readingSignals i fd.toNat x (x.recordRoom args)
-      (keepingPromises x (readPromises i x fd start count args) ask) := by
+      (keepingPromises x (ioPromises readRow i x fd start count args) ask) := by
   simp only [Signature.onTable, FdUse.around, argNat, Signature.onFiles,
     FdUse.placing, fileUses, FileUse.reads, FileUse.writes, FileUse.moving, FileUse.onBody,
     FileUse.atStart, Answered.number, Answered.word]
@@ -58,7 +47,7 @@ theorem send_read {x : State} (low : start.toNat ≤ taskSize) (active : ∀ pag
           .ask (.pinLoose ⟨start, count.toNat, .write⟩) fun _ =>
       (.ask (.unpin (·.kind == .write)) fun _ =>
       ((readingSignals i fd.toNat x (x.recordRoom (readArgs fd start count))
-        (keepingPromises x (readPromises i x fd start count (readArgs fd start count))
+        (keepingPromises x (ioPromises readRow i x fd start count (readArgs fd start count))
           (drainThenSend i readRow anyResult (readArgs fd start count)))).bind
         fun a => (forM (raiseOnSelf i none) (a.signal.filter (readRow.mayRaise [])).toList).bind
           fun _ =>
@@ -145,13 +134,13 @@ theorem read_wp (passes : (v.kernel.task i).seccomp.Passes .read)
     have ok := ebad
     unfold args descriptor at ok
     have success := readDenied (start := u.gpr.get .rsi) (count := u.gpr.get .rdx) file
-    unfold readFilter at success
+    unfold ioFilter at success
     simp only [setReading,admitIf_some.mpr ⟨ok,rfl⟩,Option.bind_some]
     simp only [orRefusal,success]
     simp [orRefusal,plain.unread,Reading.fits,Reading.kind,kind,clear,admitIf]
   all_goals
-    intro a state w2 admit reply
-    obtain ⟨y,valid,h⟩ := Option.bind_eq_some_iff.mp admit
+    intro a state w2 accepted reply
+    obtain ⟨y,valid,h⟩ := Option.bind_eq_some_iff.mp accepted
   case' isFalse.refine_2.refine_2 =>
     obtain ⟨z,earlier,other⟩ := Option.bind_eq_some_iff.mp valid
     have eq : z = y := by

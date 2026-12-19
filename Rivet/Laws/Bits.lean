@@ -147,4 +147,74 @@ theorem Contract.scan (pc : U64) (start : Insn.Half) (w : Size32Up) (g src : Riv
   intro _ r ne
   simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
 
+theorem trailing (x : Bits n) : Insn.trailingZeros x = x.ctz.toNat := by
+  have bound : n < 2 ^ n := Nat.lt_two_pow_self
+  by_cases h : x = 0#n
+  · subst x
+    have empty : Bits.onePositions (0#n) = [] := List.filter_eq_nil_iff.mpr (by simp [Bits.bit])
+    simp [Insn.trailingZeros,empty,Nat.mod_eq_of_lt bound]
+  have inside : x.ctz.toNat < n := by
+    have lt := BitVec.ctz_lt_iff_ne_zero.mpr h
+    simpa [BitVec.lt_def,Nat.mod_eq_of_lt bound] using lt
+  have hit : x.ctz.toNat ∈ Bits.onePositions x :=
+    List.mem_filter.mpr ⟨List.mem_range.mpr inside,BitVec.getLsbD_true_ctz_of_ne_zero h⟩
+  have ordered : (Bits.onePositions x).Pairwise (· < ·) := List.pairwise_lt_range.filter _
+  unfold Insn.trailingZeros
+  cases eq : Bits.onePositions x with
+  | nil => rw [eq] at hit; contradiction
+  | cons i l =>
+    have first : x.getLsbD i = true := (List.mem_filter.mp
+      (show i ∈ Bits.onePositions x by simp [eq])).2
+    rw [eq] at ordered hit
+    rcases List.mem_cons.mp hit with e|e
+    · exact e.symm
+    have lt := (List.pairwise_cons.mp ordered).1 _ e
+    exact nomatch first.symm.trans (BitVec.getLsbD_false_of_lt_ctz lt)
+
+theorem computes_tzcnt {env : WpEnv} {a : IntRegs} {state : InstrState} {g src : Rivet.Reg}
+    {w : Size32Up} {Q : IntRegs → Contents → Prop}
+    (k : let x := (a.gpr.get (reg src)).setWidth w.bits
+         ∀ f : Flags, f.df = a.flags.df → f.cf = (x == 0#w.bits) → f.zf = (x.ctz == 0#w.bits) →
+           Q {a.set (reg g) (x.ctz.setWidth 64) with flags := f} state.mem) :
+    env.Computes (.bitOps (.countZeros .low w.embed (reg g) (.reg (.low (reg src))) .set)) a state Q := by
+  rintro r _ rfl
+  let x := (r.gpr.get (reg src)).setWidth w.bits
+  have next (f : Flags) (df : f.df = r.flags.df) (cf : f.cf = (x.toNat == 0))
+      (zf : f.zf = (Insn.trailingZeros x == 0)) :
+      Q { (intRegs r.user).set (reg g) ((BitVec.ofNat w.bits (Insn.trailingZeros x)).setWidth 64)
+        with flags := f } state.mem := by
+    rw [trailing,BitVec.ofNat_toNat,BitVec.setWidth_eq]
+    rw [trailing] at zf
+    refine k f df (cf.trans ?_) (zf.trans ?_) <;> apply Bool.eq_iff_iff.mpr <;> simp [← BitVec.toNat_inj,x,intRegs]
+  cases w <;> refine ⟨trivial,fun free _ => ?_⟩ <;> cases free
+  all_goals try refine ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => ?_⟩⟩⟩⟩
+  all_goals refine ⟨rfl,_,rfl,next _ ?_ ?_ ?_⟩ <;> rfl
+
+theorem Contract.tzcnt (pc : U64) (w : Size32Up) (g src : Rivet.Reg) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.bitOps (.countZeros .low w.embed (reg g) (.reg (.low (reg src))) .set)))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src ≠ .fsBase) :
+    let x := (s.registers src).setWidth w.bits
+    Reaches s {registers := [g]} (fun t => ∃ sign overflow, t =
+      {s.writeRegister g (x.ctz.setWidth 64) with
+        status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := x.ctz == 0#w.bits, signFlag := sign,
+        carryFlag := x == 0#w.bits, overflowFlag := overflow}) := by
+  intro x
+  refine oneOf location fetched decoded low ?_
+  intro X a v m _ _ saved env _ _ _ r ord now
+  suffices env.Computes (.bitOps (.countZeros .low w.embed (reg g) (.reg (.low (reg src))) .set))
+      {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} ⟨saved,v.mem,false⟩
+      (fun b u => Running X s {registers := [g]} _ {a with toIntRegs := b} {v with mem := u}) from
+    this r ord (congrArg Visible.toIntRegs now)
+  apply computes_tzcnt
+  dsimp only
+  rw [m.regs src source]
+  intro f df cf zf
+  refine ⟨_,?_,?_,f.sf,f.of,rfl⟩
+  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g _ _ _,zf,cf,rfl,rfl,
+      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system,df.trans m.forward⟩
+  refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+  intro _ r ne
+  simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
+
 end Rivet.Internal

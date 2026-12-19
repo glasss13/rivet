@@ -1,7 +1,7 @@
 module
 public import Rivet.Machine.Program
 import Rivet.Machine.Refinement
-public import Rivet.Machine.Trace
+public import Rivet.Machine.Calls
 public import Rivet.Laws.Files
 import X86Proof.Proofs.Adequate
 @[expose] public section
@@ -17,12 +17,14 @@ def updateFiles (fs : FileSystem) (e : Event interface) :=
   match e with
   | .reply _ (.syscall .read [.value fd, .output _, .value _] false) a =>
     if !isErrno a.result then fs.consume (fd.setWidth 32) a.result.toNat else fs
-  | _ => fs.put 1#32 ((bytesWritten 1#64 e).map BitVec.toFin)
+  | .reply _ (.syscall .write [.value fd, .input bytes, .value _] false) a =>
+    fs.put (fd.setWidth 32) ((if !isErrno a.result then bytes.take a.result.toNat else []).map BitVec.toFin)
+  | _ => fs
 
-def writeReply (fs : FileSystem) (count r : U64) : Prop :=
-  (isErrno r = false ∧ fs.writable 1#32 = true ∧ r ≤ count ∧ r ≤ 0x7ffff000#64 ∧
-    (count = 0#64 ∨ r ≠ 0#64) ∧ (fs.isPipe 1#32 = true → r = count)) ∨
-  (isErrno r = true ∧ syscallError r = true ∧ (fs.writable 1#32 = false → r = 0xfffffffffffffff7#64))
+def writeReply (fs : FileSystem) (fd : BitVec 32) (count r : U64) : Prop :=
+  (isErrno r = false ∧ fs.writable fd = true ∧ r ≤ count ∧ r ≤ 0x7ffff000#64 ∧
+    (count = 0#64 ∨ r ≠ 0#64) ∧ (fs.isPipe fd = true → r = count)) ∨
+  (isErrno r = true ∧ syscallError r = true ∧ (fs.writable fd = false → r = 0xfffffffffffffff7#64))
 
 def readReply (fs : FileSystem) (fd : BitVec 32) (count : U64) (a : SyscallReply) : Prop :=
   (isErrno a.result = false ∧ fs.readable fd = true ∧ a.result ≤ count ∧ a.result ≤ 0x7ffff000#64 ∧
@@ -34,7 +36,7 @@ def readReply (fs : FileSystem) (fd : BitVec 32) (count : U64) (a : SyscallReply
 
 def accepts (fs : FileSystem) : Event interface → Prop
   | .reply _ (.syscall .write [.value fd, .input _, .value count] false) a =>
-    fd = 1#64 → fs.writeReady 1#32 count.toNat → a.signal = none ∧ writeReply fs count a.result
+    fs.writeReady (fd.setWidth 32) count.toNat → a.signal = none ∧ writeReply fs (fd.setWidth 32) count a.result
   | .reply _ (.syscall .read [.value fd, .output _, .value count] false) a =>
     fs.readReady (fd.setWidth 32) count.toNat → a.signal = none ∧ readReply fs (fd.setWidth 32) count a
   | _ => True
@@ -56,19 +58,20 @@ theorem fileState {initial fs : FileSystem} {trace : Events}
   | event _ step ih =>
     cases step with
     | request | notice | sample =>
-      simp only [List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles,bytesWritten,
-        List.map_nil,FileSystem.put_nil] at *
+      simp only [List.foldl_append,List.foldl_cons,List.foldl_nil,updateFiles] at *
       all_goals first | exact ih | subst_vars; rfl
     | act no => contradiction
     | reply answer =>
       obtain ⟨rfl,_⟩ := answer
       simp only [List.foldl_append,List.foldl_cons,List.foldl_nil,ih]
 
+def _root_.Rivet.cpuFeatures : List X86.Feature := .bmi1 :: requiredFeatures
+
 structure Context where
   config : UserConfig
   footprint : Footprint
   initial : FileSystem
-  features : config.Supports requiredFeatures
+  features : config.Supports cpuFeatures
 
 def spec (exit : Exit) : TraceSpec interface := ⟨fun _ => True, exit, False⟩
 
