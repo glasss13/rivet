@@ -121,6 +121,17 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .reg g => operand (sz := sz) (.reg g)
       | .imm v => operand (sz := sz) (.imm v)
     return (``Contract.test, #[mkConst width,← gpr r,arg])
+  | .shift (.shift op sz (.inPlace (.reg (.low r))) (.imm n) .set) =>
+    let w ← match sz with
+      | .b32 => pure ``X86.Size32Up.b32
+      | .b64 => pure ``X86.Size32Up.b64
+      | _ => throwError unsupported
+    let kind ← match op with
+      | .shl => pure ``X86.Insn.PlainShift.shl
+      | .shr => pure ``X86.Insn.PlainShift.shr
+      | .sar => pure ``X86.Insn.PlainShift.sar
+      | _ => throwError unsupported
+    return (``Contract.shift, #[mkConst w, mkConst kind, ← gpr r, toExpr (n : BitVec 8)])
   | .arithmetic (.alu op sz (.inPlace (.reg (.low r) src)) .set) =>
     let w ← match sz with
       | .b32 => pure ``X86.Size32Up.b32

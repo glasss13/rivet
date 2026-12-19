@@ -132,17 +132,17 @@ theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes
     exact here
   next => contradiction
 
-theorem oneVisible {c : Changes} {t : MachineState}
+theorem oneOf {c : Changes} {P : MachineState → Prop}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
-    (low : p.toNat + bs.length ≤ 2 ^ 47) (frame : t.SameExcept s c)
+    (low : p.toNat + bs.length ≤ 2 ^ 47)
     (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
         let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
         Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
         Visible.computes env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
-          Matches X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
+          Running X s c P { a with toIntRegs := b } { v with mem := m }) : Reaches s c P := by
   constructor
   · intro X a v m
-    refine .step (Matches X t) ?_ (fun _ _ h => .done ⟨t,h,frame,rfl⟩)
+    refine .step (Running X s c P) ?_ (fun _ _ h => .done h)
     intro σ plan x goal next _
     refine .compute (m.fetch loc bytes decodes low) ?_
     intro f j saved env o eq restarts r ord now
@@ -151,6 +151,19 @@ theorem oneVisible {c : Changes} {t : MachineState}
   · intro code stop
     rw [loc] at stop
     contradiction
+
+theorem oneVisible {c : Changes} {t : MachineState}
+    (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
+    (low : p.toNat + bs.length ≤ 2 ^ 47) (frame : t.SameExcept s c)
+    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+        let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
+        Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
+        Visible.computes env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
+          Matches X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
+  refine oneOf loc bytes decodes low ?_
+  intro X a v m f j saved env o eq restarts r ord now
+  exact (exec m f j saved o eq restarts r ord now).mono fun _ _ _ ⟨same,b,kept,h⟩ =>
+    ⟨same,b,kept,t,h,frame,rfl⟩
 
 theorem one {c : Changes} {t : MachineState}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)

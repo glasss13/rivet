@@ -67,6 +67,89 @@ theorem Contract.alu (pc : BitVec 64) (w : Size32Up) (op : Insn.AluOp) (g : Rive
   exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
     by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
 
+attribute [rivet] Insn.ShiftOp.apply Insn.PlainShift.op Insn.ShiftOp.carry Insn.countBits Bits.sshiftRight
+
+@[rivet] theorem shiftCount (n : BitVec 8) (k : Nat) :
+    Bits.field n 0 k = (n.setWidth k).toNat := by
+  simp [Bits.field, Bits.slice, Bits.zext]
+
+@[rivet] def shiftOverflow {m} (op : Insn.PlainShift) (count : Nat) (x z : Bits m) (old free : Bool) :=
+  if count == 0 then old else if count == 1 then
+    match op with
+    | .sar => free
+    | _ => Bits.msb x != Bits.msb z
+  else free
+
+def shift (w : Size32Up) (op : Insn.PlainShift) (g : Rivet.Reg) (n : BitVec 8) : Instr :=
+  .shift (.shift op.op w.size (.inPlace (.reg (.low (reg g)))) (.imm n) .set)
+
+theorem computes_shift {w : Size32Up} {env : WpEnv} {a : IntRegs} {state : InstrState}
+    {op : Insn.PlainShift} {g : Rivet.Reg} {n : BitVec 8} {Q : IntRegs → Contents → Prop}
+    (k : let x := (a.gpr.get (reg g)).setWidth w.bits
+         let count := Bits.field n 0 (Insn.countBits w.size)
+         let z := op.op.apply x count
+         ∀ f : Flags, f.zf = (if count == 0 then a.flags.zf else z == 0#w.bits) →
+           f.cf = (if count == 0 then a.flags.cf else op.op.carry x z count) →
+           f.sf = (if count == 0 then a.flags.sf else Bits.msb z) →
+           f.of = shiftOverflow op count x z a.flags.of f.of →
+           Q {a.set (reg g) (z.setWidth 64) with flags := f} state.mem) :
+    env.Computes (shift w op g n) a state Q := by
+  rintro r _ rfl
+  change env.Runs (Insn.shiftWithFlags (.imm n) (Bits.field n 0 (Insn.countBits w.size))
+    (fun a => op.op.apply a (Bits.field n 0 (Insn.countBits w.size)))
+    (.inPlace (.reg (.low (reg g))) : Insn.Ndd (Insn.RegMem w.size) (Insn.RegMem w.size))
+    (fun a x => do
+      let count := Bits.field n 0 (Insn.countBits w.size)
+      Insn.FlagEffect.write (op.op.flags a x count (op.op.carry a x count) true
+        (← op.op.loose w.bits count)) .set)) r state _
+  generalize h : Bits.field n 0 (Insn.countBits w.size) = count at k ⊢
+  have small : (w.bits ≤ᵇ count) = false := by
+    rw [← h]
+    cases w <;> simp [Bits.field,Insn.countBits,Size32Up.size,Size32Up.bits, Size.bits,
+      Bool.eq_false_iff,leb_iff,Bits.toNat] <;> omega
+  cases count
+  · cases w <;> exact ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩
+  case succ i =>
+    cases op <;> simp only [Insn.PlainShift.op,Insn.ShiftOp.loose,small,Bool.false_and]
+    all_goals cases i <;> cases w
+    all_goals try refine ⟨trivial,fun loose _ => ?_⟩; cases loose
+    all_goals try refine ⟨trivial,fun free _ => ?_⟩; cases free
+    all_goals first
+      | exact ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩
+      | exact ⟨trivial, fun _ _ => ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩⟩
+      | exact ⟨trivial, fun _ _ => ⟨trivial,fun _ _ => ⟨rfl,_,rfl,k _ rfl rfl rfl rfl⟩⟩⟩
+
+theorem Contract.shift (pc : BitVec 64) (w : Size32Up) (op : Insn.PlainShift) (g : Rivet.Reg)
+    (n : BitVec 8) (s : MachineState) {bs : List Byte}
+    (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (Internal.shift w op g n)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (real : g ≠ .fsBase) :
+    let x := (s.registers g).setWidth w.bits
+    let count := Bits.field n 0 (Insn.countBits w.size)
+    let z := op.op.apply x count
+    Reaches s {registers := [g]} (fun t => ∃ free, t = { s.writeRegister g (z.setWidth 64) with
+      status := .running (pc + BitVec.ofNat 64 bs.length),
+      zeroFlag := if count == 0 then s.zeroFlag else z == 0#w.bits,
+      signFlag := if count == 0 then s.signFlag else Bits.msb z,
+      carryFlag := if count == 0 then s.carryFlag else op.op.carry x z count,
+      overflowFlag := shiftOverflow op count x z s.overflowFlag free }) := by
+  intro x count z
+  refine oneOf location fetched decoded low ?_
+  intro X a v m f j saved env o eq restarts r ord now
+  suffices env.Computes (Internal.shift w op g n) { a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length }
+      ⟨saved, v.mem, false⟩ (fun b u => Running X s {registers := [g]} _ {a with toIntRegs := b} {v with mem := u}) from
+    this r ord (congrArg Visible.toIntRegs now)
+  apply computes_shift
+  dsimp only
+  rw [m.regs g real,m.zf,m.cf,m.sf,m.ov]
+  intro fl zero carry sign overflow
+  refine ⟨_,?_,?_,fl.of,rfl⟩
+  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g (z.setWidth 64) _ _,zero,carry,sign,overflow,
+      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+  refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+  intro _ r ne
+  simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
+
 theorem subCarry (x y : U64) :
     (Insn.subFlags x y (x - y) defaultFlags).cf = decide (x < y) := by
   change BitVec.msb ((~~~x &&& y) ||| ((~~~x ||| y) &&& (x - y))) = _
