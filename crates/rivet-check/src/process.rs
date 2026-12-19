@@ -5,62 +5,31 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{libc, sys::ptrace, unistd::Pid};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     ffi::{CString, OsString},
     fs::{self, File},
-    io::ErrorKind::{NotADirectory, NotFound, PermissionDenied},
     os::unix::{ffi::OsStrExt, fs::FileExt},
     path::Path,
     process::{Command, Stdio},
 };
 
-#[derive(Serialize)]
-struct Bytes(#[serde(serialize_with = "native::hex")] Vec<u8>);
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Inputs {
-    stdin: Bytes,
-    pipe_stdout: bool,
-    named: Vec<(Bytes, Option<Bytes>)>,
+    pub stdin: Vec<u8>,
+    pub pipe_stdout: bool,
+    pub paths: Vec<OsString>,
 }
 
 impl Inputs {
-    pub fn snapshot(stdin: Vec<u8>, paths: &[OsString], pipe_stdout: bool) -> Result<Self> {
-        let mut named = Vec::new();
-        for path in paths {
-            let path = Path::new(path);
-            let snapshot = path.metadata().and_then(|meta| {
-                if !meta.is_file() {
-                    return Err(std::io::Error::other("expected a regular file"));
-                }
-                fs::read(path)
-            });
-            let bytes = match snapshot {
-                Ok(data) => Some(Bytes(data)),
-                Err(e) if matches!(e.kind(), NotFound | NotADirectory | PermissionDenied) => None,
-                Err(e) => {
-                    return Err(e).with_context(|| format!("snapshotting {}", path.display()));
-                }
-            };
-            named.push((Bytes(path.as_os_str().as_bytes().to_vec()), bytes));
-        }
-        Ok(Self {
-            stdin: Bytes(stdin),
-            pipe_stdout,
-            named,
-        })
-    }
-
     fn listed(&self, memory: &File, pointer: u64) -> bool {
         let mut buffer = [0; 4096];
-        self.named.iter().any(|(Bytes(name), _)| {
+        self.paths.iter().any(|path| {
+            let name = path.as_bytes();
             let n = name.len();
             n < buffer.len()
                 && memory.read_exact_at(&mut buffer[..=n], pointer).is_ok()
                 && buffer[n] == 0
-                && buffer[..n] == **name
+                && buffer[..n] == *name
         })
     }
 }
@@ -385,7 +354,7 @@ pub fn check(
         .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
         .collect::<Result<Vec<_>, _>>()?;
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
-    let mut child = TracedChild::start(&program, &args, &env, &inputs.stdin.0, inputs.pipe_stdout)
+    let mut child = TracedChild::start(&program, &args, &env, &inputs.stdin, inputs.pipe_stdout)
         .with_context(|| format!("starting {}", path.display()))?;
     // Starts models a launch without a vDSO, so libc must use syscalls.
     let stack = File::options()
@@ -435,7 +404,7 @@ pub fn check(
                 let [rax, _, _, rdx, rsi, rdi, _, _, _, r9, r10, ..] = snapshot.registers;
                 let allowed = bytes.starts_with(&[0x0f, 0x05])
                     && match rax {
-                        0 | 1 | 3 | 5 | 22 | 218 | 221 | 231 => true,
+                        0 | 1 | 3 | 5 | 22 | 24 | 39 | 60 | 186 | 218 | 221 | 231 => true,
                         2 => matches!(rsi as u32, 0 | 0x8000) && inputs.listed(&stack, rdi),
                         8 => rdx as u32 <= 2,
                         9 => {
@@ -468,7 +437,7 @@ pub fn check(
     })?;
     let tid = child.pid.as_raw() as u64;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, start_break, tid, &native, &maps, inputs)?;
+    let outcome = evaluate(model, &file, &mappings, start_break, tid, &native, &maps)?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
@@ -505,13 +474,11 @@ pub fn check(
     };
 
     let step = mismatch.step;
-    let [rax, ..] = native[step - 1].registers;
     let Status::Running { address } = native[step - 1].status else {
         unreachable!("tracing stops at the first state that is not running")
     };
     let instruction = exec_bytes(address)
         .map(|bytes| Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode());
-    let alone = mismatch.model.status == Status::Fault && native[step].status != Status::Fault;
     let (linux, model) = (
         serde_json::to_value(&native[step])?,
         serde_json::to_value(&mismatch.model)?,
@@ -531,16 +498,8 @@ pub fn check(
     if let Some(address) = mismatch.memory {
         differences.push_str(&format!("\n  memory: differs at {address:#x}"));
     }
-    Ok(Err(match instruction {
-        Some(instruction) if alone && instruction.mnemonic() == Mnemonic::Syscall => {
-            format!("UNSUPPORTED: step {step}: syscall {rax} at {address:#x}")
-        }
-        Some(instruction) if !mismatch.decoded => {
-            format!("UNSUPPORTED: step {step}: instruction `{instruction}` at {address:#x}")
-        }
-        _ => format!(
-            "MISMATCH: step {step} at {address:#x}{}{differences}",
-            instruction.map_or(String::new(), |instruction| format!(" (`{instruction}`)")),
-        ),
-    }))
+    Ok(Err(format!(
+        "MISMATCH: step {step} at {address:#x}{}{differences}",
+        instruction.map_or(String::new(), |instruction| format!(" (`{instruction}`)")),
+    )))
 }

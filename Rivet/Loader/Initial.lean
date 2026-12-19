@@ -27,6 +27,7 @@ def initialState (image : ProcessImage) (boot : Boot) (launch : Launch) (files :
   kernel := {
     access := fun p => pageAccess (image.pages.space.get (p.toNat / pageBytes))
     tid := ((image.state boot launch).task 0).tid
+    pid := (image.state boot launch).pid
     breakStart := BitVec.ofNat 64 (image.state boot launch).startBrk
     programBreak := BitVec.ofNat 64 (image.state boot launch).brk
     passes := launch.seccomp.Passes
@@ -42,7 +43,7 @@ theorem initialState.matches {config : UserConfig} {files : FileSystem}
       (visible image.regs) (image.machine boot launch).view := by
   have apart : image.pages.space.Apart := wf.spaceApart rfl
   refine ⟨⟨apart, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
-    fun _ => rfl,rfl,⟨rfl,rfl,rfl,fun _ => id,
+    fun _ => rfl,rfl,⟨rfl,rfl,rfl,rfl,fun _ => id,
       fun _ fd => ⟨ProcessImage.has fd.1 fd.2,ProcessImage.inherited _⟩⟩⟩
   · intro p ok
     change (pageAccess ((image.pages.get (p.toNat / pageBytes)).map _)).readable = true at ok

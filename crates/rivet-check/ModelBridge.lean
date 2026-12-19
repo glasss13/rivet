@@ -1,10 +1,10 @@
-module
-public import Rivet
-public import Reference
-public import Lean.Data.Json
-meta import Lean.Elab.Deriving.FromToJson
-
-@[expose] public section
+import Rivet
+import X86Run.Processor
+import X86Run.Run.Engine.Pick
+import X86User.Exec.Load
+import X86User.Exec.SystemRegs
+import Lean.Data.Json
+import Lean.Elab.Deriving.FromToJson
 open Rivet Lean
 
 instance : FromJson (BitVec width) where
@@ -38,16 +38,6 @@ inductive ObservedStatus where
   | signal (number : Int) (address : BitVec 64)
   deriving BEq, FromJson, ToJson
 
-def toObserved : ExecutionStatus → ObservedStatus
-  | .running address => .running address
-  | .exited code => .exited code
-  | .fault => .fault
-
-def ObservedStatus.toExecution : ObservedStatus → ExecutionStatus
-  | .running address => .running address
-  | .exited code => .exited code
-  | .fault | .signal .. => .fault
-
 instance : ToJson Segment where
   toJson segment := Json.mkObj [("vaddr", toJson segment.vaddr), ("memsz", toJson segment.memsz),
     ("offset", toJson segment.offset), ("filesz", toJson segment.filesz),
@@ -71,26 +61,20 @@ structure Snapshot where
   writes : Array (Nat × Nat)
   deriving BEq, FromJson, ToJson
 
-structure Inputs where
-  stdin : ByteArray
-  pipeStdout : Bool
-  named : Array (ByteArray × Option ByteArray)
-  deriving FromJson
-
 structure Request where
+  file : ByteArray
+  cpu : Array (Array Nat)
   mappings : Array Mapping
   startBreak : BitVec 64
   tid : BitVec 64
   start : Snapshot
   steps : Array Snapshot
   maps : Array (Nat × Array Mapping)
-  inputs : Inputs
   deriving FromJson
 
 structure Mismatch where
   step : Nat
   model : Snapshot
-  decoded : Bool
   memory : Option Nat := none
   deriving ToJson
 
@@ -102,155 +86,211 @@ structure Outcome where
 
 def registerOrder : Array Reg := #[.rax, .rbx, .rcx, .rdx, .rsi, .rdi, .rbp, .rsp,
   .r8, .r9, .r10, .r11, .r12, .r13, .r14, .r15, .fsBase]
-def xmmOrder : Array Xmm := #[.xmm0, .xmm1, .xmm2, .xmm3, .xmm4, .xmm5, .xmm6, .xmm7,
-  .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15]
 
-def snapshot (state : MachineState) (writes : Array (Nat × Nat)) : Snapshot where
-  registers := registerOrder.map fun register => (state.registers register).toNat
-  xmmRegisters := xmmOrder.map fun register =>
-    (Array.range 4).map fun index => (state.xmmRegisters register).toNat / 2^(32*index) % 2^32
-  signFlag := state.signFlag
-  zeroFlag := state.zeroFlag
-  carryFlag := state.carryFlag
-  overflowFlag := state.overflowFlag
-  status := toObserved state.status
+namespace Replay
+open X86 X86.User X86.User.Linux X86.User.Runner
+
+abbrev Machine := UserMachine interface State
+
+def os := kernel .any .alone
+
+def start (h : UserConfig) (q : _root_.Request) : Option Machine := do
+  let file : X86.User.File := ⟨q.file.size,fun i => (q.file[i]?.getD 0).toBitVec⟩
+  let elf ← Elf.parse file
+  let launch : Launch := {
+    path := [], args := [[]], env := [], stackLimit := 0x800000, auxv := [], blocked := 0,
+    ignored := 0, seccomp := fun _ _ => none, interpreter := .ofList [], fixedLayout := false,
+    descriptors := [0,1,2], lowestFds := true, fdLimit := none, refusals := [], keepsIds := false }
+  let boot := Host.boot ⟨h, Settings.usual 0, none⟩
+  let choices := LoaderChoices.mk 0 q.tid
+  let img := Load.processImage (Load.program boot launch choices file elf) none boot launch choices
+  let .running pc := q.start.status | none
+  guard (pc == img.regs.rip)
+  let reg (i : Nat) := BitVec.ofNat 64 q.start.registers[i]!
+  let gpr := (registerOrder.extract 0 16).zipIdx.foldl (fun t r =>
+    t.set (Rivet.Internal.reg r.1) (reg r.2)) img.regs.gpr
+  let vec := (Array.range 16).foldl (fun t i => t.set (.ofNat 5 i)
+    (.ofNat 512 (q.start.xmmRegisters[i]!.foldr (fun w n => w + 2^32*n) 0))) img.regs.vec
+  let regs := {img.regs with
+    gpr, vec, fs.base := reg 16,
+    flags := {img.regs.flags with
+      sf := q.start.signFlag, zf := q.start.zeroFlag,
+      cf := q.start.carryFlag, of := q.start.overflowFlag}}
+  let atAddr := fun a => q.mappings.find? fun m => m.base ≤ a && a < m.base + m.bytes.size
+  let pages : PageMap := .ofFn fun p => (atAddr (4096*p)).map fun m =>
+    ⟨p, m.access.readable, m.access.writable, m.access.executable, .normal⟩
+  let contents : Contents := .ofFn fun a => match atAddr a with
+    | some m => m.bytes[a - m.base]!.toBitVec
+    | none => 0#8
+  let stack ← atAddr (reg 7).toNat
+  -- The native trace does not include mmap_base. Infer it once from the first unhinted allocation.
+  let base := q.maps.findSome? fun (i,_) => do
+    let before ← (#[q.start] ++ q.steps)[i-1]?
+    let after ← q.steps[i-1]?
+    let r := BitVec.ofNat 64 after.registers[0]!
+    guard (before.registers[0]! == 9 && before.registers[5]! == 0 && !isErrno r)
+    return r.toNat / 4096 + pagesFor before.registers[4]!
+
+  return {img with
+    pages, contents, regs, mmapBase := base.getD img.mmapBase, brk := q.startBreak.toNat, stackLow := stack.base/4096,
+    stackTop := stack.base + stack.bytes.size}.machine boot launch
+
+def snapshot (u : UserRegs) (writes : Array (Nat × Nat)) : Snapshot where
+  registers := registerOrder.map fun g =>
+    (if g == .fsBase then u.fs.base else u.gpr.get (Rivet.Internal.reg g)).toNat
+  xmmRegisters := (Array.range 16).map fun i =>
+    (Array.range 4).map fun j => ((u.vec.get (.ofNat 5 i)).lane 32 j).toNat
+  signFlag := u.flags.sf
+  zeroFlag := u.flags.zf
+  carryFlag := u.flags.cf
+  overflowFlag := u.flags.of
+  status := .running u.rip
   writes
 
-@[inline] def Mapping.holds (mapping : Mapping) (address : BitVec 64) : Bool :=
-  mapping.base ≤ address.toNat && address.toNat < mapping.base + mapping.bytes.size
+def readAt (s : Machine) (addr : Nat) : X86.Byte :=
+  match s.kernel.pages.get (addr / 4096) with
+  | some page => s.mem.contents.get (page.frame * 4096 + addr % 4096)
+  | none => 0
 
-def machine (mappings : Array Mapping) (breakStart programBreak tid : BitVec 64) (observed : Snapshot)
-    (files : FileSystem) : MachineState where
-  registers register := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
-  xmmRegisters register := BitVec.ofNat 128
-    (observed.xmmRegisters[xmmOrder.toList.idxOf register]!.foldr (fun word value => word + 2^32 * value) 0)
-  signFlag := observed.signFlag
-  zeroFlag := observed.zeroFlag
-  carryFlag := observed.carryFlag
-  overflowFlag := observed.overflowFlag
-  -- A nonzero fill exposes missing zero-initialization in mmap.
-  memory address := mappings.foldl (init := Fin.ofNat 256 0xa5) fun byte mapping =>
-    if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
-  kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
-    if mapping.holds address then mapping.access else access, breakStart, programBreak, tid, fun _ => False, fun _ => False⟩
-  files
-  status := observed.status.toExecution
+partial def reply (s : Machine) (pins : Pins) (observed : Snapshot) (q : Linux.Request) : Option q.Reply := do
+  let r := BitVec.ofNat 64 observed.registers[0]!
+  let .syscall op args _ := q | return ← (SyscallReply.mk r [] none).answer q
+  let mut outputs := []
+  let mut buffers := pins.held.reverse.filter (·.buffer.kind == .write)
+  for arg in args do
+    if let .output n := arg then
+      let m := if isErrno r then 0 else if op == .read || op == .readv then min n r.toNat else n
+      let mut bytes := #[]
+      while bytes.size < m do
+        let pin :: rest := buffers | none
+        buffers := rest
+        for j in [:min pin.buffer.size (m - bytes.size)] do
+          let addr := pin.buffer.start.toNat + j
+          let b := match observed.writes.find? (·.1 == addr) with
+            | some (_,b) => BitVec.ofNat 8 b
+            | none => readAt s addr
+          bytes := bytes.push b
+      outputs := bytes.toList :: outputs
+  (SyscallReply.mk r outputs.reverse none).answer q
 
-inductive DecodeOutcome where
-  | ok
-  | noExec
-  | rejected
-  deriving BEq
+def oracle (h : UserConfig) (s : Machine) : Prog Regs → UserOracle
+  | .ask (.choice d) _ => ⟨0, (h.cfg.profile d).pick false, none, none⟩
+  | .ask (.fetch loc) _ => ⟨0, false, s.mem.fetched (.thread 0) loc, none⟩
+  | .ask (.load loc) _ | .ask (.rmw _ loc _) _ =>
+    ⟨(s.mem.contents.read (8 * loc.length) loc).toNat, false, none, none⟩
+  | .ask (.platform (.readMsr index)) _ => ⟨0, false, none, (h.fixedMsr index).map (·.value)⟩
+  | _ => ⟨0, false, none, none⟩
 
-def decodeOutcome (code : Code) (address : BitVec 64) : DecodeOutcome :=
-  let rec read : Nat → Nat → DecodeState → DecodeOutcome
-    | 0, _, _ => .rejected
-    | fuel+1, offset, state =>
-      match code (address + BitVec.ofNat 64 offset) with
-      | none => .noExec
-      | some byte =>
-        match feed state byte with
-        | .reject => .rejected
-        | .done _ => .ok
-        | .more next => read fuel (offset + 1) next
-  read 15 0 (.opcode {})
+def choose (s : Machine) (observed : Snapshot) : (c : KernelChoice) → c.Ans
+  | .verdict .. =>
+    let r := BitVec.ofNat 64 observed.registers[0]!
+    if isErrno r then .refuse (errnoOf r) else .allow (r.toNat / 4096)
+  | c => pick 0 s.kernel 0 1 c
 
--- Materialize writable bytes after each step to catch stray writes and bound the chain of memory updates.
-def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array (Nat × Nat) := Id.run do
-  let mut settled := #[]
-  let mut writes := #[]
-  for mapping in mappings do
-    let mut bytes := mapping.bytes
-    if mapping.access == .readWrite then
-      for offset in [:bytes.size] do
-        -- `BitVec.ofNat 64` would compute `2^64` afresh for each byte.
-        let byte := (memory (UInt64.ofNat (mapping.base + offset)).toBitVec).val.toUInt8
-        if byte != bytes[offset]! then
-          writes := writes.push (mapping.base + offset, byte.toNat)
-          bytes := bytes.set! offset byte
-    settled := settled.push { mapping with bytes }
-  return (settled, writes)
+def action (h : UserConfig) (s : Machine) (observed : Snapshot) :
+    UserMachineAction h.lastCore interface State :=
+  if !(s.mem.buffer.get (.thread 0)).isEmpty then .propagate 0 0 else
+  match s.threads.get 0 with
+  | .ready _ => .start 0 0 (h.systemRegs 0) .initial
+  | .running _ _ p => .execute 0 (oracle h s p)
+  | .inKernel pins _ => .kernel 0 {emptyOracle with
+      choice := fun c => some (choose s observed c)
+      reply := reply s pins observed}
+  | .absent => .stutter
 
-def differs (before after : Array Mapping) (state : MachineState) : Option Nat := Id.run do
-  for m in after do
-    for offset in [:m.bytes.size] do
-      let address := m.base + offset
-      let addr := (UInt64.ofNat address).toBitVec
-      if state.kernel.access addr != m.access || (state.memory addr).val.toUInt8 != m.bytes[offset]! then
-        return some address
-  for m in before do
-    for offset in [:m.bytes.size] do
-      let address := m.base + offset
-      let addr := (UInt64.ofNat address).toBitVec
-      if !after.any (·.holds addr) && state.kernel.access addr != .unmapped then
-        return some address
+structure Trace where
+  machine : Machine
+  stdout : Array Nat := #[]
+  stderr : Array Nat := #[]
+  touched : Option Loc := some []
+
+partial def advance (h : UserConfig) (observed : Snapshot) (t : Trace) : Option Trace := do
+  let s := t.machine
+  let ((_,e),m) ← User.Interp.next x86Isa h os s (action h s observed)
+  -- PTRACE_SINGLESTEP sets TF during SYSCALL, which saves it in R11.
+  let m := match s.threads.get 0, m.threads.get 0 with
+    | .inKernel .., .ready u =>
+      m.setThread 0 (.ready {u with gpr := u.gpr.set .r11 (u.gpr.get .r11 ||| 0x100#64)})
+    | _, _ => m
+  let add := fun (fd : U64) (bytes : Array Nat) =>
+    match e with
+    | none => bytes
+    | some event => bytes ++ ((bytesWritten fd event).map BitVec.toNat).toArray
+  let touched := match s.threads.get 0 with
+    | .inKernel .. => none
+    | .running _ _ (.ask (.store _ data) _) => t.touched.map (data.loc ++ ·)
+    | .running _ _ (.ask (.rmw _ loc _) _) => t.touched.map (loc ++ ·)
+    | _ => t.touched
+  let t := Trace.mk m (add 1 t.stdout) (add 2 t.stderr) touched
+  if m.status.isSome then return t
+  match m.threads.get 0 with
+  | .ready _ => if (m.mem.buffer.get (.thread 0)).isEmpty then return t
+                else advance h observed t
+  | .absent => none
+  | _ => advance h observed t
+
+def updated (s : Machine) (touched : Option Loc) (maps : Array _root_.Mapping) :
+    Array _root_.Mapping × Array (Nat × Nat) := Id.run do
+  let mut after := #[]
+  let mut changes := #[]
+  for m in maps do
+    let mut bytes := m.bytes
+    if m.access == .readWrite then
+      for p in [:pagesFor bytes.size] do
+        let some page := s.kernel.pages.get (m.base / 4096 + p) | continue
+        if touched.any (fun loc => !loc.any (· / 4096 == page.frame)) then continue
+        for j in [:min 4096 (bytes.size - p*4096)] do
+          let offset := p*4096+j
+          let b := (s.mem.contents.get (page.frame*4096+j)).toNat.toUInt8
+          if bytes[offset]! != b then
+            changes := changes.push (m.base + offset, b.toNat)
+            bytes := bytes.set! offset b
+    after := after.push {m with bytes}
+  return (after, changes)
+
+def differs (s : Machine) (before after : Array _root_.Mapping) : Option Nat := Id.run do
   for m in before ++ after do
-    for address in #[m.base - 4096, m.base + m.bytes.size] do
-      let addr := (UInt64.ofNat address).toBitVec
-      if !after.any (·.holds addr) && state.kernel.access addr != .unmapped then
-        return some address
+    for p in [:pagesFor m.bytes.size] do
+      let addr := m.base + p * 4096
+      let seen := after.find? fun b => b.base ≤ addr && addr < b.base + b.bytes.size
+      let access := (seen.map (·.access)).getD .unmapped
+      if Rivet.pageAccess (s.kernel.space.get (addr / 4096)) != access then return some addr
+  for m in after do
+    if m.access.readable then
+      for i in [:m.bytes.size] do
+        if (readAt s (m.base + i)).toNat.toUInt8 != m.bytes[i]! then return some (m.base + i)
   return none
 
-def evaluate (request : Request) : Outcome := Id.run do
-  let mut mappings := request.mappings
-  let bytes (data : ByteArray) := data.toList.map fun byte => Fin.ofNat 256 byte.toNat
-  let named := request.inputs.named.filterMap fun (name, data) => data.map fun d => (bytes name, bytes d)
-  let stdio := #[bytes request.inputs.stdin, [], []]
-  let contents := stdio ++ named.map Prod.snd
-  let files : FileSystem := {
-    nextId := contents.size
-    names := fun path => (named.findIdx? (·.1 == path)).map (· + stdio.size)
-    contents := fun id =>
-      if id = 1 && request.inputs.pipeStdout then .stream [] [] else .regular (contents[id]?.getD [])
-    descriptors := fun fd =>
-      if fd < 3#32 then
-        let mode : AccessMode := if fd = 0#32 then .readOnly
-          else if fd = 1#32 && request.inputs.pipeStdout then .writeOnly else .readWrite
-        some ⟨fd.toNat, 0, mode⟩
-      else none
-    name_lt := by
-      intro path id h
-      obtain ⟨index, eq, rfl⟩ := Option.map_eq_some_iff.mp h
-      rw [Array.size_append, Array.size_map, Nat.add_comm index]
-      exact Nat.add_lt_add_left (Array.findIdx?_eq_some_iff_findIdx_eq.mp eq).1 _
-    descriptor_lt := by
-      intro fd d h
-      split at h
-      · next lt =>
-        cases h
-        rw [Array.size_append]
-        exact Nat.lt_of_lt_of_le (show fd.toNat < 3 from lt) (Nat.le_add_right stdio.size _)
-      · contradiction }
-  let mut current := machine mappings request.startBreak request.startBreak request.tid request.start files
-  let mut mismatch := none
-  for observed in request.steps, index in [1:request.steps.size + 1] do
-    let outcome := match current.status with
-      | .running address => decodeOutcome current.code address
-      | _ => .ok
-    -- Linux's values stand in for what the instruction leaves undefined.
-    let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
-    let bytes (address : BitVec 64) := match observed.writes.find? (·.1 == address.toNat) with
-      | some (_, byte) => Fin.ofNat 256 byte
-      | none => current.memory address
-    let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.carryFlag,
-      observed.overflowFlag, linux .rcx, linux .r11, linux .rax, bytes⟩
-    let (settled, writes, memory) := match request.maps.find? (·.1 == index) with
-      | some (_, after) => (after, #[], differs mappings after next)
+def evaluate (q : _root_.Request) : Except String _root_.Outcome := do
+  let cpu := cpuOf (processor q.cpu)
+  unless supported cpu do throw "Rattle does not cover this CPUID configuration"
+  let h := hostOf cpu
+  let some initial := start h q | throw "Rattle could not initialize this ELF and trace"
+  let mut t : Trace := {machine := initial}
+  let mut maps := q.mappings
+  let mut mismatch : Option Mismatch := none
+  let mut previous := q.start
+  for observed in q.steps, index in [1:q.steps.size+1] do
+    let some next := advance h observed {t with touched := some []} | throw s!"no Rattle transition at native instruction {index}"
+    t := next
+    let m := t.machine
+    let (updatedMaps,writes,memory) := match q.maps.find? (·.1 == index) with
+      | some (_,after) => (after,#[],differs m maps after)
       | none =>
-        let (settled, writes) := settle mappings next.memory
-        (settled, writes, none)
-    let model := snapshot next writes
-    if outcome == .rejected || model != observed || memory.isSome then
-      mismatch := some { step := index, model, decoded := outcome != .rejected, memory }
+        let (after,writes) := updated m t.touched maps
+        (after,writes,none)
+    let model ← match m.status, m.threads.get 0 with
+      | some (.exited code), _ => pure {previous with status := .exited code, writes}
+      | some (.killed _), _ => pure {previous with status := .fault, writes}
+      | none, .ready u => pure (snapshot u writes)
+      | _, _ => throw "unsupported native trace boundary"
+    if model != observed || memory.isSome then
+      mismatch := some ⟨index,model,memory⟩
       break
-    mappings := settled
-    current := machine mappings next.kernel.breakStart next.kernel.programBreak next.kernel.tid model next.files
-  let contents : File → List Nat
-    | .pipe .. => []
-    | .regular bytes | .stream _ bytes => bytes.map (·.val)
-  return { mismatch
-           stdout := contents (current.files.contents 1)
-           stderr := contents (current.files.contents 2) }
+    previous := model
+    maps := updatedMaps
+  return ⟨mismatch,t.stdout.toList,t.stderr.toList⟩
+end Replay
 
 def layout (file : ByteArray) : Option Layout :=
   Exe.layout {
@@ -262,5 +302,5 @@ def main : List String → IO Unit
   | [path] => do IO.println (toJson (layout (← IO.FS.readBinFile path))).compress
   | _ => do
     match Json.parse (← (← IO.getStdin).getLine) >>= fromJson? with
-    | .ok request => IO.println (toJson (evaluate request)).compress
+    | .ok request => IO.println (toJson (← IO.ofExcept (Replay.evaluate request))).compress
     | .error message => throw (IO.userError s!"invalid model request: {message}")

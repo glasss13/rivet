@@ -68,10 +68,18 @@ preconditions on every valid `initialState`, then derive the exit code and
 file contents from the block’s postcondition. `initialState.segment` gives
 permissions and bytes for fixed-address ELF segments. See [Retry](tests/Retry.lean).
 
-The model runs one thread. `outputWorld` permits short writes and errors on
-stdout, excluding zero returns and signals. Current syscall rules cover
-nonempty stdout `write`, `ARCH_SET_FS` and `exit_group`.
-An instruction without a rule stops `rivet_step`.
+The block rules cover one thread. `outputWorld` tracks stdout and assumes
+replies to `write` return a nonzero count or an error without a signal.
+An interrupted write can return `EINTR`.
+
+`rivet_step` looks up `Rivet.Syscall.<name>` using Rattle’s Linux syscall
+table. See [Syscalls](Rivet/Laws/Syscalls.lean) for the checked rules and
+`Syscall.prove` for adding a rule in your proof. The kernel checks the rule
+against Rattle’s dispatcher. Missing rules stop automation.
+
+`rivet-check` replays one native trace with Rattle’s executable interpreter.
+The trace supplies external replies and choices such as mapping addresses.
+It checks the resulting registers, memory changes, output and exit status.
 
 ## What Rivet can see
 

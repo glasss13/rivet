@@ -11,4 +11,5 @@ name = "model"
 root = "ModelBridge"
 
 [[lean_lib]]
-name = "Reference"
+name = "X86Run"
+globs = ["X86Run.+"]

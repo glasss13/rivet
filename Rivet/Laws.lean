@@ -1,6 +1,5 @@
 module
 public import Rivet.Laws.SimpSet
-public import Rivet.Laws.Operands
 public import Rivet.Laws.Spelling
 public import Rivet.Laws.Arithmetic
 public import Rivet.Laws.Memory

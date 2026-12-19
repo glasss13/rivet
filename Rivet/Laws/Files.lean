@@ -21,12 +21,12 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
     rw [List.length_take] at this
     rwa [List.take_of_length_le (by omega)] at h
 
-attribute [rivet] syscallError List.length_nil List.length_cons
+attribute [rivet] List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
   FileSystem.isPipe
-  FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFcntl FileSystem.matchesStat
+  FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFcntl
   Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
-  List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
+  List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none
 
 attribute [rivet low] FileSystem.distinctRegular.eq_def FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
 

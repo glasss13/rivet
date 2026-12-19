@@ -7,6 +7,8 @@ open X86 X86.User X86.User.Linux X86.User.WpEnv
 set_option maxHeartbeats 1000000
 set_option maxRecDepth 4096
 
+attribute [rivet] Condition.holds ExecutionStatus.running.injEq ExecutionStatus.exited.injEq
+
 theorem distinct {r g : Rivet.Reg} : reg r = reg g ↔ r = g := by
   cases r <;> cases g <;> decide
 
@@ -275,7 +277,7 @@ theorem writeLow {s : MachineState} {X v} (flat : Flat X s v) {p : BitVec 64}
 
 theorem writeKept {s : MachineState} {p : BitVec 64}
     (per : permits s.kernel Access.writable p 8) (val : U64) :
-    (s.writeMemory p .qword val).SameExcept s {memory := [Rivet.Internal.Region.written p 8]} := by
+    (s.writeMemory p val).SameExcept s {memory := [Rivet.Internal.Region.written p 8]} := by
   obtain ⟨fits, allowed⟩ := Rivet.Internal.permits_iff.mp per
   refine ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, ?_, fun _ _ => rfl, fun _ _ => rfl, ?_⟩
   · intro _ q away
@@ -301,7 +303,7 @@ theorem Contract.store (pc : BitVec 64) (base source : Rivet.Reg) (d : Displacem
     (writable : permits s.kernel Access.writable (d.pointer s base) 8) :
     let p := d.pointer s base
     Reaches s {memory := [Rivet.Internal.Region.written p 8]}
-      (· = { s.writeMemory p .qword (s.registers source) with
+      (· = { s.writeMemory p (s.registers source) with
         status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
   intro p
   have kept := writeKept writable (s.registers source)
@@ -451,7 +453,7 @@ theorem Contract.push (pc : BitVec 64) (src : Input) (s : MachineState)
     (writable : permits s.kernel Access.writable (s.registers .rsp - 8#64) 8) :
     let p := s.registers .rsp - 8#64
     Reaches s {registers := [.rsp], memory := [Rivet.Internal.Region.written p 8]}
-      (· = { (s.writeMemory p .qword (src.read s.registers)).writeRegister .rsp p with
+      (· = { (s.writeMemory p (src.read s.registers)).writeRegister .rsp p with
         status := .running (pc + BitVec.ofNat 64 bs.length) }) := by
   intro p
   have kept := writeKept writable (src.read s.registers)
@@ -475,7 +477,7 @@ theorem Contract.call (pc : BitVec 64) (d : BitVec 64) (s : MachineState)
     (writable : permits s.kernel Access.writable (s.registers .rsp - 8#64) 8) :
     let p := s.registers .rsp - 8#64
     Reaches s {registers := [.rsp], memory := [Rivet.Internal.Region.written p 8]}
-      (· = { (s.writeMemory p .qword (pc + BitVec.ofNat 64 bs.length)).writeRegister .rsp p with
+      (· = { (s.writeMemory p (pc + BitVec.ofNat 64 bs.length)).writeRegister .rsp p with
         status := .running (pc + BitVec.ofNat 64 bs.length + d) }) := by
   intro p
   have kept := writeKept writable (pc + BitVec.ofNat 64 bs.length)

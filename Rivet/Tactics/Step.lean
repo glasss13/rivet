@@ -2,6 +2,7 @@ module
 public import Rivet.Laws.Integer
 public import Rivet.Laws.Syscalls
 public meta import X86.Encode.Portable
+public meta import X86User.Abi.Sysno
 public meta import Rivet.Interpreter.Syntax
 public import Rivet.Laws.Spelling
 public import Rivet.Tactics.Fetch
@@ -57,9 +58,6 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   | #[(_, message)] => throwError message
   | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 
-meta def syscalls : List (Nat × String × Name) :=
-  [(1, "write", ``Contract.sysWrite), (158, "arch_prctl", ``Contract.setFS), (231, "exit_group", ``Contract.sysExitGroup)]
-
 meta def branches : List (Name × String × Name × Name) :=
   [(``Contract.jcc, "a conditional jump", `taken, `fallthrough)]
 
@@ -67,13 +65,15 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     MetaM (Name × Array Expr) := do
   if let .far .syscall := op then
     let at_ := m!"rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`"
-    let modeled := MessageData.joinSep (syscalls.map fun (number, call, _) => m!"`{call}`, {number}") ", "
     let number ← scope.walk (mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rax))
     let some ⟨_, value⟩ ← getBitVecValue? number.expr
-      | throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
-          Rivet has step rules for {modeled}."
-    let some (_, _, contract) := syscalls.find? (·.1 == value.toNat)
-      | throwError "{at_}, and `rax` is {value.toNat}: a syscall without a step rule. Rivet has step rules for {modeled}."
+      | throwError "{at_}, and the syscall number in `rax` is unknown{indentExpr number.expr}"
+    let some call := X86.User.Sysno.decode (value.toNat % 2^32)
+      | throwError "{at_}, and Rattle does not assign syscall {value.toNat}"
+    let info ← getConstInfoInduct ``X86.User.Sysno
+    let contract := Name.str `Rivet.Syscall (info.ctors[call.ctorIdx]!.getString!)
+    unless (← getEnv).contains contract do
+      throwError "{at_}, and syscall {value.toNat} needs a proved `{contract}` rule"
     return (contract, #[])
   let unsupported := m!"rivet_step: no checked rule for {raw} at 0x{Fetch.hex pc}"
   let gpr : X86.Gpr → MetaM Expr

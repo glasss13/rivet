@@ -58,6 +58,7 @@ structure Kernel where
   breakStart : BitVec 64 := 0#64
   programBreak : BitVec 64 := 0#64
   tid : BitVec 64 := 1#64
+  pid : BitVec 64 := tid
   passes : X86.User.Sysno → Prop := fun _ => False
   inherited : Nat → Prop := fun _ => False
 

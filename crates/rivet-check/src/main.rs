@@ -24,7 +24,7 @@ enum Stdout {
 }
 
 #[derive(Parser)]
-#[command(about = "Compare the retired Rivet interpreter with native x86-64 execution")]
+#[command(about = "Compare the Rattle x86 and Linux model with native x86-64 execution")]
 struct Arguments {
     #[arg(long, default_value_t = 10_000)]
     max_steps: usize,
@@ -34,7 +34,7 @@ struct Arguments {
     /// Capture the program's stdout in a regular file or through a pipe.
     #[arg(long, value_enum, default_value = "file")]
     stdout: Stdout,
-    /// Snapshot an exact path for read-only open. Repeat for each regular file or unavailable path.
+    /// Allow read-only open of this exact path. Repeat for each file.
     #[arg(long, value_name = "PATH")]
     file: Vec<OsString>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.
@@ -45,20 +45,21 @@ struct Arguments {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Request<'a> {
+    #[serde(serialize_with = "native::hex")]
+    file: &'a [u8],
+    cpu: Vec<[u32; 4]>,
     mappings: &'a [Mapping],
     start_break: u64,
     tid: u64,
     start: &'a Snapshot,
     steps: &'a [Snapshot],
     maps: &'a [(usize, Vec<Mapping>)],
-    inputs: &'a process::Inputs,
 }
 
 #[derive(Deserialize)]
 struct Mismatch {
     step: usize,
     model: Snapshot,
-    decoded: bool,
     memory: Option<u64>,
 }
 
@@ -71,21 +72,35 @@ struct Outcome {
 
 fn evaluate(
     model: &Path,
+    file: &[u8],
     mappings: &[Mapping],
     start_break: u64,
     tid: u64,
     native: &[Snapshot],
     maps: &[(usize, Vec<Mapping>)],
-    inputs: &process::Inputs,
 ) -> Result<Outcome> {
+    let mut cpu = Vec::new();
+    for base in [0u32, 0x8000_0000] {
+        let last = std::arch::x86_64::__cpuid(base).eax;
+        for leaf in base..=base + 255 {
+            if leaf > last {
+                break;
+            }
+            for subleaf in (0..32).chain([255]) {
+                let r = std::arch::x86_64::__cpuid_count(leaf, subleaf);
+                cpu.push([r.eax, r.ebx, r.ecx, r.edx]);
+            }
+        }
+    }
     let request = Request {
+        file,
+        cpu,
         mappings,
         start_break,
         tid,
         start: &native[0],
         steps: &native[1..],
         maps,
-        inputs,
     };
     let job = Exec::cmd(model)
         .stdin(serde_json::to_vec(&request)?)
@@ -94,7 +109,6 @@ fn evaluate(
         .with_context(|| format!("starting Lean model {}", model.display()))?;
 
     let process = job.processes[0].clone();
-    // The model reads back every writable byte after every step.
     let deadline = Duration::from_secs(5) + Duration::from_millis(10) * native.len() as u32;
     let capture = job.capture_timeout(deadline);
     if capture.is_err() {
@@ -130,7 +144,16 @@ fn run(args: Arguments) -> Result<u8> {
             .read_to_end(&mut stdin)
             .context("reading standard input")?;
     }
-    let inputs = process::Inputs::snapshot(stdin, &args.file, args.stdout == Stdout::Pipe)?;
+    for path in &args.file {
+        if let Ok(metadata) = std::fs::metadata(path) {
+            ensure!(metadata.is_file(), "expected a regular file: {path:?}");
+        }
+    }
+    let inputs = process::Inputs {
+        stdin,
+        paths: args.file,
+        pipe_stdout: args.stdout == Stdout::Pipe,
+    };
     let (program, program_args) = args.command.split_first().unwrap();
     Ok(
         match process::check(

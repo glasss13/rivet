@@ -17,13 +17,13 @@ def updateFiles (fs : FileSystem) (e : Event interface) :=
   fs.put 1#32 ((bytesWritten 1#64 e).map BitVec.toFin)
 
 def progress : Event interface → Prop
-  | .reply _ (.syscall _ _ _) a => a.result ≠ 0#64 ∧ a.signal = none
-  | _ => False
+  | .reply _ (.syscall .write _ _) a => a.result ≠ 0#64 ∧ a.signal = none
+  | _ => True
 
 def _root_.Rivet.outputWorld (initial : FileSystem) : World interface FileSystem :=
   .ofReplies initial
     (fun fs i q a next => next = updateFiles fs (.reply i q a) ∧ progress (.reply i q a))
-    (transfers writeCalls 1#64)
+    (fun _ => true)
 
 structure Context where
   config : UserConfig

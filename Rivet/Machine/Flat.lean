@@ -47,6 +47,7 @@ def xmmIndex (r : Xmm) := BitVec.ofNat 5 r.ctorIdx
 
 structure System (kernel : Rivet.Kernel) (state : State) : Prop where
   tid : kernel.tid = (state.task 0).tid
+  pid : kernel.pid = state.pid
   low : kernel.breakStart = BitVec.ofNat 64 state.startBrk
   brk : kernel.programBreak = BitVec.ofNat 64 state.brk
   passes : ∀ call, kernel.passes call → (state.task 0).seccomp.Passes call
@@ -107,7 +108,7 @@ theorem Flat.word (h : Flat X s v) (per : permits s.kernel (access k) p 8) :
   exact h.bytes per
 
 theorem Flat.write (h : Flat X s v) (per : permits s.kernel Access.writable p 8) (val : U64) :
-    Flat X (s.writeMemory p .qword val) {v with mem := v.kernel.space.store v.mem p.toNat val.toBytes} := by
+    Flat X (s.writeMemory p val) {v with mem := v.kernel.space.store v.mem p.toNat val.toBytes} := by
   refine ⟨h.apart, h.low, ?_⟩
   intro k q ok
   change access k (s.kernel.access q) = true at ok

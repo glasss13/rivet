@@ -1,6 +1,5 @@
 module
 public import Rivet.Machine.Flat
-public import Rivet.Laws.Operands
 public import X86.Encode.Portable
 import X86.Proofs.Encode.RoundTrip
 @[expose] public section
