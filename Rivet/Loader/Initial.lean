@@ -1,0 +1,88 @@
+module
+public import Rivet.Machine.Start
+public import Rivet.Machine.Flat
+@[expose] public section
+namespace Rivet
+open X86 X86.User X86.User.Linux Internal
+
+def pageAccess : Option Mapping → Rivet.Access
+  | none => .unmapped
+  | some m =>
+    if !m.readable then .protNone
+    else if m.writable then .readWrite
+    else if m.executable then .readExec
+    else .readOnly
+
+def initialState (image : ProcessImage) (boot : Boot) (launch : Launch) (files : FileSystem) :
+    MachineState where
+  registers g := if g = .fsBase then image.regs.fs.base else image.regs.gpr.get (reg g)
+  xmmRegisters g := (image.regs.vec.get (xmmIndex g)).zext 128
+  signFlag := image.regs.flags.sf
+  zeroFlag := image.regs.flags.zf
+  carryFlag := image.regs.flags.cf
+  overflowFlag := image.regs.flags.of
+  memory p :=
+    let frame := ((image.pages.space.get (p.toNat / pageBytes)).map (·.frame)).getD 0
+    (image.contents.get (frame * pageBytes + p.toNat % pageBytes)).toFin
+  kernel := {
+    access := fun p => pageAccess (image.pages.space.get (p.toNat / pageBytes))
+    tid := ((image.state boot launch).task 0).tid
+    breakStart := BitVec.ofNat 64 (image.state boot launch).startBrk
+    programBreak := BitVec.ofNat 64 (image.state boot launch).brk
+    passes := launch.seccomp.Passes
+    inherited := fun fd => fd ∈ launch.descriptors ∧ fd < 2 ^ 31 }
+  files
+  status := .running image.regs.rip
+
+variable {image : ProcessImage} {boot : Boot} {launch : Launch} {file : X86.User.File}
+
+theorem initialState.matches {config : UserConfig} {files : FileSystem}
+    (l : image.Valid boot file launch) (wf : WellFormed (image.machine boot launch))
+    :
+    Matches ⟨config,image.pages.space.footprint,files⟩ (initialState image boot launch files)
+      (visible image.regs) (image.machine boot launch).view := by
+  have apart : image.pages.space.Apart := wf.spaceApart rfl
+  refine ⟨⟨apart, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
+    fun _ => rfl,rfl,⟨rfl,rfl,rfl,fun _ => id,
+      fun _ fd => ⟨ProcessImage.has fd.1 fd.2,ProcessImage.inherited _⟩⟩⟩
+  · intro p ok
+    change (pageAccess ((image.pages.get (p.toNat / pageBytes)).map _)).readable = true at ok
+    cases e : image.pages.get (p.toNat / pageBytes) with
+    | none => simp [e,pageAccess,Access.readable] at ok
+    | some m =>
+      have := l.low _ (Option.isSome_iff_exists.mpr ⟨m,e⟩)
+      unfold pageBytes userPages at this
+      omega
+  intro k p ok
+  change access k (pageAccess (image.pages.space.get (p.toNat / pageBytes))) = true at ok
+  cases e : image.pages.space.get (p.toNat / pageBytes) with
+  | none => rw [e] at ok; cases k <;> contradiction
+  | some m =>
+    rw [e] at ok
+    have allow : m.allows k = true ∧ (k = .execute → m.writable = false) := by
+      rcases m with ⟨f,_|_,_|_,_|_,linger⟩ <;> cases k <;>
+        simp [pageAccess,Mapping.allows,access,Access.readable,Access.writable,Access.executable] at ok ⊢
+    have lookup := AddressSpace.address_allowed e allow.1
+    refine ⟨_, lookup, ?_, ?_⟩
+    · simp only [initialState,e,Option.map_some,Option.getD_some]; rfl
+    cases k with
+    | read => trivial
+    | write => exact AddressSpace.allows_write lookup
+    | execute =>
+      exact AddressSpace.allows_execute apart lookup
+        (AddressSpace.address_refused e (allow.2 rfl))
+    | _ => contradiction
+
+theorem initialState.segment (l : image.Valid boot file launch)
+    (files : FileSystem) {g : Elf.Segment} (member : g ∈ image.program.elf.segments)
+    (p : BitVec 64) (contains : g.contains p.toNat) (fixed : image.program.base = 0) :
+    let s := initialState image boot launch files
+    s.kernel.access p = pageAccess (some ⟨0,g.readable,g.writable,g.executable,none⟩) ∧
+      s.memory p = (g.byte file p.toNat).toFin := by
+  obtain ⟨frame,mapped,held,_⟩ := l.segments g p.toNat member contains
+  rw [fixed, Nat.zero_add] at mapped held
+  rw [l.parsed.1] at held
+  simp only [initialState,PageMap.space,Table.get_ofFn,mapped,Option.map_some,Option.getD_some]
+  exact ⟨rfl,congrArg BitVec.toFin held⟩
+
+end Rivet

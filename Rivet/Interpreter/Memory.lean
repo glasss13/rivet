@@ -1,4 +1,5 @@
 module
+public import X86Proof.Output
 public import Rivet.Interpreter.Syntax
 @[expose] public section
 namespace Rivet
@@ -57,6 +58,8 @@ structure Kernel where
   breakStart : BitVec 64 := 0#64
   programBreak : BitVec 64 := 0#64
   tid : BitVec 64 := 1#64
+  passes : X86.User.Sysno → Prop := fun _ => False
+  inherited : Nat → Prop := fun _ => False
 
 def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) : Kernel :=
   { kernel with access := fun address =>

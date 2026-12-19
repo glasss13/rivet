@@ -12,7 +12,7 @@ open Lean Meta Elab Tactic
 namespace Step
 
 -- Record the instruction responsible for a store so diagnostics can name it.
-inductive StoredBy (memory : Memory) (address : Nat) (operation : Op) : Prop
+inductive StoredBy (memory : Memory) (address : Nat) (operation : List (BitVec 8)) : Prop
   | intro
 
 end Step

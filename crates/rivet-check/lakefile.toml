@@ -9,3 +9,6 @@ path = "../.."
 [[lean_exe]]
 name = "model"
 root = "ModelBridge"
+
+[[lean_lib]]
+name = "Reference"

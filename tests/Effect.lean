@@ -77,8 +77,8 @@ example : Block (down.at 0x3000) (countdown.endingAt 0x3005) := by
 def push := Code.ofBytes 0x4000 [0x53]
 
 abbrev save (stack : Region) : Effect where
-  requires s := s.kernel.Writable stack ∧ stack.Has (s.registers .rsp - 8#64) 8
-  changes s h := { registers := [.rsp], memory := [stack.at (s.registers .rsp - 8#64) 8 h.2] }
+  requires s := s.kernel.Writable stack ∧ stack.Has (s.registers .rsp - 8#64) 8 ∧ (s.registers .rsp - 8#64).toNat % 8 = 0
+  changes s h := { registers := [.rsp], memory := [stack.at (s.registers .rsp - 8#64) 8 h.2.1] }
   ensures s t := t.registers .rsp = s.registers .rsp - 8#64 ∧
     readLittleEndian t.memory (t.registers .rsp) 8 = s.registers .rbx
 

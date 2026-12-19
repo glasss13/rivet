@@ -1,5 +1,6 @@
 module
 public import Rivet
+public import Reference
 public import Lean.Data.Json
 meta import Lean.Elab.Deriving.FromToJson
 
@@ -131,7 +132,7 @@ def machine (mappings : Array Mapping) (breakStart programBreak tid : BitVec 64)
   memory address := mappings.foldl (init := Fin.ofNat 256 0xa5) fun byte mapping =>
     if mapping.holds address then Fin.ofNat 256 mapping.bytes[address.toNat - mapping.base]!.toNat else byte
   kernel := ⟨fun address => mappings.foldl (init := .unmapped) fun access mapping =>
-    if mapping.holds address then mapping.access else access, breakStart, programBreak, tid⟩
+    if mapping.holds address then mapping.access else access, breakStart, programBreak, tid, fun _ => False, fun _ => False⟩
   files
   status := observed.status.toExecution
 

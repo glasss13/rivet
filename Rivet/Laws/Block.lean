@@ -1,75 +1,48 @@
 module
-public import Rivet.Interpreter.Machine
-public import Rivet.Laws.Code
-public import Rivet.Laws.Memory
+public import Rivet.Machine.Flat
 public import Rivet.Laws.Operands
-public import Rivet.Laws.Changes
-import all Rivet.Interpreter.Machine
+public import X86.Encode.Portable
+import X86.Proofs.Encode.RoundTrip
 @[expose] public section
 namespace Rivet
+open X86 X86.User X86.User.Linux X86.User.WpEnv
+namespace Internal
 
-@[simp] private theorem ArbitraryChoices.drop_zero (choices : ArbitraryChoices) : choices.drop 0 = choices := by
-  funext index
-  simp [drop]
+def Running (X : Context) (s : MachineState) (c : Changes) (Q : MachineState → Prop) : Continue :=
+  fun b w => ∃ t, Matches X t b w ∧ t.SameExcept s c ∧ Q t
 
-@[simp] private theorem ArbitraryChoices.drop_drop (choices : ArbitraryChoices) (first second : Nat) :
-    (choices.drop first).drop second = choices.drop (first + second) := by
-  funext index
-  simp [drop, Nat.add_assoc]
+def Exited (X : Context) (s : MachineState) (c : Changes) (Q : MachineState → Prop) : Exit :=
+  fun trace status => ∃ t code, status = .exited code ∧ t.status = .exited code ∧
+    t.files = trace.foldl updateFiles X.initial ∧ t.SameExcept s c ∧ Q t
 
-private theorem execute_zero (state : MachineState) (choices : ArbitraryChoices) :
-    execute 0 state choices = state := by
-  rw [execute]
-
-private theorem execute_succ (steps : Nat) (state : MachineState) (choices : ArbitraryChoices) :
-    execute (steps + 1) state choices =
-      execute steps (step state (choices 0)) (choices.drop 1) := by
-  rw [execute]
-
-private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState)
-    {choices : ArbitraryChoices} :
-    execute (firstSteps + secondSteps) state choices =
-      execute secondSteps (execute firstSteps state choices) (choices.drop firstSteps) := by
-  induction firstSteps generalizing state choices with
-  | zero => simp [execute_zero]
-  | succ firstSteps inductionHypothesis =>
-    simpa [Nat.succ_add, execute_succ, Nat.add_comm] using
-      inductionHypothesis (step state (choices 0)) (choices := choices.drop 1)
-
--- Execution resumes at `current`, but the frame is measured from `start`.
-structure Internal.Reaches (start : MachineState) (changes : Changes) (post : MachineState → Prop)
+structure Reaches (start : MachineState) (changes : Changes) (post : MachineState → Prop)
     (current : MachineState := start) : Prop where
-  private mk ::
-  private allChoices : ∀ choices : ArbitraryChoices, ∃ final,
-    (∃ steps, execute steps current choices = final) ∧ final.SameExcept start changes ∧ post final
+  live : ∀ {X a v}, Matches X current a v →
+    Run X (Running X start changes post) (Exited X start changes post) a v
+  stopped : ∀ code, current.status = .exited code → current.SameExcept start changes ∧ post current
 
--- Block.of_step supplies code preservation once for all instructions.
-private abbrev MachineState.SameExceptCode (t s : MachineState) (c : Changes) : Prop :=
-  t.code = s.code → t.SameExcept s c
-
-private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
-    (kept : ∀ final, post final → final.SameExceptCode initial c)
-    (transition : ∀ choice, post (step initial choice)) :
-    Internal.Reaches initial c post :=
-  ⟨fun choices => ⟨step initial (choices 0), ⟨1, by rw [execute_succ, execute_zero]⟩,
-    kept _ (transition (choices 0)) (Internal.MachineState.code_step initial _), transition (choices 0)⟩⟩
+end Internal
+open Internal
 
 theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
-    (post : Q t := by rivet_known) (kept : t.SameExcept s c := by rivet_known) : Internal.Reaches s c Q t :=
-  ⟨fun choices => ⟨t, ⟨0, execute_zero t choices⟩, kept, post⟩⟩
+    (post : Q t := by rivet_known) (kept : t.SameExcept s c := by rivet_known) : Reaches s c Q t :=
+  ⟨fun m => .done ⟨t,m,kept,post⟩,fun _ _ => ⟨kept,post⟩⟩
 
--- Only the final state must respect the outer frame. An inner block can make temporary changes.
 theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
-    (inner : Internal.Reaches t₀ c₁ P t)
-    (rest : ∀ next, next.SameExcept t₀ c₁ → P next → Internal.Reaches s c Q next := by
+    (inner : Reaches t₀ c₁ P t)
+    (rest : ∀ next, next.SameExcept t₀ c₁ → P next → Reaches s c Q next := by
       intro next kept post
-      exact Block.done post) :
-    Internal.Reaches s c Q t := by
+      exact Block.done post) : Reaches s c Q t := by
   constructor
-  intro choices
-  obtain ⟨middle, ⟨earlier, rfl⟩, kept, holds⟩ := inner.allChoices choices
-  obtain ⟨final, ⟨later, reached⟩, result⟩ := (rest _ kept holds).allChoices (choices.drop earlier)
-  exact ⟨final, ⟨earlier + later, by simpa [execute_add] using reached⟩, result⟩
+  · intro X a v m
+    refine (inner.live m).bind ?_ ?_
+    · rintro b w ⟨next,ok,kept,h⟩
+      exact (rest next kept h).live ok
+    · rintro trace status ⟨next,code,rfl,stop,files,kept,h⟩
+      exact ⟨next,code,rfl,stop,files,(rest next kept h).stopped code stop⟩
+  intro code stop
+  obtain ⟨kept,h⟩ := inner.stopped code stop
+  exact (rest t kept h).stopped code stop
 
 -- A step describes the whole successor, so the walk needs only code equality from its frame.
 theorem Internal.Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
@@ -113,4 +86,71 @@ def Block (entry : MachineState → Prop) (e : Effect) : Prop :=
   ∀ s, (entry : entry s) → (pre : e.requires s) →
     Internal.Reaches s (e.changes s pre) (e.ensures s)
 
+
+namespace Internal
+
+def observed (code : Rivet.Code) (address : BitVec 64) (len : Nat) :=
+  (List.range len).map fun i => code (address + BitVec.ofNat 64 i)
+
+def expected (bs : List Byte) := bs.map fun b => some b.toFin
+
+def Has (s : MachineState) (p : BitVec 64) (bs : List Byte) : Prop :=
+  ∀ i b, bs[i]? = some b → s.code (p + BitVec.ofNat 64 i) = some b.toFin
+
+theorem Has.ofCode (s : MachineState) (code : Rivet.Code) (p : BitVec 64) (bs : List Byte)
+    (holds : s.Holds code) (eq : observed code p bs.length = expected bs) : Has s p bs := by
+  intro i b at_i
+  have found := congrArg (·[i]?) eq
+  have bound := (List.getElem?_eq_some_iff.mp at_i).choose
+  simp only [observed, expected, List.getElem?_map, List.getElem?_range bound, at_i,
+    Option.map_some, Option.some.injEq] at found
+  exact holds _ _ found
+
+abbrev Portable (bs : List Byte) (i : Instr) : Prop :=
+  bs ∈ portableEncodings (Encode.baseline .long64 []) i
+
+variable {s : MachineState} {X : Context} {a : Visible} {v : V}
+  {p : BitVec 64} {bs : List Byte} {i : Instr}
+
+theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes : Has s p bs)
+    (decodes : Portable bs i) (low : p.toNat + bs.length ≤ 2 ^ 47) :
+    Fetches (fun _ _ _ => true) X.config X.footprint a.toIntRegs v bs i (p + BitVec.ofNat 64 bs.length) := by
+  have eq := ExecutionStatus.running.inj (h.pc.symm.trans loc)
+  subst p
+  refine ⟨⟨?_⟩, low, fun j => fun _ => portableEncodingsDecode _ _ _ _ (Encode.extends_baseline rfl) decodes, rfl, fun _ _ _ => rfl⟩
+  intro k b found
+  have bound := (List.getElem?_eq_some_iff.mp found).choose
+  have at_k := bytes k b found
+  unfold MachineState.code at at_k
+  split at at_k
+  next ok =>
+    have here := h.byte .execute _ ok
+    have addr : BitVec.toNat (a.rip + BitVec.ofNat 64 k) = a.rip.toNat + k := by
+      unfold Bits.toNat at *
+      bv_omega
+    rw [addr, Option.some.inj at_k] at here
+    exact here
+  next => contradiction
+
+theorem one {c : Changes} {t : MachineState}
+    (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
+    (low : p.toNat + bs.length ≤ 2 ^ 47) (frame : t.SameExcept s c)
+    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+        let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
+        Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
+        env.Computes i { a.toIntRegs with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
+          Matches X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
+  constructor
+  · intro X a v m
+    refine .step (Matches X t) ?_ (fun _ _ h => .done ⟨t,h,frame,rfl⟩)
+    intro σ plan x goal next _
+    refine .compute (m.fetch loc bytes decodes low) ?_
+    intro f j saved env o eq restarts r ord now
+    exact (exec m f j saved o eq restarts r ord now).mono fun _ _ _ ⟨same,b,kept,h⟩ =>
+      ⟨same,b,kept,next _ _ h⟩
+  · intro code stop
+    rw [loc] at stop
+    contradiction
+
+end Internal
 end Rivet

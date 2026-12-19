@@ -1,4 +1,5 @@
 module
+public meta import Rivet.Interpreter.Syntax
 public import Rivet.Tactics.Fetch
 public import Rivet.Laws.Files
 public import Rivet.Tactics.Places

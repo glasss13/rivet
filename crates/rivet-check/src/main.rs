@@ -24,7 +24,7 @@ enum Stdout {
 }
 
 #[derive(Parser)]
-#[command(about = "Compare Rivet's interpreter with native x86-64 execution")]
+#[command(about = "Compare the retired Rivet interpreter with native x86-64 execution")]
 struct Arguments {
     #[arg(long, default_value_t = 10_000)]
     max_steps: usize,

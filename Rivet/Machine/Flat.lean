@@ -1,0 +1,148 @@
+module
+public import Rivet.Machine.Slots
+public import Rivet.Machine.Run
+public import Rivet.Laws.Changes
+public import Rivet.Laws.Regions
+public import Rivet.Laws.Files
+import all Rivet.Interpreter.Memory
+@[expose] public section
+namespace Rivet.Internal
+open X86 X86.User X86.User.Linux X86.User.WpEnv
+set_option maxHeartbeats 800000
+set_option maxRecDepth 4096
+
+def reg : Rivet.Reg → Gpr
+  | .rax => .rax
+  | .rbx => .rbx
+  | .rcx => .rcx
+  | .rdx => .rdx
+  | .rdi => .rdi
+  | .rsi => .rsi
+  | .rsp => .rsp
+  | .rbp => .rbp
+  | .r8 => .r8
+  | .r9 => .r9
+  | .r10 => .r10
+  | .r11 => .r11
+  | .r12 => .r12
+  | .r13 => .r13
+  | .r14 => .r14
+  | .r15 => .r15
+  | .fsBase => .r31
+
+def access : AccessKind → Rivet.Access → Bool
+  | .read => Rivet.Access.readable
+  | .write => Rivet.Access.writable
+  | .execute => Rivet.Access.executable
+  | _ => fun _ => false
+
+structure Flat (X : Context) (s : MachineState) (v : V) : Prop where
+  apart : v.kernel.space.Apart
+  low : ∀ p, (s.kernel.access p).readable → p.toNat < 2 ^ 47
+  byte : ∀ k p, access k (s.kernel.access p) →
+    ∃ pa, v.kernel.space.lookup k p.toNat = some pa ∧
+      v.mem.get pa = BitVec.ofFin (s.memory p) ∧ X.footprint.allows k pa
+
+def xmmIndex (r : Xmm) := BitVec.ofNat 5 r.ctorIdx
+
+structure System (kernel : Rivet.Kernel) (state : State) : Prop where
+  tid : kernel.tid = (state.task 0).tid
+  low : kernel.breakStart = BitVec.ofNat 64 state.startBrk
+  brk : kernel.programBreak = BitVec.ofNat 64 state.brk
+  passes : ∀ call, kernel.passes call → (state.task 0).seccomp.Passes call
+  inherited : ∀ n, kernel.inherited n → state.Has 0 n ∧ state.Inherits 0 n
+
+structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop extends Flat X s v where
+  pc : s.status = .running a.rip
+  regs : ∀ g, g ≠ .fsBase → a.gpr.get (reg g) = s.registers g
+  zf : a.flags.zf = s.zeroFlag
+  cf : a.flags.cf = s.carryFlag
+  sf : a.flags.sf = s.signFlag
+  ov : a.flags.of = s.overflowFlag
+  fs : a.fsBase = s.registers .fsBase
+  xmm : ∀ r, (a.vec.get (xmmIndex r)).zext 128 = s.xmmRegisters r
+  files : s.files = v.trace.foldl updateFiles X.initial
+  system : System s.kernel v.kernel
+
+abbrev stream (m : Rivet.Memory) (p : U64) (n : Nat) : List Byte :=
+  (readSlice m p n).map (fun b => BitVec.ofFin b)
+
+theorem word_bytes (p : U64) (w : U64) : stream (littleEndianAt w p) p 8 = w.toBytes := by
+  simp only [stream, readSlice, List.map_map, Bits.toBytes]
+  apply List.map_congr_left
+  intro i hi
+  have lim := List.mem_range.mp hi
+  apply BitVec.eq_of_toNat_eq
+  simp only [Function.comp_apply, littleEndianAt, show p + BitVec.ofNat 64 i - p = BitVec.ofNat 64 i by bv_omega, BitVec.toNat_ofFin,
+    BitVec.toNat_ofNat, Nat.mod_eq_of_lt (show i < 2^64 by omega), Bits.lane, Bits.slice,
+    Bits.zext, BitVec.toNat_setWidth, BitVec.toNat_ushiftRight]
+
+theorem read_bytes (m : Rivet.Memory) (p : U64) :
+    stream m p 8 = Bits.toBytes (readLittleEndian m p 8) := by
+  rw [← word_bytes p]
+  apply congrArg (List.map _)
+  apply readSlice_eq_iff_readLittleEndian.mpr
+  rw [readLittleEndian_littleEndianAt 0 (by simp) (by decide)]
+  simp
+
+variable {X : Context} {s : MachineState} {a : Visible} {v : V} {p : BitVec 64} {k : AccessKind}
+
+theorem Flat.bytes (h : Flat X s v) {n} (per : permits s.kernel (access k) p n) :
+    PointsTo v.kernel.space X.footprint v.mem k p.toNat (stream s.memory p n) := by
+  obtain ⟨fits, allowed⟩ := Rivet.Internal.permits_iff.mp per
+  constructor
+  intro i b hit
+  have hi := (List.getElem?_eq_some_iff.mp hit).choose
+  simp only [stream, readSlice, List.length_map, List.length_range] at hi
+  simp only [stream, readSlice, List.getElem?_map, List.getElem?_range hi, Option.map_some] at hit
+  have eq : (p + BitVec.ofNat 64 i).toNat = p.toNat + i := by bv_omega
+  have hb := h.byte k (p + BitVec.ofNat 64 i) (allowed _ (by rw [eq]; omega) (by rw [eq]; omega))
+  rw [eq] at hb
+  cases hit
+  exact hb
+
+theorem Flat.word (h : Flat X s v) (per : permits s.kernel (access k) p 8) :
+    PointsTo v.kernel.space X.footprint v.mem k p.toNat (Bits.toBytes (readLittleEndian s.memory p 8)) := by
+  rw [← read_bytes]
+  exact h.bytes per
+
+theorem Flat.write (h : Flat X s v) (per : permits s.kernel Access.writable p 8) (val : U64) :
+    Flat X (s.writeMemory p .qword val) {v with mem := v.kernel.space.store v.mem p.toNat val.toBytes} := by
+  refine ⟨h.apart, h.low, ?_⟩
+  intro k q ok
+  change access k (s.kernel.access q) = true at ok
+  obtain ⟨pa, find, old, allow⟩ := h.byte k q ok
+  refine ⟨pa, find, ?_, allow⟩
+  change (v.kernel.space.store v.mem p.toNat val.toBytes).get pa =
+    BitVec.ofFin (s.memory.storeBytes p 8 (littleEndianAt val p) q)
+  rw [Rivet.Memory.storeBytes]
+  split
+  next inside =>
+    obtain ⟨fits, allowed⟩ := Rivet.Internal.permits_iff.mp per
+    have w := h.word (k := .write) per
+    have after := w.store (bytes := val.toBytes) w h.apart (Nat.le_refl 8)
+    rw [length_toBytes, List.drop_eq_nil_of_le (Nat.le_refl 8), List.append_nil] at after
+    let i := q.toNat - p.toNat
+    have off : p.toNat + i = q.toNat := by unfold i; omega
+    have iq : i < 8 := by unfold i; omega
+    have eq : p + BitVec.ofNat 64 i = q := by bv_omega
+    have hit : val.toBytes[i]? = some (BitVec.ofFin (littleEndianAt val p q)) := by
+      rw [← word_bytes p]
+      simp [stream, readSlice, iq, eq]
+    obtain ⟨other, found, value, _⟩ := after.byte i _ hit
+    rw [off] at found
+    cases AddressSpace.address_unique find found
+    exact value
+  next outside =>
+    have before : PointsTo v.kernel.space X.footprint v.mem k q.toNat [BitVec.ofFin (s.memory q)] := by
+      constructor
+      rintro (_ | i) b hit
+      · cases hit; exact ⟨pa, find, old, allow⟩
+      · simp at hit
+    have after := before.store_outside (more := val.toBytes) (start := p.toNat) h.apart
+      (by rw [length_toBytes, List.length_singleton]; omega)
+    obtain ⟨other, found, value, _⟩ := after.head
+    cases AddressSpace.address_unique find found
+    exact value
+
+end Rivet.Internal

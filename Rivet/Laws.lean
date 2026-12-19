@@ -10,4 +10,6 @@ public import Rivet.Laws.Files
 public import Rivet.Laws.Code
 public import Rivet.Laws.Block
 public import Rivet.Laws.Instructions
+public import Rivet.Laws.Integer
+public import Rivet.Laws.Syscalls
 
