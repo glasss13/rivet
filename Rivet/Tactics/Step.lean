@@ -57,28 +57,11 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   | #[(_, message)] => throwError message
   | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 
--- The optional tag names the success branch of a fallible syscall.
-meta def syscalls : List (Nat × String × Name × Option Name) :=
-  [(1, "write", ``Contract.sysWrite, none), (158, "arch_prctl", ``Contract.setFS, none), (231, "exit_group", ``Contract.sysExitGroup, none)]
+meta def syscalls : List (Nat × String × Name) :=
+  [(1, "write", ``Contract.sysWrite), (158, "arch_prctl", ``Contract.setFS), (231, "exit_group", ``Contract.sysExitGroup)]
 
 meta def branches : List (Name × String × Name × Name) :=
   [(``Contract.jcc, "a conditional jump", `taken, `fallthrough)]
-
--- Infer syscall arguments from the register equalities in the contract.
-private meta def syscallOperands (scope : ReadBack.Walk) (state : Expr) (contract : Name) (at_ : MessageData) :
-    MetaM (Array Expr) := do
-  let (args, _, _) ← forallMetaTelescope (← inferType (mkConst contract))
-  let some initial ← args.findIdxM? fun arg => return (← inferType arg).isConstOf ``MachineState | unreachable!
-  args[initial]!.mvarId!.assign state
-  let operands := args.extract 1 initial
-  for arg in args.extract (initial + 1) args.size do
-    let some (_, lhs, rhs) := (← instantiateMVars (← inferType arg)).eq? | continue
-    unless operands.any fun operand => (rhs.find? (· == operand)).isSome do continue
-    let walked ← scope.walk lhs
-    unless ← isDefEq rhs walked.expr do
-      throwError "{at_}, and Rivet reads back{indentExpr lhs}\nas{indentExpr walked.expr}\nwhich is not of the \
-        form `{contract}` asks:{indentExpr rhs}"
-  operands.mapM instantiateMVars
 
 private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (op : X86.Instr) (raw : Expr) :
     MetaM (Name × Array Expr) := do
@@ -88,10 +71,10 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     let number ← scope.walk (mkApp2 (mkConst ``MachineState.registers) state (mkConst ``Reg.rax))
     let some ⟨_, value⟩ ← getBitVecValue? number.expr
       | throwError "{at_}, and `rax`, the system call's number, is not known: it is{indentExpr number.expr}\n\
-          Rivet models only {modeled}."
-    let some (_, _, contract, _) := syscalls.find? (·.1 == value.toNat)
-      | throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. It models only {modeled}."
-    return (contract, ← syscallOperands scope state contract at_)
+          Rivet has step rules for {modeled}."
+    let some (_, _, contract) := syscalls.find? (·.1 == value.toNat)
+      | throwError "{at_}, and `rax` is {value.toNat}: a syscall without a step rule. Rivet has step rules for {modeled}."
+    return (contract, #[])
   let unsupported := m!"rivet_step: no checked rule for {raw} at 0x{Fetch.hex pc}"
   let gpr : X86.Gpr → MetaM Expr
     | .rax => pure (toExpr Reg.rax)
@@ -111,28 +94,38 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | .r14 => pure (toExpr Reg.r14)
     | .r15 => pure (toExpr Reg.r15)
     | _ => throwError unsupported
+  let operand : X86.Insn.RegMemImm .b64 → MetaM Expr
+    | .reg (.low x) => do pure (mkApp (mkConst ``Input.reg) (← gpr x))
+    | .imm n => pure (mkApp (mkConst ``Input.imm) (toExpr (n : BitVec 64)))
+    | _ => throwError unsupported
+  let disp (index : Option X86.Insn.Index) (d : BitVec 64) : MetaM Expr := do
+    let some i := index | return mkApp (mkConst ``Displacement.plain) (toExpr d)
+    let scale := match i.scale with
+      | .x1 => ``X86.Insn.Scale.x1
+      | .x2 => ``X86.Insn.Scale.x2
+      | .x4 => ``X86.Insn.Scale.x4
+      | .x8 => ``X86.Insn.Scale.x8
+    return mkApp3 (mkConst ``Displacement.indexed) (← gpr i.reg) (mkConst scale) (toExpr d)
   match op with
+  | .arithmetic (.cmp .b64 (.reg (.low r) src)) => return (``Contract.cmp, #[← gpr r, ← operand src])
   | .arithmetic (.unary .inc .b64 (.inPlace (.reg (.low r))) .set) => return (``Contract.inc, #[← gpr r])
   | .arithmetic (.unary .dec .b64 (.inPlace (.reg (.low r))) .set) => return (``Contract.dec, #[← gpr r])
   | .arithmetic (.test .b64 (.reg (.low r)) (.reg (.low q))) =>
     unless r == q do throwError unsupported
     return (``Contract.test, #[← gpr r])
   | .arithmetic (.alu op .b64 (.inPlace (.reg (.low r) src)) .set) =>
-    let arg ← match src with
-      | .reg (.low x) => pure (mkApp (mkConst ``Input.reg) (← gpr x))
-      | .imm n => pure (mkApp (mkConst ``Input.imm) (toExpr (n : BitVec 64)))
-      | _ => throwError unsupported
     let kind := match op with
       | .add => ``X86.Insn.AluOp.add
       | .sub => ``X86.Insn.AluOp.sub
       | .and => ``X86.Insn.AluOp.and
       | .or => ``X86.Insn.AluOp.or
       | .xor => ``X86.Insn.AluOp.xor
-    return (``Contract.alu, #[mkConst kind, ← gpr r, arg])
+    return (``Contract.alu, #[mkConst kind, ← gpr r, ← operand src])
   | .move (.lea .b64 r ⟨.ds,.rip,d,.b64⟩) => return (``Contract.lea, #[← gpr r,toExpr d])
   | .move (.mov .b64 (.reg (.low r) (.imm n))) => return (``Contract.movImm, #[← gpr r,toExpr (n : BitVec 64)])
   | .move (.mov .b32 (.reg (.low r) (.imm n))) => return (``Contract.mov32, #[← gpr r,toExpr (n : BitVec 32)])
-  | .move (.mov .b64 (.reg (.low r) (.reg (.low q)))) => return (``Contract.movReg, #[← gpr r, ← gpr q])
+  | .move (.mov .b64 (.reg (.low r) (.reg (.low q)))) => return (``Contract.movReg, #[toExpr false, ← gpr r, ← gpr q])
+  | .move (.mov .b32 (.reg (.low r) (.reg (.low q)))) => return (``Contract.movReg, #[toExpr true, ← gpr r, ← gpr q])
   | .stack (.push .b64 (.reg (.low r))) => return (``Contract.push, #[← gpr r])
   | .stack (.pop .b64 (.reg (.low r))) => return (``Contract.pop, #[← gpr r])
   | .branch (.call .b64 d) => return (``Contract.call, #[toExpr d])
@@ -156,10 +149,12 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
       | .noOverflow => pure Condition.notOverflow
       | _ => throwError unsupported
     return (``Contract.jcc, #[toExpr cc,toExpr d])
-  | .move (.mov .b64 (.mem ⟨_, .regs (some r) none, d, .b64⟩ (.reg (.low x)))) =>
-    return (``Contract.store, #[← gpr r,← gpr x,toExpr d])
-  | .move (.mov .b64 (.reg (.low x) (.mem ⟨_, .regs (some r) none, d, .b64⟩))) =>
-    return (``Contract.load, #[← gpr r,← gpr x,toExpr d])
+  | .move (.mov .b64 (.reg (.low x) (.mem ⟨.fs,.regs none none,d,.b64⟩))) =>
+    return (``Contract.loadFS, #[← gpr x,toExpr d])
+  | .move (.mov .b64 (.mem ⟨_, .regs (some r) index, d, .b64⟩ (.reg (.low x)))) =>
+    return (``Contract.store, #[← gpr r,← gpr x,← disp index d])
+  | .move (.mov .b64 (.reg (.low x) (.mem ⟨_, .regs (some r) index, d, .b64⟩))) =>
+    return (``Contract.load, #[← gpr r,← gpr x,← disp index d])
   | _ => throwError unsupported
 
 private meta def instantiate (rule : Expr) (explicit : Array Expr) : MetaM (Expr × Array MVarId) := do
@@ -479,18 +474,14 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     throwError "{error.toMessageData}\nThe requested endpoint was 0x{Fetch.hex target}."
   let (name, operands) ← contractFor scope old pc candidate operation
   let branch? := branches.find? (·.1 == name)
-  let call? : Option (String × Name) := syscalls.findSome? fun (_, call, contract, tag?) =>
-    if contract == name then tag?.map (call, ·) else none
   let splitHint (yes no : Name) :=
     let before := if advanced then m!"`rivet_step to 0x{Fetch.hex pc}`, then " else m!""
     let step := match named?, target? with
       | some name, none => m!"`rivet_step as {name} if h`"
       | _, _ => m!"`rivet_step if h`"
     m!"Use {before}{step}. The cases are `{yes}` and `{no}`."
-  if let (some (call, tag), none) := (call?, condition?) then
-    throwError "rivet_step: the `{call}` syscall at 0x{Fetch.hex pc} may fail.\n{splitHint tag `failed}"
   if let some condition := condition? then
-    unless branch?.isSome || call?.isSome do
+    unless branch?.isSome do
       throwError "rivet_step: `{operation}` at 0x{Fetch.hex pc} does not branch. Remove `if {condition}`."
   let mut unsolved : Array MVarId := #[]
   let pending := (← getGoals).filter (· != mainGoal)
@@ -615,7 +606,6 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
         | some state => pure (state.appendAfter s!"_{field}")
         | none => mkFreshUserName `h)
     if let (some (_, _, yes, no), some _) := (branch?, test?) then goal.setTag (if index == 0 then yes else no)
-    if let some (_, tag) := call? then goal.setTag (if index == 0 then tag else `failed)
     goal.modifyLCtx fun _ => renamed.foldl (init := { auxDeclToFullName := renamed.auxDeclToFullName }) LocalContext.addDecl
     let goal ← nameMemory goal state.fvarId! ids[fields.idxOf `memory + 1]! pc operation
     finished := finished.push goal

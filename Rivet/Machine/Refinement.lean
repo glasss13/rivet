@@ -67,7 +67,7 @@ theorem WpEnv.Runs.systemCall {s : WpEnv} {x Q} (o : Ordinary s.config r)
   refine .bind (.done rfl ?_)
   rw [enabled.1, enabled.2, long.1.1.2]
   refine .bind (.done rfl (.bind (.done o.dropHeldHits (.bind (.done rfl ?_)))))
-  rw [stackBits, o.long, if_pos rfl]
+  rw [stackBits, o.long, ite_eq_left rfl]
   refine .bind (.done checked ?_)
   rw [canonical]
   refine .bind (.done rfl (.bind (.done rfl (.bind (.done rfl (.bind (.bind (.done rfl ?_))))))))

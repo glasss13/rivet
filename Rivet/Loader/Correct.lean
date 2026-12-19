@@ -11,7 +11,7 @@ open X86 X86.User X86.User.Linux Internal
 theorem Internal.filesAfter {initial : FileSystem} {h : UserConfig} {K : X86.User.Kernel interface State}
     {start t : Closed interface State FileSystem}
     (init : start.world = initial) (trace : start.trace = [])
-    (path : Reachable x86Isa h K (world initial) start t) :
+    (path : Reachable x86Isa h K (outputWorld initial) start t) :
     t.world = t.trace.foldl updateFiles initial := by
   induction path with
   | start => rw [init, trace]; rfl
@@ -40,7 +40,7 @@ theorem Block.correct {entry : MachineState → Prop} {e : Effect} (block : Bloc
       entry s ∧ e.requires s)
     (endings : ∀ s t, s.files = initial → entry s → e.requires s → e.ensures s t →
       ∃ code, t.status = .exited code ∧ post t.files code) :
-    Correct x86Isa h .any .alone (world initial) f launch
+    Correct x86Isa h .any .alone (outputWorld initial) f launch
       (fun fs _ status => ∃ code, status = .exited code ∧ post fs code) := by
   refine ⟨(startExists _ _ _ _ _ 1#64 initial good loads (by decide) rfl).imp fun _ => And.left, ?_⟩
   rintro ⟨_,w,_⟩ ⟨⟨image,l,rfl,wf⟩,init,⟨⟩⟩

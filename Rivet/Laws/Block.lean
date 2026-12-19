@@ -132,13 +132,13 @@ theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes
     exact here
   next => contradiction
 
-theorem one {c : Changes} {t : MachineState}
+theorem oneVisible {c : Changes} {t : MachineState}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
     (low : p.toNat + bs.length ≤ 2 ^ 47) (frame : t.SameExcept s c)
     (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
         let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
         Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
-        env.Computes i { a.toIntRegs with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
+        Visible.computes env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
           Matches X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
   constructor
   · intro X a v m
@@ -151,6 +151,18 @@ theorem one {c : Changes} {t : MachineState}
   · intro code stop
     rw [loc] at stop
     contradiction
+
+theorem one {c : Changes} {t : MachineState}
+    (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
+    (low : p.toNat + bs.length ≤ 2 ^ 47) (frame : t.SameExcept s c)
+    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+        let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
+        Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
+        env.Computes i { a.toIntRegs with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
+          Matches X t { a with toIntRegs := b } { v with mem := m }) : Reaches s c (· = t) := by
+  refine oneVisible loc bytes decodes low frame ?_
+  intro X a v m f j saved env o eq rst r ord now
+  exact exec m f j saved o eq rst r ord (congrArg Visible.toIntRegs now)
 
 end Internal
 end Rivet

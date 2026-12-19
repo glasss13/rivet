@@ -262,7 +262,7 @@ theorem unseenEnd_wp {status} (alive : v.kernel.groupExit = none)
   refine change_wp rfl ⟨granted, id⟩ ?_
   simp only [ThreadGroup.dying, alive, unseen]
   show KernelProgWp _ _ _ _ _ _ (.exit (.thread _)) _ _
-  rw [KernelProgWp, processEnd, if_pos (by exact Bool.and_eq_true_iff.2 ⟨root, alone⟩)]
+  rw [KernelProgWp, processEnd, ite_eq_left (by exact Bool.and_eq_true_iff.2 ⟨root, alone⟩)]
   exact ⟨id, post⟩
 
 theorem taken_wp {result g} (plain : v.kernel.Plain i) (doomed : v.kernel.Doomed i g)
@@ -299,7 +299,7 @@ theorem taken_wp {result g} (plain : v.kernel.Plain i) (doomed : v.kernel.Doomed
   simp only [alive, pure, KernelProg.bind]
   refine change_wp taken ⟨kept, switchTo_kept rfl rfl rfl⟩ ?_
   simp only [going, all, next, checkTimer, lookUpAction, doomed.untimed, Option.isSome,
-    Bool.and_false, Bool.false_eq_true, if_false, if_true, pure, KernelProg.bind, kills]
+    Bool.and_false, Bool.false_eq_true, ite_false, ite_true, pure, KernelProg.bind, kills]
   subst e
   exact unseenEnd_wp plain.alive plain.unseen plain.root plain.stores.2 granted dies
 
@@ -317,12 +317,12 @@ theorem incur_wp {number result} (plain : v.kernel.Plain i) (granted : v.Intact 
   have sent {g a now} : arrive g now a v.kernel = pick g v.kernel (postSignal g a v.kernel) := by
     simp [arrive, stands, State.exiting, plain.alive]
   obtain ⟨pending, doomed⟩ | ⟨held, doomed⟩ | ⟨pending, held, plain⟩ := plain.post raised
-  · exact change_wp ((if_neg unspared).trans (sent.trans doomed))
+  · exact change_wp ((ite_eq_right unspared).trans (sent.trans doomed))
       ⟨granted, switchTo_kept rfl rfl rfl⟩ (doomed_wp plain granted dies)
-  · exact change_wp ((if_neg unspared).trans (sent.trans held)) ⟨granted, switchTo_kept rfl rfl rfl⟩
+  · exact change_wp ((ite_eq_right unspared).trans (sent.trans held)) ⟨granted, switchTo_kept rfl rfl rfl⟩
       (taken_wp plain doomed granted dies)
   · rw [held] at plain
-    exact change_wp ((if_neg unspared).trans (sent.trans held)) ⟨granted, switchTo_kept rfl rfl rfl⟩
+    exact change_wp ((ite_eq_right unspared).trans (sent.trans held)) ⟨granted, switchTo_kept rfl rfl rfl⟩
       (finish_wp plain granted (rest pending plain))
 
 theorem KernelWp.intact {q P} (granted : v.Intact S.linux pins)
@@ -409,7 +409,7 @@ theorem exitGroup_wp (plain : v.kernel.Plain i)
   simp only [KernelProg.bind, ThreadGroup.dying, plain.alive, plain.unseen]
   show KernelProgWp _ _ _ _ _ _ (.exit (.thread _)) _ _
   rw [KernelProgWp, processEnd,
-    if_pos (by exact Bool.and_eq_true_iff.2 ⟨plain.root, plain.stores.2⟩)]
+    ite_eq_left (by exact Bool.and_eq_true_iff.2 ⟨plain.root, plain.stores.2⟩)]
   exact ⟨id, post⟩
 
 /-- The registers of `read` and `write`. -/
@@ -489,7 +489,7 @@ theorem handOver_wp {c : Signature} {lent : List Marshalled} {k : SyscallReply �
   refine get_wp granted ?_
   simp only [KernelProg.bind, plain.singleThreaded, plain.stores.1, sendAndReceive, slow,
     Bool.not_false, Bool.and_true, ↓reduceIte]
-  refine change_wp (if_pos (beq_iff_eq.2 plain.single)) ⟨granted, id⟩ ?_
+  refine change_wp (ite_eq_left (beq_iff_eq.2 plain.single)) ⟨granted, id⟩ ?_
   simp only [KernelProg.bind, plain.uncut]
   exact x.wp plain.calm granted tests fun a fitting => rest a _ fitting rfl rfl
 

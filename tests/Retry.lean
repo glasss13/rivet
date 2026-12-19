@@ -170,7 +170,7 @@ theorem correct (h : Host) (launch : Launch) (good : h.settings.valid) (valid : 
     (stdout : 1 ∈ launch.descriptors) (fs : FileSystem) (d : FileDescriptor)
     (desc : fs.descriptors 1#32 = some d) (input output : Rivet.Path)
     (stream : fs.contents d.file = .stream input output) :
-    Correct X86.x86Isa h .any .alone (Rivet.Internal.world fs) file launch
+    Correct X86.x86Isa h .any .alone (Rivet.outputWorld fs) file launch
       (fun t _ status => ∃ c, status = .exited c ∧
         ((c = 0 ∧ t.contents d.file = .stream input (output ++ [65,66])) ∨
         (c = 4 ∧ (t.contents d.file = .stream input output ∨

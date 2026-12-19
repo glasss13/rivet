@@ -37,8 +37,7 @@ def initialState (image : ProcessImage) (boot : Boot) (launch : Launch) (files :
 variable {image : ProcessImage} {boot : Boot} {launch : Launch} {file : X86.User.File}
 
 theorem initialState.matches {config : UserConfig} {files : FileSystem}
-    (l : image.Valid boot file launch) (wf : WellFormed (image.machine boot launch))
-    :
+    (l : image.Valid boot file launch) (wf : WellFormed (image.machine boot launch)) :
     Matches ⟨config,image.pages.space.footprint,files⟩ (initialState image boot launch files)
       (visible image.regs) (image.machine boot launch).view := by
   have apart : image.pages.space.Apart := wf.spaceApart rfl

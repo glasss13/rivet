@@ -1,6 +1,7 @@
 name = "rivet"
 version = "0.1.0"
 defaultTargets = ["Rivet"]
+testDriver = "tests"
 [[lean_lib]]
 name = "Rivet"
 precompileLibrary = true
@@ -8,3 +9,7 @@ precompileLibrary = true
 [[require]]
 name = "rattle"
 path = "vendor/rattle"
+
+[[lean_lib]]
+name = "tests"
+globs = ["tests.+"]

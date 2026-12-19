@@ -1,5 +1,7 @@
 module
-import Rivet
+public import Rivet
+@[expose] public section
+namespace Call
 open Rivet
 
 def code := Code.ofBytes 0x5000 [0xe8,2,0,0,0,0xeb,4,0x48,0xff,0xc0,0xc3]
@@ -13,3 +15,5 @@ theorem callRoundtrip (stack : Region) : Block (code.at 0x5000) {
   intro s entry pre
   rivet_step to 0x500b
   exact Block.done
+
+end Call

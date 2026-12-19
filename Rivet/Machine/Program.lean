@@ -24,6 +24,11 @@ structure Visible extends IntRegs where
 
 def visible (u : UserRegs) : Visible := ⟨intRegs u, u.fs.base, u.vec⟩
 
+def Visible.computes (env : WpEnv) (i : Instr) (a : Visible) (x : InstrState)
+    (Q : IntRegs → Contents → Prop) : Prop :=
+  ∀ r, Ordinary env.config r → visible r.user = a → env.Runs i.dispatch r x fun _ r' y =>
+    y.saved = x.saved ∧ ∃ b, r' = withIntRegs r b ∧ Q b y.mem
+
 structure Program (σ : Type) where
   scope : Scope
   At : σ → Visible → View interface State → Prop
@@ -77,7 +82,7 @@ inductive Program.Steps (x : σ) (a : Visible) (v : View interface State) : Prop
       (computes : ∀ onFault j saved,
         let s : WpEnv := ⟨h, v.kernel.space, f, onFault, ⟨h.cfg.cpu j, saved⟩⟩
         Ordinary h saved → visible saved.user = a → s.Restarts ⟨saved, v.mem, false⟩ →
-        s.Computes insn { a.toIntRegs with rip := next } ⟨saved, v.mem, false⟩ fun b m =>
+        Visible.computes s insn {a with rip := next} ⟨saved, v.mem, false⟩ fun b m =>
           p.After x { a with toIntRegs := b } { v with mem := m }) : Steps x a v
   | call {bytes : List Byte} {next : U64}
       (fetches : Fetches subset h f a.toIntRegs v bytes (.far .syscall) next)

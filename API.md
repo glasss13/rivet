@@ -61,6 +61,18 @@ If `k` proves the rest of the block, `exact Block.then (k s entry pre)` forwards
 the postcondition and checks the outer frame. Combine two proofs of preservation
 with the same change list using `last.trans first`.
 
+## Prove a Linux executable
+
+Use `Block.correct` to prove Rattle’s `Linux.Correct`. Establish entry and
+preconditions on every valid `initialState`, then derive the exit code and
+file contents from the block’s postcondition. `initialState.segment` gives
+permissions and bytes for fixed-address ELF segments. See [Retry](tests/Retry.lean).
+
+The model runs one thread. `outputWorld` permits short writes and errors on
+stdout, excluding zero returns and signals. Current syscall rules cover
+nonempty stdout `write`, `ARCH_SET_FS` and `exit_group`. Word loads and stores
+require eight-byte alignment. An instruction without a rule stops `rivet_step`.
+
 ## What Rivet can see
 
 - Expose facts through `abbrev` or public `Prop` structures. Write

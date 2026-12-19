@@ -45,7 +45,7 @@ theorem AddressSpace.mapping_of_address (found : space.lookup kind la = some a) 
 theorem AddressSpace.address_allowed {m : Mapping} (mapped : space.get (la / pageBytes) = some m)
     (allowed : m.allows kind = true) :
     space.lookup kind la = some (m.frame * pageBytes + la % pageBytes) := by
-  rw [lookup, mapped, Option.filter_some, if_pos allowed]
+  rw [lookup, mapped, Option.filter_some, ite_eq_left allowed]
   rfl
 
 theorem AddressSpace.address_refused {m : Mapping} (mapped : space.get (la / pageBytes) = some m)
@@ -164,7 +164,5 @@ theorem Valid.holds (l : x.Valid boot f launch) (apart : x.pages.space.Apart)
 
 end ProcessImage
 end Linux
-
-/-! ## A file that is all code -/
 
 end X86.User
