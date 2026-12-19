@@ -24,6 +24,11 @@ structure Visible extends IntRegs where
 
 def visible (u : UserRegs) : Visible := ⟨intRegs u, u.fs.base, u.vec⟩
 
+def Visible.updates (env : WpEnv) (i : Instr) (a : Visible) (x : InstrState)
+    (Q : Visible → Contents → Prop) : Prop :=
+  ∀ r, Ordinary env.config r → visible r.user = a → env.Runs i.dispatch r x fun _ r' y =>
+    y.saved = x.saved ∧ ∃ b vec, r' = {withIntRegs r b with vec := vec} ∧ Q {a with toIntRegs := b, vec := vec} y.mem
+
 def Visible.computes (env : WpEnv) (i : Instr) (a : Visible) (x : InstrState)
     (Q : IntRegs → Contents → Prop) : Prop :=
   ∀ r, Ordinary env.config r → visible r.user = a → env.Runs i.dispatch r x fun _ r' y =>
@@ -82,8 +87,9 @@ inductive Program.Steps (x : σ) (a : Visible) (v : View interface State) : Prop
       (computes : ∀ onFault j saved,
         let s : WpEnv := ⟨h, v.kernel.space, f, onFault, ⟨h.cfg.cpu j, saved⟩⟩
         Ordinary h saved → visible saved.user = a → s.Restarts ⟨saved, v.mem, false⟩ →
-        Visible.computes s insn {a with rip := next} ⟨saved, v.mem, false⟩ fun b m =>
-          p.After x { a with toIntRegs := b } { v with mem := m }) : Steps x a v
+        (∀ mem, p.At x a {v with mem} → s.Restarts ⟨saved,mem,false⟩) →
+        Visible.updates s insn {a with rip := next} ⟨saved, v.mem, false⟩ fun b m =>
+          p.After x b { v with mem := m }) : Steps x a v
   | call {bytes : List Byte} {next : U64}
       (fetches : Fetches subset h f a.toIntRegs v bytes (.far .syscall) next)
       (stay : ∀ u rcx r11, Plain u → v.kernel.Plain i →

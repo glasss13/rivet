@@ -106,7 +106,7 @@ theorem Has.ofCode (s : MachineState) (code : Rivet.Code) (p : BitVec 64) (bs : 
   exact holds _ _ found
 
 abbrev Portable (bs : List Byte) (i : Instr) : Prop :=
-  bs ∈ portableEncodings (Encode.baseline .long64 []) i
+  bs ∈ portableEncodings (Encode.baseline .long64 requiredFeatures) i
 
 variable {s : MachineState} {X : Context} {a : Visible} {v : V}
   {p : BitVec 64} {bs : List Byte} {i : Instr}
@@ -116,7 +116,7 @@ theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes
     Fetches (fun _ _ _ => true) X.config X.footprint a.toIntRegs v bs i (p + BitVec.ofNat 64 bs.length) := by
   have eq := ExecutionStatus.running.inj (h.pc.symm.trans loc)
   subst p
-  refine ⟨⟨?_⟩, low, fun j => fun _ => portableEncodingsDecode _ _ _ _ (Encode.extends_baseline rfl) decodes, rfl, fun _ _ _ => rfl⟩
+  refine ⟨⟨?_⟩, low, fun j => fun _ => portableEncodingsDecode _ _ _ _ (Encode.extends_baseline (X.features j)) decodes, rfl, fun _ _ _ => rfl⟩
   intro k b found
   have bound := (List.getElem?_eq_some_iff.mp found).choose
   have at_k := bytes k b found
@@ -131,6 +131,26 @@ theorem Matches.fetch (h : Matches X s a v) (loc : s.status = .running p) (bytes
     exact here
   next => contradiction
 
+theorem oneUpdate {c : Changes} {P : MachineState → Prop}
+    (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
+    (low : p.toNat + bs.length ≤ 2 ^ 47)
+    (exec : ∀ {X a v}, Matches X s a v → ∀ onFault j saved,
+        let env : WpEnv := ⟨X.config, v.kernel.space, X.footprint, onFault, ⟨X.config.cfg.cpu j, saved⟩⟩
+        Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
+        Visible.updates env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
+          Running X s c P b { v with mem := m }) : Reaches s c P := by
+  constructor
+  · intro X a v m
+    refine .step (Running X s c P) ?_ (fun _ _ h => .done h)
+    intro σ plan x goal next _
+    refine .compute (m.fetch loc bytes decodes low) ?_
+    intro f j saved env o eq restarts _ r ord now
+    exact (exec m f j saved o eq restarts r ord now).mono fun _ _ _ ⟨same,b,vec,kept,h⟩ =>
+      ⟨same,b,vec,kept,next _ _ h⟩
+  · intro code stop
+    rw [loc] at stop
+    contradiction
+
 theorem oneOf {c : Changes} {P : MachineState → Prop}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)
     (low : p.toNat + bs.length ≤ 2 ^ 47)
@@ -139,17 +159,13 @@ theorem oneOf {c : Changes} {P : MachineState → Prop}
         Ordinary X.config saved → visible saved.user = a → env.Restarts ⟨saved, v.mem, false⟩ →
         Visible.computes env i { a with rip := p + BitVec.ofNat 64 bs.length } ⟨saved, v.mem, false⟩ fun b m =>
           Running X s c P { a with toIntRegs := b } { v with mem := m }) : Reaches s c P := by
-  constructor
-  · intro X a v m
-    refine .step (Running X s c P) ?_ (fun _ _ h => .done h)
-    intro σ plan x goal next _
-    refine .compute (m.fetch loc bytes decodes low) ?_
-    intro f j saved env o eq restarts r ord now
-    exact (exec m f j saved o eq restarts r ord now).mono fun _ _ _ ⟨same,b,kept,h⟩ =>
-      ⟨same,b,kept,next _ _ h⟩
-  · intro code stop
-    rw [loc] at stop
-    contradiction
+  refine oneUpdate loc bytes decodes low ?_
+  intro X a v m f j saved env o eq restarts r ord now
+  refine (exec m f j saved o eq restarts r ord now).mono ?_
+  rintro _ _ _ ⟨same,b,rfl,h⟩
+  refine ⟨same,b,r.vec,rfl,?_⟩
+  rw [show r.vec = a.vec from congrArg Visible.vec now]
+  exact h
 
 theorem oneVisible {c : Changes} {t : MachineState}
     (loc : s.status = .running p) (bytes : Has s p bs) (decodes : Portable bs i)

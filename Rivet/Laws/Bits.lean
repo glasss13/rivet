@@ -1,0 +1,150 @@
+module
+public import Rivet.Laws.Register
+
+@[expose] public section
+namespace Rivet.Internal
+open X86 X86.User X86.User.Linux X86.User.WpEnv
+set_option maxHeartbeats 2000000
+set_option maxRecDepth 4096
+
+@[rivet] def bitIndex (w : Size16Up) (regs : Rivet.Reg → U64) : Input → U64
+  | .imm v => BitVec.ofNat 64 ((v.setWidth w.bits).toNat % w.bits)
+  | .reg g => ((regs g).setWidth w.bits).signExtend 64
+
+theorem computes_bt {env : WpEnv} {a : IntRegs} {state : InstrState} {g : Rivet.Reg}
+    {w : Size16Up} {idx : Input} {Q : IntRegs → Contents → Prop}
+    (k : let offset := bitIndex w (fun r => a.gpr.get (reg r)) idx
+         ∀ f : Flags, f.cf = ((a.gpr.get (reg g)).setWidth w.bits).getLsbD (offset.toNat % w.bits) →
+           Q {a with flags := f} state.mem) :
+    env.Computes (.bitOps (.bt w (.reg (.low (reg g))) (idx.testOperand w.size))) a state Q := by
+  rintro r _ rfl
+  cases w <;> cases idx <;> refine ⟨trivial, fun free _ => ?_⟩ <;> cases free
+  all_goals try refine ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ?_⟩⟩⟩⟩
+  all_goals refine ⟨trivial,fun free _ => ?_⟩ <;> cases free
+  all_goals try refine ⟨trivial,fun _ _ => ?_⟩
+  all_goals refine ⟨rfl,_,rfl,k _ ?_⟩ <;> rfl
+
+theorem Contract.bt (pc : U64) (w : Size16Up) (g : Rivet.Reg) (idx : Input) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.bitOps (.bt w (.reg (.low (reg g))) (idx.testOperand w.size))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : idx.valid) :
+    let offset := bitIndex w s.registers idx
+    Reaches s {} (fun t => ∃ sign overflow zero, t = {s with
+      status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := zero, signFlag := sign,
+      carryFlag := ((s.registers g).setWidth w.bits).getLsbD (offset.toNat % w.bits), overflowFlag := overflow }) := by
+  intro offset
+  refine oneOf location fetched decoded low ?_
+  intro X a v m _ _ saved env _ _ _ r ord now
+  suffices env.Computes (.bitOps (.bt w (.reg (.low (reg g))) (idx.testOperand w.size)))
+      {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} ⟨saved,v.mem,false⟩
+      (fun b u => Running X s {} _ {a with toIntRegs := b} {v with mem := u}) from
+    this r ord (congrArg Visible.toIntRegs now)
+  apply computes_bt
+  have off : bitIndex w (fun r => a.gpr.get (reg r)) idx = offset := by
+    cases idx with
+    | imm => rfl
+    | reg i => simp only [offset,bitIndex,m.regs i source]
+  dsimp only
+  rw [off,m.regs g real]
+  intro f cf
+  refine ⟨_,?_,?_,f.sf,f.of,f.zf,rfl⟩
+  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,m.regs,rfl,cf,rfl,rfl,m.fs,m.xmm,m.files,m.system⟩
+  exact ⟨fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+
+theorem scanFlags {env : WpEnv} {r : Regs} {state : InstrState} {n : Nat} {x : Bits n} {u : ChipResult}
+    {Q : Unit → Regs → InstrState → Prop}
+    (k : ∀ f : Flags, f.zf = (x.toNat == 0) → Q () {r with flags := f} state) :
+    env.Runs (Insn.setScanFlags u x) r state Q := by
+  refine .bind (.done rfl (.bind (.done (show Sem.quirk .scanFreesFlags _ _ =
+    .ret (env.env.cpu.hasQuirk .scanFreesFlags, _) from rfl) ?_)))
+  cases env.env.cpu.hasQuirk .scanFreesFlags
+  · refine ⟨trivial,fun keep _ => ?_⟩
+    cases keep
+    · refine ⟨trivial, fun free _ => ?_⟩
+      cases free
+      · exact k _ rfl
+      exact ⟨trivial,fun _ _ => k _ rfl⟩
+    exact k _ rfl
+  refine ⟨trivial, fun free _ => ?_⟩
+  cases free
+  · exact k _ rfl
+  exact ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => ⟨trivial,fun _ _ =>
+    ⟨trivial,fun _ _ => ⟨trivial,fun _ _ => k _ rfl⟩⟩⟩⟩⟩
+
+attribute [rivet] Insn.Half.firstSet
+
+@[rivet] def scanValue (w : Size32Up) (start : Insn.Half) (old : U64) (x : Bits w.bits) (clear : Bool) : U64 :=
+  if x.toNat == 0 then
+    if clear then (old.setWidth w.bits).setWidth 64 else old
+  else (BitVec.ofNat w.bits (start.firstSet x)).setWidth 64
+
+theorem conditionalWrite {env : WpEnv} {r : Regs} {s : InstrState} {Q} {m : Sem Unit} {d : Choice}
+    (kept : Q () r s) (changed : env.Runs m r s Q) : env.Runs (Sem.whenShown d m) r s Q := by
+  refine ⟨trivial, fun b _ => ?_⟩
+  cases b
+  · exact kept
+  exact changed
+
+theorem computes_scan {env : WpEnv} {a : IntRegs} {state : InstrState} {g src : Rivet.Reg}
+    {w : Size32Up} {start : Insn.Half} {Q : IntRegs → Contents → Prop}
+    (k : let x := (a.gpr.get (reg src)).setWidth w.bits
+         ∀ (clear : Bool) (f : Flags), f.zf = (x.toNat == 0) →
+           Q {a.set (reg g) (scanValue w start (a.gpr.get (reg g)) x clear) with flags := f} state.mem) :
+    env.Computes (.bitOps (.scan start w.embed (reg g) (.reg (.low (reg src))))) a state Q := by
+  rintro r _ rfl
+  let x := (r.gpr.get (reg src)).setWidth w.bits
+  have same : r.gpr.set (reg g) (r.gpr.get (reg g)) = r.gpr := by
+    apply Table.ext
+    intro i
+    simp [Table.get_set]
+    intro h; rw [h]
+  refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done rfl ?_))))))
+  have branch : ∀ (b : Bool), (x.toNat == 0) = b →
+      ∀ f : Flags, f.zf = (x.toNat == 0) → ∀ clear : Bool,
+      Q { (intRegs r.user).set (reg g) (if b then
+        if clear then ((r.gpr.get (reg g)).setWidth w.bits).setWidth 64 else r.gpr.get (reg g)
+        else (BitVec.ofNat w.bits (start.firstSet x)).setWidth 64) with flags := f} state.mem := by
+    intro b h f z clear
+    subst b
+    exact k clear f z
+  cases w <;> dsimp only [Insn.RegMem.read,Insn.readReg,Insn.readGpr] at *
+  all_goals split
+  all_goals first
+    | refine .done rfl (scanFlags ?_)
+    | refine conditionalWrite (scanFlags ?_) (.done rfl (scanFlags ?_))
+  all_goals intro f z
+  all_goals first
+    | refine ⟨rfl,_,rfl,branch false (Bool.eq_false_iff.mpr (by assumption)) f z false⟩
+    | refine ⟨rfl,_,rfl,branch true ?_ f z true⟩; assumption
+    | have h := branch true (by assumption) f z false
+      simp only [Bool.false_eq_true, ↓reduceIte,IntRegs.set,intRegs,same] at h
+      exact ⟨rfl,_,rfl,h⟩
+
+theorem Contract.scan (pc : U64) (start : Insn.Half) (w : Size32Up) (g src : Rivet.Reg) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.bitOps (.scan start w.embed (reg g) (.reg (.low (reg src))))))
+    (low : pc.toNat + bs.length ≤ 2 ^ 47) (real : g ≠ .fsBase) (source : src ≠ .fsBase) :
+    let x := (s.registers src).setWidth w.bits
+    Reaches s {registers := [g]} (fun t => ∃ carry sign overflow clear, t =
+      {s.writeRegister g (scanValue w start (s.registers g) x clear) with
+        status := .running (pc + BitVec.ofNat 64 bs.length), zeroFlag := x.toNat == 0, signFlag := sign,
+        carryFlag := carry, overflowFlag := overflow}) := by
+  intro x
+  refine oneOf location fetched decoded low ?_
+  intro X a v m _ _ saved env _ _ _ r ord now
+  suffices env.Computes (.bitOps (.scan start w.embed (reg g) (.reg (.low (reg src)))))
+      {a.toIntRegs with rip := pc + BitVec.ofNat 64 bs.length} ⟨saved,v.mem,false⟩
+      (fun b u => Running X s {registers := [g]} _ {a with toIntRegs := b} {v with mem := u}) from
+    this r ord (congrArg Visible.toIntRegs now)
+  apply computes_scan
+  dsimp only
+  rw [m.regs src source,m.regs g real]
+  intro clear f zf
+  refine ⟨_,?_,?_,f.cf,f.sf,f.of,clear,rfl⟩
+  · exact ⟨⟨m.apart,m.low,m.byte⟩,rfl,setReg m g _ _ _,zf,rfl,rfl,rfl,
+      by simp [MachineState.writeRegister,Ne.symm real,m.fs],m.xmm,m.files,m.system⟩
+  refine ⟨?_,fun _ _ _ => rfl,fun _ _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl⟩
+  intro _ r ne
+  simp [MachineState.writeRegister, show r ≠ g by simpa using ne]
+
+end Rivet.Internal

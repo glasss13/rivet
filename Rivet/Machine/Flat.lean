@@ -51,7 +51,9 @@ structure System (kernel : Rivet.Kernel) (state : State) : Prop where
   low : kernel.breakStart = BitVec.ofNat 64 state.startBrk
   brk : kernel.programBreak = BitVec.ofNat 64 state.brk
   passes : ∀ call, (state.task 0).seccomp.Passes call
-  inherited : state.Has 0 1 ∧ state.Inherits 0 1
+  stdout : state.Has 0 1
+  inherited : ∀ n, state.Inherits 0 n
+  active : ∀ page, state.mm.lazyFree page = false
 
 structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop extends Flat X s v where
   pc : s.status = .running a.rip
@@ -68,7 +70,7 @@ structure Matches (X : Context) (s : MachineState) (a : Visible) (v : V) : Prop 
 abbrev stream (m : Rivet.Memory) (p : U64) (n : Nat) : List Byte :=
   (readSlice m p n).map (fun b => BitVec.ofFin b)
 
-theorem word_bytes (p : U64) {n} (w : Bits n) (small : n ≤ 64) : stream (littleEndianAt w p) p (n / 8) = w.toBytes := by
+theorem word_bytes (p : U64) {n} (w : Bits n) (small : n ≤ 128) : stream (littleEndianAt w p) p (n / 8) = w.toBytes := by
   simp only [stream, readSlice, List.map_map, Bits.toBytes]
   apply List.map_congr_left
   intro i hi
@@ -78,7 +80,7 @@ theorem word_bytes (p : U64) {n} (w : Bits n) (small : n ≤ 64) : stream (littl
     BitVec.toNat_ofNat, Nat.mod_eq_of_lt (show i < 2^64 by omega), Bits.lane, Bits.slice,
     Bits.zext, BitVec.toNat_setWidth, BitVec.toNat_ushiftRight]
 
-theorem read_bytes (m : Rivet.Memory) (p : U64) {n} (small : n ≤ 8) :
+theorem read_bytes (m : Rivet.Memory) (p : U64) {n} (small : n ≤ 16) :
     stream m p n = Bits.toBytes (readLittleEndian m p n) := by
   rw [← word_bytes p _ (by omega), show (8 * n) / 8 = n by omega]
   apply congrArg (List.map _)
@@ -102,36 +104,36 @@ theorem Flat.bytes (h : Flat X s v) {n} (per : permits s.kernel (access k) p n) 
   cases hit
   exact hb
 
-theorem Flat.word (h : Flat X s v) {n} (per : permits s.kernel (access k) p n) (small : n ≤ 8 := by decide) :
+theorem Flat.word (h : Flat X s v) {n} (per : permits s.kernel (access k) p n) (small : n ≤ 16 := by decide) :
     PointsTo v.kernel.space X.footprint v.mem k p.toNat (Bits.toBytes (readLittleEndian s.memory p n)) := by
   rw [← read_bytes _ _ small]
   exact h.bytes per
 
-theorem Flat.write (h : Flat X s v) (w : Width) (per : permits s.kernel Access.writable p w.bytes)
-    (val : Bits w.bits) :
-    Flat X (s.writeMemory p w val) {v with mem := v.kernel.space.store v.mem p.toNat val.toBytes} := by
+theorem Flat.store (h : Flat X s v) {n : Nat} (per : permits s.kernel Access.writable p n)
+    (values : Rivet.Memory) (bytes : List Byte) (size : bytes.length ≤ n)
+    (eqBytes : stream values p n = bytes ++ (stream s.memory p n).drop bytes.length) :
+    Flat X {s with memory := s.memory.storeBytes p n values}
+      {v with mem := v.kernel.space.store v.mem p.toNat bytes} := by
   refine ⟨h.apart, h.low, ?_⟩
   intro k q ok
   change access k (s.kernel.access q) = true at ok
   obtain ⟨pa, find, old, allow⟩ := h.byte k q ok
   refine ⟨pa, find, ?_, allow⟩
-  change (v.kernel.space.store v.mem p.toNat val.toBytes).get pa =
-    BitVec.ofFin (s.memory.storeBytes p w.bytes (littleEndianAt val p) q)
+  change (v.kernel.space.store v.mem p.toNat bytes).get pa =
+    BitVec.ofFin (s.memory.storeBytes p n values q)
   rw [Rivet.Memory.storeBytes]
   split
   next inside =>
     obtain ⟨fits, allowed⟩ := Rivet.Internal.permits_iff.mp per
     have room := h.bytes (k := .write) per
-    have len : (stream s.memory p w.bytes).length = w.bits / 8 := by simp [stream,readSlice]; rfl
-    have after := room.store (bytes := val.toBytes) room h.apart (by rw [length_toBytes,len]; exact Nat.le_refl _)
-    rw [length_toBytes, List.drop_eq_nil_of_le (Nat.le_of_eq len), List.append_nil] at after
+    have len : (stream s.memory p n).length = n := by simp [stream,readSlice]
+    have after := room.store (bytes := bytes) room h.apart (by rw [len]; exact size)
+    rw [← eqBytes] at after
     let i := q.toNat - p.toNat
     have off : p.toNat + i = q.toNat := by unfold i; omega
-    have iq : i < w.bytes := by unfold i; omega
+    have iq : i < n := by unfold i; omega
     have eq : p + BitVec.ofNat 64 i = q := by bv_omega
-    have hit : val.toBytes[i]? = some (BitVec.ofFin (littleEndianAt val p q)) := by
-      rw [← word_bytes p _ (by cases w <;> decide)]
-      change i < w.bits / 8 at iq
+    have hit : (stream values p n)[i]? = some (BitVec.ofFin (values q)) := by
       simp only [stream, readSlice, List.getElem?_map, List.getElem?_range iq, Option.map_some, eq]
     obtain ⟨other, found, value, _⟩ := after.byte i _ hit
     rw [off] at found
@@ -143,10 +145,25 @@ theorem Flat.write (h : Flat X s v) (w : Width) (per : permits s.kernel Access.w
       rintro (_ | i) b hit
       · cases hit; exact ⟨pa, find, old, allow⟩
       · simp at hit
-    have after := before.store_outside (more := val.toBytes) (start := p.toNat) h.apart
-      (by rw [length_toBytes, List.length_singleton]; change ¬(_ ∧ q.toNat < p.toNat + w.bits / 8) at outside; omega)
+    have after := before.store_outside (more := bytes) (start := p.toNat) h.apart
+      (by rw [List.length_singleton]; change ¬(_ ∧ q.toNat < p.toNat + n) at outside; omega)
     obtain ⟨other, found, value, _⟩ := after.head
     cases AddressSpace.address_unique find found
     exact value
+
+theorem Flat.write (h : Flat X s v) {n : Nat} (small : n ≤ 128) (per : permits s.kernel Access.writable p (n / 8))
+    (val : Bits n) :
+    Flat X {s with memory := s.memory.storeBytes p (n / 8) (littleEndianAt val p)} {v with mem := v.kernel.space.store v.mem p.toNat val.toBytes} := by
+  refine h.store per _ _ (by rw [length_toBytes]; exact Nat.le_refl _) ?_
+  rw [word_bytes p val small, length_toBytes, List.drop_eq_nil_of_le (by simp [stream,readSlice]),List.append_nil]
+
+theorem Flat.receive (h : Flat X s v) {n : Nat} (per : permits s.kernel Access.writable p n)
+    (data : List (Fin 256)) (size : data.length ≤ n) :
+    Flat X {s with memory := s.memory.storeBytes p n (bytesAt data p s.memory)}
+      {v with mem := v.kernel.space.store v.mem p.toNat (data.map BitVec.ofFin)} := by
+  refine h.store per _ _ (by simpa) ?_
+  have fits := (permits_iff.mp per).1
+  simp only [stream, readSlice_bytesAt (base := p) (address := p) (size := n) 0 (by simp) (by omega), List.drop_zero,
+    Nat.sub_zero,List.take_of_length_le size,List.map_append,List.length_map,List.map_drop]
 
 end Rivet.Internal

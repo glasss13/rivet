@@ -50,21 +50,23 @@ theorem Computes.ret (rsp : a.gpr.get .rsp = sp)
   rw [zero]
   exact ⟨rfl,_,rfl,k⟩
 
-theorem Computes.call {d : U64} {old} (apart : s.space.Apart) (rsp : a.gpr.get .rsp = sp + 8#64)
+theorem Runs.callTo {r : Regs} {old} {Q : Unit → Regs → InstrState → Prop}
+    {addr : U64} {shadow : Bool} (apart : s.space.Apart) (o : Ordinary s.config r)
+    (rsp : r.gpr.get .rsp = sp + 8#64)
     (held : PointsTo s.space s.footprint x.mem .write sp.toNat old) (size : old.length = 8)
-    (target : (a.rip + d).toNat < 2^47)
-    (k : Q {a.set .rsp sp with rip := a.rip + d} (s.space.store x.mem sp.toNat a.rip.toBytes)) :
-    s.Computes (.branch (.call .b64 d)) a x Q := by
-  rintro r o rfl
+    (target : addr.toNat < 2^47)
+    (k : Q () {r with gpr := r.gpr.set .rsp sp, rip := addr}
+      {x with mem := s.space.store x.mem sp.toNat r.rip.toBytes}) :
+    s.Runs (Insn.callTo .b64 addr shadow) r x Q := by
   obtain rfl : r.gpr.get .rsp + -8#64 = sp := by
     rw [show r.gpr.get .rsp = _ from rsp, ← BitVec.sub_eq_add_neg, BitVec.add_sub_cancel]
-  refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done rfl ?_))))))
+  refine .bind (.bind (.done rfl ?_))
   rw [noShadow o, Bool.and_false]
   refine .bind (.bind (.lift ?_))
   refine ⟨trivial, fun free _ => ?_⟩
-  have check : Sem.checkTarget (r.rip + d) s.env r = .ret ((),r) :=
+  have check : Sem.checkTarget addr s.env r = .ret ((),r) :=
     bind_done (o.linearCode (canonical_low target)) rfl
-  have early (m : Sem Unit) : Sem.beforeFault (Sem.checkTarget (r.rip + d)) m s.env r = .ret ((),r) := by
+  have early (m : Sem Unit) : Sem.beforeFault (Sem.checkTarget addr) m s.env r = .ret ((),r) := by
     refine bind_done (attempt_done (a := ((),r)) ?_) rfl
     exact bind_done check rfl
   simp only [User.Wp]
@@ -77,5 +79,23 @@ theorem Computes.call {d : U64} {old} (apart : s.space.Apart) (rsp : a.gpr.get .
   refine .bind (.bind (.done rfl (.done (when_false ?_) ?_)))
   · change (t.shadowActive && !t.in64BitMode) = false
     rw [noShadow ot,Bool.false_and]
-  exact .jump (target := r.rip + d) ot target ⟨rfl,_,rfl,k⟩
+  exact .jump (target := addr) ot target k
+theorem Computes.call {d : U64} {old} (apart : s.space.Apart) (rsp : a.gpr.get .rsp = sp + 8#64)
+    (held : PointsTo s.space s.footprint x.mem .write sp.toNat old) (size : old.length = 8)
+    (target : (a.rip + d).toNat < 2^47)
+    (k : Q {a.set .rsp sp with rip := a.rip + d} (s.space.store x.mem sp.toNat a.rip.toBytes)) :
+    s.Computes (.branch (.call .b64 d)) a x Q := by
+  rintro r o rfl
+  refine .bind (.done rfl (.bind (.done rfl ?_)))
+  exact .callTo plain restarts low apart o rsp held size target ⟨rfl,_,rfl,k⟩
+
+omit plain restarts low in
+theorem tracking {r : Regs} (o : Ordinary s.config r) (t : Tracking) :
+    t.apply s.env r = .ret ((),r) := by
+  have off : r.tracking = false := by
+    rw [Regs.tracking,o.enforcement]
+    change (_ && false && _) = false
+    simp
+  exact bind_done rfl (when_done (bind_done rfl (when_done (bind_done rfl (when_false off)))))
+
 end X86.User.WpEnv

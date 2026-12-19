@@ -9,6 +9,11 @@ namespace Rivet.Internal
 
 section Identities
 
+@[rivet] theorem narrowSignExtend {n m : Nat} (x : BitVec n) (h : n ≤ m) :
+    (x.signExtend m).setWidth n = x := by
+  ext i hi
+  simp [← BitVec.getLsbD_eq_getElem, BitVec.getLsbD_signExtend,hi,show i < m by omega]
+
 attribute [rivet] Nat.add_zero
 attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq BitVec.setWidth_zero
   BitVec.extractLsb'_eq_self BitVec.ushiftRight_zero BitVec.shiftLeft_zero

@@ -118,7 +118,7 @@ theorem parts {n : Nat} (held : PointsTo s.space s.footprint x.mem kind la.toNat
   rw [← inPage left beginFits, ← inPage right endFits, AddressSpace.loc, AddressSpace.loc,
     AddressSpace.loc, ← List.filterMap_append,Nat.add_zero,List.range'_append_1,Nat.add_sub_of_le (Nat.le_of_lt lt)]
 
-theorem Wp.locateWord {Q n} (bound : 0 < n ∧ n ≤ 8) (saved : Plain x.saved.user) (restarts : s.Restarts x)
+theorem Wp.locateWord {Q n} (bound : 0 < n ∧ n ≤ 16) (saved : Plain x.saved.user) (restarts : s.Restarts x)
     (held : PointsTo s.space s.footprint x.mem kind la.toNat bytes)
     (size : bytes.length = n) (low : la.toNat + n ≤ 2^47)
     (k : Q (s.space.loc kind la.toNat n) x) :

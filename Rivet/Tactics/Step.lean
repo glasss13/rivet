@@ -1,5 +1,9 @@
 module
-public import Rivet.Laws.Integer
+public import Rivet.Laws.Division
+public import Rivet.Laws.Bits
+public import Rivet.Laws.Operands
+public import Rivet.Laws.Exchange
+public import Rivet.Laws.Vector
 public import Rivet.Laws.Syscalls
 public meta import Rivet.Laws.Instructions
 public meta import X86.Encode.Portable
@@ -59,7 +63,8 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 
 meta def branches : List (Name × String × Name × Name) :=
-  [(``Contract.jcc, "a conditional jump", `taken, `fallthrough)]
+  [(``Contract.jcc, "a conditional jump", `taken, `fallthrough),
+   (``Contract.cmpxchg, "`cmpxchg`", `exchanged, `failed)]
 
 private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (op : X86.Instr) (raw : Expr) :
     MetaM (Name × Array Expr) := do
@@ -95,13 +100,25 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | .r14 => pure (toExpr Reg.r14)
     | .r15 => pure (toExpr Reg.r15)
     | _ => throwError unsupported
+  let xmm (v : X86.VReg) : MetaM Expr := do
+    let info ← getConstInfoInduct ``Xmm
+    let some name := info.ctors[v.toNat]? | throwError unsupported
+    return mkConst name
+  let vector (op : Expr) (dst src : X86.VReg) : MetaM (Name × Array Expr) := do
+    return (``Contract.xmm, #[op, ← xmm dst, ← xmm src])
   let operand {sz : X86.Size} : X86.Insn.RegMemImm sz → MetaM Expr
     | .reg (.low x) => do pure (mkApp (mkConst ``Input.reg) (← gpr x))
     | .imm n => pure (mkApp (mkConst ``Input.imm) (toExpr (n.setWidth 64 : BitVec 64)))
     | _ => throwError unsupported
-  let disp (index : Option X86.Insn.Index) (d : BitVec 64) : MetaM Expr := do
-    let some i := index | return mkApp (mkConst ``Displacement.plain) (toExpr d)
-    return mkApp3 (mkConst ``Displacement.indexed) (← gpr i.reg) (toExpr i.scale) (toExpr d)
+  let address : X86.Insn.Address → MetaM Expr
+    | ⟨.ds, .rip, d, .b64⟩ => pure (mkApp (mkConst ``Displacement.relative) (toExpr d))
+    | ⟨.ds, .regs none none, d, .b64⟩ => pure (mkApp (mkConst ``Displacement.absolute) (toExpr d))
+    | ⟨.ds, .regs none (some i), d, .b64⟩ => do
+      return mkApp3 (mkConst ``Displacement.scaled) (← gpr i.reg) (toExpr i.scale) (toExpr d)
+    | ⟨.ss, .regs (some b) idx, d, .b64⟩ | ⟨.ds, .regs (some b) idx, d, .b64⟩ => do
+      let some i := idx | return mkApp2 (mkConst ``Displacement.plain) (← gpr b) (toExpr d)
+      return mkApp4 (mkConst ``Displacement.indexed) (← gpr b) (← gpr i.reg) (toExpr i.scale) (toExpr d)
+    | _ => throwError unsupported
   let wide : X86.Size → MetaM Name
     | .b32 => pure ``X86.Size32Up.b32
     | .b64 => pure ``X86.Size32Up.b64
@@ -111,61 +128,132 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     | .b16 => ``X86.Size.b16
     | .b32 => ``X86.Size.b32
     | .b64 => ``X86.Size.b64
+  let word : X86.Size16Up → Name
+    | .b16 => ``X86.Size16Up.b16
+    | .b32 => ``X86.Size16Up.b32
+    | .b64 => ``X86.Size16Up.b64
+  let regImm {sz : X86.Size} : X86.Insn.RegImm sz → MetaM Expr
+    | .reg g => operand (sz := sz) (.reg g)
+    | .imm v => operand (sz := sz) (.imm v)
+  let signed : X86.Insn.Sign → Name
+    | .signed => ``X86.Insn.Sign.signed
+    | .unsigned => ``X86.Insn.Sign.unsigned
+  let indirect (rule : Name) (t : X86.Insn.Tracking) (src : X86.Insn.RegMem .b64) : MetaM (Name × Array Expr) := do
+    let tracking := match t with
+      | .tracked => ``X86.Insn.Tracking.tracked
+      | .noTrack => ``X86.Insn.Tracking.noTrack
+    let arg ← match src with
+      | .reg (.low g) => pure (mkApp (mkConst ``Indirect.reg) (← gpr g))
+      | .mem addr => pure (mkApp (mkConst ``Indirect.mem) (← address addr))
+      | _ => throwError unsupported
+    return (rule, #[mkConst tracking, arg])
   match op with
+  | .simdMove (.movFromInt .legacy lane dst (.reg src)) =>
+    return (``Contract.movd, #[mkConst (← wide lane.size), ← xmm dst, ← gpr src])
+  | .simdMove (.mov align lane .legacy dst (.mem addr)) =>
+    return (``Contract.loadXmm, #[toExpr align, toExpr lane, ← xmm dst, ← address addr])
+  | .simdMove (.movStore align lane .legacy addr src) =>
+    return (``Contract.storeXmm, #[toExpr align, toExpr lane, ← xmm src, ← address addr])
+  | .simdMove (.mov align lane .legacy dst (.reg src)) =>
+    vector (mkApp2 (mkConst ``VectorOp.copy) (toExpr align) (toExpr lane)) dst src
+  | .simdInt (.floatLogic .xor .single (.legacy dst (.reg src))) =>
+    vector (mkConst ``VectorOp.xorps) dst src
+  | .simdShuffle (.unpck .low .b8 (.vec (.legacy dst (.reg src)))) =>
+    vector (mkConst ``VectorOp.punpcklbw) dst src
+  | .simdShuffle (.shuffle op (.vec (.legacy dst (.reg src))) order) =>
+    let kind ← match op with
+      | .pshufd => pure ``VectorOp.pshufd
+      | .pshuflw => pure ``VectorOp.pshuflw
+      | _ => throwError unsupported
+    vector (mkApp (mkConst kind) (toExpr (order : BitVec 8))) dst src
+  | .exchange (.cmpxchg sz (.mem .locked addr) (.low src)) =>
+    return (``Contract.cmpxchg, #[mkConst (size sz), ← address addr, ← gpr src])
+  | .stack (.leave .b64) => return (``Contract.leave, #[])
+  | .arithmetic (.div sign sz (.reg (.low src)) .set) =>
+    return (``Contract.div, #[mkConst (signed sign), mkConst (← wide sz), ← gpr src])
+  | .arithmetic (.not sz (.inPlace (.reg (.low r)))) =>
+    return (``Contract.not, #[mkConst (size sz), ← gpr r])
+  | .arithmetic (.withCarry op sz (.inPlace (.reg (.low r) src))) =>
+    let kind := match op with
+      | .adc => ``X86.Insn.CarryOp.adc
+      | .sbb => ``X86.Insn.CarryOp.sbb
+    return (``Contract.carry, #[mkConst (size sz), mkConst kind, ← gpr r, ← operand src])
+  | .move (.cwd sz) => return (``Contract.cwd, #[mkConst (word sz)])
+  | .bitOps (.scan start sz dst (.reg (.low src))) =>
+    let half := match start with
+      | .low => ``X86.Insn.Half.low
+      | .high => ``X86.Insn.Half.high
+    return (``Contract.scan, #[mkConst half, mkConst (← wide sz.size), ← gpr dst, ← gpr src])
+  | .bitOps (.bt sz (.reg (.low g)) idx) =>
+    return (``Contract.bt, #[mkConst (word sz), ← gpr g, ← regImm idx])
+  | .bitOps (.setcc c (.reg (.low r))) =>
+    if usesParity c then throwError unsupported
+    return (``Contract.setcc, #[toExpr c, ← mkEqRefl (toExpr false), ← gpr r])
+  | .move (.cmovcc c sz (.inPlace r) (.reg (.low q))) =>
+    if usesParity c then throwError unsupported
+    return (``Contract.cmovcc, #[toExpr c, ← mkEqRefl (toExpr false), mkConst (word sz), ← gpr r, ← gpr q])
+  | .move (.lea sz r addr) =>
+    return (``Contract.leaReg, #[mkConst (word sz), ← gpr r, ← address addr])
   | .move .nop => return (``Contract.nop, #[])
+  | .arithmetic (.cmp sz (.mem addr src)) =>
+    return (``Contract.compare, #[mkConst (size sz), mkApp (mkConst ``Comparison.left) (← regImm src), ← address addr])
+  | .arithmetic (.cmp sz (.reg (.low r) (.mem addr))) =>
+    return (``Contract.compare, #[mkConst (size sz), mkApp (mkConst ``Comparison.right) (← gpr r), ← address addr])
   | .arithmetic (.cmp sz (.reg (.low r) src)) => return (``Contract.cmp, #[mkConst (size sz), ← gpr r, ← operand src])
   | .arithmetic (.unary op sz (.inPlace (.reg (.low r))) .set) =>
-    let w ← wide sz
+    let w := size sz
     let kind := match op with
       | .inc => ``X86.Insn.UnaryOp.inc
       | .dec => ``X86.Insn.UnaryOp.dec
       | .neg => ``X86.Insn.UnaryOp.neg
     return (``Contract.unary, #[mkConst w, mkConst kind, ← gpr r])
+  | .arithmetic (.test sz (.mem addr) src) =>
+    return (``Contract.testMem, #[mkConst (size sz), ← address addr, ← regImm src])
   | .arithmetic (.test sz (.reg (.low r)) src) =>
-    let width := size sz
-    let arg ← match src with
-      | .reg g => operand (sz := sz) (.reg g)
-      | .imm v => operand (sz := sz) (.imm v)
-    return (``Contract.test, #[mkConst width,← gpr r,arg])
-  | .shift (.shift op sz (.inPlace (.reg (.low r))) (.imm n) .set) =>
-    let w ← wide sz
-    let kind ← match op with
-      | .shl => pure ``X86.Insn.PlainShift.shl
-      | .shr => pure ``X86.Insn.PlainShift.shr
-      | .sar => pure ``X86.Insn.PlainShift.sar
-      | _ => throwError unsupported
-    return (``Contract.shift, #[mkConst w, mkConst kind, ← gpr r, toExpr (n : BitVec 8)])
+    return (``Contract.test, #[mkConst (size sz), ← gpr r, ← regImm src])
+  | .shift (.shift op sz (.inPlace (.reg (.low r))) count .set) =>
+    let kind := match op with
+      | .shl => ``X86.Insn.ShiftOp.shl
+      | .shr => ``X86.Insn.ShiftOp.shr
+      | .sar => ``X86.Insn.ShiftOp.sar
+      | .rol => ``X86.Insn.ShiftOp.rol
+      | .ror => ``X86.Insn.ShiftOp.ror
+    let arg := match count with
+      | .cl => mkConst ``X86.Insn.ShiftCount.cl
+      | .imm n => mkApp (mkConst ``X86.Insn.ShiftCount.imm) (toExpr (n : BitVec 8))
+    return (``Contract.shift, #[mkConst (← wide sz), mkConst kind, ← gpr r, arg])
+  | .arithmetic (.mul sign sz (.reg (.low src)) .set) =>
+    return (``Contract.mul, #[mkConst (signed sign), mkConst (← wide sz), ← gpr src])
+  | .arithmetic (.imul sz (.inPlace dst) (.reg (.low src)) .set) =>
+    return (``Contract.imul, #[mkConst (← wide sz.size), ← gpr dst, ← gpr src, toExpr (none : Option (BitVec 64))])
+  | .arithmetic (.imulImm sz dst (.reg (.low src)) n .set) =>
+    return (``Contract.imul, #[mkConst (← wide sz.size), ← gpr dst, ← gpr src, toExpr (some (n.setWidth 64 : BitVec 64))])
   | .arithmetic (.alu op sz (.inPlace (.reg (.low r) src)) .set) =>
-    let w ← wide sz
+    let w := size sz
     let kind := match op with
       | .add => ``X86.Insn.AluOp.add
       | .sub => ``X86.Insn.AluOp.sub
       | .and => ``X86.Insn.AluOp.and
       | .or => ``X86.Insn.AluOp.or
       | .xor => ``X86.Insn.AluOp.xor
+    if let .mem addr := src then
+      return (``Contract.aluMem, #[mkConst w, mkConst kind, ← gpr r, ← address addr])
     return (``Contract.alu, #[mkConst w,mkConst kind, ← gpr r, ← operand src])
-  | .move (.lea .b64 r ⟨.ds,.rip,d,.b64⟩) => return (``Contract.lea, #[← gpr r,toExpr d])
-  | .move (.mov .b64 (.reg (.low r) (.imm n))) => return (``Contract.movImm, #[← gpr r,toExpr (n : BitVec 64)])
-  | .move (.mov .b32 (.reg (.low r) (.imm n))) => return (``Contract.mov32, #[← gpr r,toExpr (n : BitVec 32)])
-  | .move (.mov sz (.reg (.low r) (.reg (.low q)))) =>
-    let w ← wide sz
-    return (``Contract.movReg, #[mkApp (mkConst ``RegisterMove.copy) (mkConst w), ← gpr r, ← gpr q])
-  | .move (.extend sign dst r width (.reg (.low q))) =>
-    let sg := match sign with
-      | .signed => ``X86.Insn.Sign.signed
-      | .unsigned => ``X86.Insn.Sign.unsigned
-    let w ← match dst with
-      | .b32 => pure ``X86.Size32Up.b32
-      | .b64 => pure ``X86.Size32Up.b64
-      | _ => throwError unsupported
+  | .move (.extend sign dst r width src) =>
     let sz := match width with
       | .b8 => ``X86.Size32Down.b8
       | .b16 => ``X86.Size32Down.b16
       | .b32 => ``X86.Size32Down.b32
-    let move := mkApp3 (mkConst ``RegisterMove.extend) (mkConst sg) (mkConst w) (mkConst sz)
-    return (``Contract.movReg, #[move, ← gpr r, ← gpr q])
+    let args := #[mkConst (signed sign), mkConst (word dst), mkConst sz]
+    match src with
+    | .reg (.low q) => return (``Contract.extend, args ++ #[← gpr r, ← gpr q])
+    | .mem addr =>
+      return (``Contract.load, #[mkAppN (mkConst ``Load.extend) args, ← gpr r, ← address addr])
+    | _ => throwError unsupported
   | .stack (.push .b64 src) => return (``Contract.push, #[← operand src])
   | .stack (.pop .b64 (.reg (.low r))) => return (``Contract.pop, #[← gpr r])
+  | .branch (.callIndirect t .b64 src) => indirect ``Contract.indirectCall t src
+  | .branch (.jmpIndirect t .b64 src) => indirect ``Contract.indirectJump t src
   | .branch (.call .b64 d) => return (``Contract.call, #[toExpr d])
   | .branch (.jmp .b64 d) => return (``Contract.jump, #[toExpr d])
   | .branch (.ret .b64 _) => return (``Contract.ret, #[])
@@ -174,15 +262,17 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     return (``Contract.jcc, #[toExpr c, ← mkEqRefl (toExpr false), toExpr d])
   | .move (.mov .b64 (.reg (.low x) (.mem ⟨.fs,.regs none none,d,.b64⟩))) =>
     return (``Contract.loadFS, #[← gpr x,toExpr d])
-  | .move (.mov sz (.mem ⟨_, .regs (some r) index, d, .b64⟩ (.reg (.low x)))) =>
+  | .move (.mov sz (.mem addr src)) =>
     let width := match sz with
       | .b8 => ``Width.byte
       | .b16 => ``Width.word
       | .b32 => ``Width.dword
       | .b64 => ``Width.qword
-    return (``Contract.store, #[mkConst width,← gpr r,← gpr x,← disp index d])
-  | .move (.mov sz (.reg (.low x) (.mem ⟨_, .regs (some r) index, d, .b64⟩))) =>
-    return (``Contract.load, #[mkConst (← wide sz),← gpr r,← gpr x,← disp index d])
+    return (``Contract.store, #[mkConst width,← regImm src,← address addr])
+  | .move (.mov sz (.reg (.low x) (.mem addr))) =>
+    return (``Contract.load, #[mkApp (mkConst ``Load.copy) (mkConst (size sz)), ← gpr x, ← address addr])
+  | .move (.mov sz (.reg (.low r) src)) =>
+    return (``Contract.mov, #[mkConst (size sz), ← gpr r, ← operand src])
   | _ => throwError unsupported
 
 private meta def instantiate (rule : Expr) (explicit : Array Expr) : MetaM (Expr × Array MVarId) := do
@@ -503,17 +593,18 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
     throwError "{error.toMessageData}\nThe requested endpoint was 0x{Fetch.hex target}."
   let (name, operands) ← contractFor scope old pc candidate operation
   let branch? := branches.find? (·.1 == name)
-  let write := name == ``Syscall.write
+  let transfer? := if name == ``Syscall.write then some ("write", `written)
+    else if name == ``Syscall.read then some ("read", `read) else none
   let splitHint (yes no : Name) :=
     let before := if advanced then m!"`rivet_step to 0x{Fetch.hex pc}`, then " else m!""
     let step := match named?, target? with
       | some name, none => m!"`rivet_step as {name} if h`"
       | _, _ => m!"`rivet_step if h`"
     m!"Use {before}{step}. The cases are `{yes}` and `{no}`."
-  if write && condition?.isNone then
-    throwError "rivet_step: the `write` syscall at 0x{Fetch.hex pc} may fail.\n{splitHint `written `failed}"
+  if let (some (call, tag), none) := (transfer?, condition?) then
+    throwError "rivet_step: the `{call}` syscall at 0x{Fetch.hex pc} may fail.\n{splitHint tag `failed}"
   if let some condition := condition? then
-    unless branch?.isSome || write do
+    unless branch?.isSome || transfer?.isSome do
       throwError "rivet_step: `{operation}` at 0x{Fetch.hex pc} does not branch. Remove `if {condition}`."
   let mut unsolved : Array MVarId := #[]
   let pending := (← getGoals).filter (· != mainGoal)
@@ -638,7 +729,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
         | some state => pure (state.appendAfter s!"_{field}")
         | none => mkFreshUserName `h)
     if let (some (_, _, yes, no), some _) := (branch?, test?) then goal.setTag (if index == 0 then yes else no)
-    if write then goal.setTag (if index == 0 then `written else `failed)
+    if let some (_, tag) := transfer? then goal.setTag (if index == 0 then tag else `failed)
     goal.modifyLCtx fun _ => renamed.foldl (init := { auxDeclToFullName := renamed.auxDeclToFullName }) LocalContext.addDecl
     let goal ← nameMemory goal state.fvarId! ids[fields.idxOf `memory + 1]! pc operation
     finished := finished.push goal

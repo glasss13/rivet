@@ -116,8 +116,12 @@ theorem Program.follows (valid : f.Valid) (quiet : W.Passive)
     cases steps x _ v now.2.2 with
     | compute fetches computes =>
       refine cycle fetches ?_
-      refine (computes _ _ r o rfl restarts _ (o.fetched _) (fetches.next ▸ rfl)).mono ?_
-      rintro _ _ ⟨_, m, _⟩ ⟨rfl, b, rfl, y, next, there⟩
+      have retry : ∀ mem, p.At x (visible r.user) {v with mem} → s.Restarts ⟨r,mem,false⟩ :=
+        fun mem atMem _ _ cause granted => paging_wp rfl
+          (pageFault_wp (v := {v with mem}) (cause := cause) now.2.1 (Option.some_get granted).symm
+            (again ⟨now.1,now.2.1,atMem⟩))
+      refine (computes _ _ r o rfl restarts retry _ (o.fetched _) (fetches.next ▸ rfl)).mono ?_
+      rintro _ _ ⟨_, m, _⟩ ⟨rfl, b, vec, rfl, y, next, there⟩
       exact ⟨now.1.noStep, retire o.inUser
         ⟨rfl, ⟨settled, .same _⟩, ⟨rfl, rfl, now.1.data⟩, ⟨rfl, rfl, rfl⟩, fun _ => ⟨rfl, rfl⟩⟩
         (.inl ⟨y, next, { now.1 with }, now.2.1, there⟩)⟩

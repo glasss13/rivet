@@ -50,7 +50,7 @@ theorem Runs.slot {seg : Seg} {off la : U64} {kind bytes Q n} (bound : 0 < n ∧
   refine .bind (.done (o.linearAligned (names span) span) ?_)
   refine .bind (.done (o.programAccess _) ?_)
   rw [size] at k
-  exact .lift (.locateWord bound plain restarts held size low k)
+  exact .lift (.locateWord ⟨bound.1,by omega⟩ plain restarts held size low k)
 
 theorem permits_loc {space : AddressSpace} {kind la size} :
     space.Permits kind (space.loc kind la size) :=
@@ -111,34 +111,5 @@ theorem Computes.pop {Q} (rsp : a.gpr.get .rsp = sp)
   rw [BitVec.add_zero]
   refine .mono (.loadSlot (n := 8) plain restarts (by decide) low o held (Names.flat rfl) ?_) fun _ _ _ => .bind
   exact .bind (.done (moveStack o) ⟨rfl, _, rfl, k⟩)
-
-end X86.User.WpEnv
-
-namespace X86.User.WpEnv
-open Insn
-variable {s : WpEnv} {a : IntRegs} {x : InstrState} {r : Regs} {src dst : Gpr}
-  {addr : Address} {sp v : U64}
-  (plain : Plain x.saved.user) (restarts : s.Restarts x)
-  (low : sp.toNat + 8 ≤ 2 ^ 47)
-  (flat : ∀ r, Segmentation.longModeBase r addr.seg = 0#64)
-  (ptr : ∀ r : Regs, intRegs r.user = a → effectiveAddress addr s.env r = .ret (sp,r))
-include plain restarts flat ptr
-
-theorem Computes.st (w : Size) (low : sp.toNat + w.bytes ≤ 2 ^ 47)
-    {old Q} (apart : s.space.Apart) (held : PointsTo s.space s.footprint x.mem .write sp.toNat old)
-    (size : old.length = w.bytes) (k : Q a (s.space.store x.mem sp.toNat (Bits.zext w.bits (a.gpr.get src)).toBytes)) :
-    s.Computes (.move (.mov w (.mem addr (.reg (.low src))))) a x Q := by
-  rintro r o rfl
-  cases w <;> refine .bind (.done rfl (.bind (.done rfl (.bind (.bind (.done (ptr r rfl) ?_))))))
-  all_goals exact .storeSlot plain restarts (by decide) low apart o held size (Names.flat (flat r)) ⟨rfl, _, rfl, k⟩
-
-theorem Computes.ld (w : Size32Up) {v : Bits (8 * w.bytes)} (low : sp.toNat + w.bytes ≤ 2 ^ 47)
-    {Q} (held : PointsTo s.space s.footprint x.mem .read sp.toNat v.toBytes)
-    (k : Q (a.set dst (v.setWidth 64)) x.mem) :
-    s.Computes (.move (.mov w.size (.reg (.low dst) (.mem addr)))) a x Q := by
-  rintro r o rfl
-  cases w <;> refine .bind (.done rfl (.bind (.bind (.bind (.done (ptr r rfl) ?_)))))
-  all_goals refine .loadSlot plain restarts (by decide) low o held (Names.flat (flat r)) ?_
-  all_goals exact ⟨rfl, _, rfl, k⟩
 
 end X86.User.WpEnv

@@ -1,5 +1,6 @@
 module
-public import Rivet.Laws.Block
+public import Rivet.Laws.Instructions
+public import Rivet.Machine.Read
 @[expose] public section
 namespace Rivet.Internal
 open X86 X86.User X86.User.Linux X86.User.WpEnv
@@ -81,8 +82,8 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
   let bytes := stream s.memory (s.registers .rsi) (s.registers .rdx).toNat
   have size : (s.registers .rdx).toNat = bytes.length := by simp [bytes, stream, readSlice]
   refine write_wp (fd := 1#64) (start := s.registers .rsi) (count := s.registers .rdx)
-    (m.system.passes _) m.system.inherited.2 (by rw [gpr]; exact args.entered rcx r11) idle
-    m.system.inherited.1 (m.bytes (k := .read) readable) size
+    (m.system.passes _) (m.system.inherited _) (by rw [gpr]; exact args.entered rcx r11) idle
+    m.system.stdout (m.bytes (k := .read) readable) size
     ⟨trivial, fun _ _ => ⟨rfl,.inr rfl⟩, fun _ _ _ =>
       ⟨⟨0xfffffffffffffff7#64, [], none⟩, ⟨rfl,.inl (by decide)⟩,
         _, rfl, fun _ _ => ⟨rfl, .inr ⟨by decide, by decide, fun _ => rfl⟩⟩⟩, ?_⟩
@@ -132,6 +133,107 @@ theorem _root_.Rivet.Syscall.write (pc : BitVec 64) (s : MachineState)
     · refine .inr ⟨rcx,r11,r,error,?_⟩
       simp only [t, r, bad, Bool.not_true, Bool.false_eq_true, ↓reduceIte, FileSystem.put_nil]
       rfl
+
+theorem _root_.Rivet.Syscall.read (pc : BitVec 64) (s : MachineState)
+    {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)
+    (decoded : Portable bs (.far .syscall)) (low : pc.toNat + bs.length ≤ 2 ^ 47)
+    (number : s.registers .rax = 0#64)
+    (writable : permits s.kernel Access.writable (s.registers .rsi) (s.registers .rdx).toNat)
+    (ready : s.files.readReady ((s.registers .rdi).setWidth 32) (s.registers .rdx).toNat)
+    (user : 0 < (s.registers .rdx).toNat ∨ (s.registers .rsi).toNat ≤ taskSize) :
+    let fd := (s.registers .rdi).setWidth 32
+    let buffer := s.registers .rsi
+    let count := s.registers .rdx
+    let unread := s.files.unread fd
+    Reaches s { registers := [.rax,.rcx,.r11], memory := [Rivet.Internal.Region.written buffer count.toNat],
+                files := true } (fun final =>
+      (∃ rcx r11 returned,
+        (s.files.readable fd = true ∧ returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧
+          returned.toNat ≤ unread.length ∧ (count = 0#64 ∨ unread = [] ∨ returned ≠ 0#64)) ∧
+        final = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          memory := s.memory.storeBytes buffer count.toNat (bytesAt (unread.take returned.toNat) buffer s.memory)
+          files := s.files.consume fd returned.toNat
+          status := .running (pc + BitVec.ofNat 64 bs.length) }) ∨
+      (∃ rcx r11 returned, (syscallError returned = true ∧
+          (s.files.readable fd = false → returned = 0xfffffffffffffff7#64)) ∧
+        final = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+          status := .running (pc + BitVec.ofNat 64 bs.length) })) := by
+  intro fd buffer count unread
+  refine Syscall.prove location fetched decoded low ?_
+  intro X a v m σ p x endAt k stop u rcx r11 plain idle entry
+  have gpr : u.gpr = (a.gpr.set .rcx rcx).set .r11 r11 := congrArg (fun z : Visible => z.gpr) entry
+  have lowBuffer : buffer.toNat ≤ taskSize := by
+    rcases user with pos | low
+    case inr => exact low
+    have ok := (permits_iff.mp writable).2 buffer (Nat.le_refl _) (by unfold buffer; omega)
+    apply Nat.le_of_lt
+    apply m.low
+    cases e : s.kernel.access buffer <;> simp [e,Access.writable,Access.readable] at ok ⊢
+  have args : Transfer a.gpr 0#64 (fd.setWidth 64) buffer count :=
+    ⟨(m.regs .rax (by decide)).trans number, by
+      change ((a.gpr.get (reg .rdi)).setWidth 32).setWidth 64 = _
+      rw [m.regs .rdi (by decide)],
+      m.regs .rsi (by decide),m.regs .rdx (by decide),lowBuffer⟩
+  refine read_wp (fd := fd.setWidth 64) (start := buffer) (count := count)
+    (m.system.passes _) (m.system.inherited _) (by rw [gpr]; exact args.entered rcx r11) idle
+    m.system.active (m.bytes (k := .write) writable) (by simp [stream,readSlice,count])
+    trivial (fun _ _ => ⟨rfl,.inr rfl⟩) ?_ ?_
+  · intro fs _
+    refine ⟨_,rfl,?_⟩
+    exact fun _ => ⟨rfl,.inr ⟨by decide,by decide,fun _ => rfl,rfl⟩⟩
+  rintro reply fs _ path ⟨_,answer⟩
+  have same := fileState path
+  simp only [View.asked,View.note,List.foldl_append,List.foldl_cons,List.foldl_nil,readRequest,
+    updateFiles,bytesWritten,List.map_nil,FileSystem.put_nil] at same
+  have prior : fs = s.files := same.trans m.files.symm
+  rw [prior] at answer
+  change s.files.readReady ((fd.setWidth 64).setWidth 32) count.toNat →
+    reply.signal = none ∧ readReply s.files ((fd.setWidth 64).setWidth 32) count reply at answer
+  have truncate : (fd.setWidth 64).setWidth 32 = fd := by bv_omega
+  rw [truncate] at answer
+  obtain ⟨quiet,result⟩ := answer ready
+  let r := reply.result
+  let data := if !isErrno r then unread.take r.toNat else []
+  have copied : reply.outputs = [data.map BitVec.ofFin] ∧ data.length ≤ count.toNat := by
+    rcases result with ⟨ok,_,le,_,_,_,out⟩ | ⟨err,_,_,out⟩
+    · have bound : r.toNat ≤ count.toNat := le
+      simp only [data,r,ok,Bool.not_false,↓reduceIte]
+      exact ⟨out, Nat.le_trans (List.length_take_le ..) bound⟩
+    · simp [data,r,err,out]
+  refine ⟨trivial,quiet,_,copied.1,by simpa using copied.2,?_⟩
+  let t := { ((s.writeRegister .rax r).writeRegister .rcx rcx).writeRegister .r11 r11 with
+    memory := s.memory.storeBytes buffer count.toNat (bytesAt data buffer s.memory)
+    files := if !isErrno r then s.files.consume fd r.toNat else s.files
+    status := .running (pc + BitVec.ofNat 64 bs.length) }
+  let after := v.answered 0 (readRequest (fd.setWidth 64) count) reply
+  suffices h : p.After x (visible (returned u r))
+      {after with mem := v.kernel.space.store v.mem buffer.toNat (data.map BitVec.ofFin)} by
+    obtain ⟨y,step,there⟩ := h
+    exact fun _ => .inl ⟨y,step,{plain with},idle,there⟩
+  apply k
+  refine ⟨t,?_,?_,?_⟩
+  · have vis : visible (returned u r) = {visible u with toIntRegs := (visible u).set .rax r} := rfl
+    rw [vis,entry]
+    have updated := m.toFlat.receive writable data copied.2
+    refine ⟨⟨updated.apart,updated.low,updated.byte⟩,rfl,?_,m.zf,m.cf,m.sf,m.ov,m.fs,m.xmm,?_,m.system⟩
+    · intro g ne
+      cases g <;> first | rfl | contradiction | exact m.regs _ ne
+    · simp only [t,after,View.answered,View.asked,View.note,List.foldl_append,List.foldl_cons,
+        List.foldl_nil,readRequest,updateFiles,bytesWritten,List.map_nil,FileSystem.put_nil,m.files,truncate]
+      rfl
+  · have kept := storeKept count.toNat writable (bytesAt data buffer s.memory)
+    refine ⟨?_,kept.2,kept.3,kept.4,nofun,kept.6⟩
+    intro _ g ne
+    simp at ne
+    simp [t,MachineState.writeRegister,ne]
+  · rcases result with ⟨ok,readable,le,cap,len,progress,_⟩ | ⟨err,bad,closed,_⟩
+    · refine .inl ⟨rcx,r11,r,⟨readable,le,cap,len,progress⟩,?_⟩
+      simp [t,data,r,ok]
+    · refine .inr ⟨rcx,r11,r,⟨bad,closed⟩,?_⟩
+      have unchanged : s.memory.storeBytes buffer count.toNat (bytesAt [] buffer s.memory) = s.memory := by
+        funext q
+        simp [Rivet.Memory.storeBytes,bytesAt]
+      simp [t,data,r,err,unchanged,MachineState.writeRegister]
 
 theorem _root_.Rivet.Syscall.arch_prctl (pc : BitVec 64) (s : MachineState)
     {bs : List Byte} (location : s.status = .running pc) (fetched : Has s pc bs)

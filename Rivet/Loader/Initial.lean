@@ -34,15 +34,61 @@ def initialState (image : ProcessImage) (boot : Boot) (launch : Launch) (files :
 
 variable {image : ProcessImage} {boot : Boot} {launch : Launch} {file : X86.User.File}
 
+theorem initialState.active (l : image.Valid boot file launch) (page : Nat) :
+    (image.state boot launch).mm.lazyFree page = false := by
+  change (image.pages.get page).any _ = false
+  cases e : image.pages.get page with
+  | none => rfl
+  | some m =>
+    suffices m.state = .normal by simp [this]
+    have mapped (i : Image) (segs : image.SegmentsMapped i) (contains : i.contains (page * pageBytes)) :
+        m.state = .normal := by
+      obtain ⟨low,yes⟩ := Bool.and_eq_true_iff.mp contains
+      obtain ⟨g,inside,h⟩ := List.any_eq_true.mp yes
+      obtain ⟨frame,found,_⟩ := segs g _ inside h
+      rw [Nat.add_sub_of_le ((leb_iff ..).mp low),Nat.mul_div_cancel _ (by decide : 0 < pageBytes),e] at found
+      exact congrArg UserPage.state (Option.some.inj found)
+    rcases l.only page (by rw [e]; rfl) with fromFile | vdso | stack
+    · simp only [ProcessImage.imagePages,Table.get_ofFn,Bool.or_eq_true] at fromFile
+      rcases fromFile with h | h
+      · exact mapped _ l.segments h
+      cases hi : image.interpreter with
+      | none => simp [hi] at h
+      | some i => exact mapped i (l.linked i hi).segments (by simpa [hi] using h)
+    · have v := l.vdso
+      cases hv : boot.vdsoFile with
+      | none =>
+        rw [hv,ProcessImage.HasVdso] at v
+        rw [v.2.1] at vdso
+        simp [PageRange.contains,nowhere,PageRange.stop,ltb_iff] at vdso
+      | some info =>
+        rw [hv,ProcessImage.HasVdso] at v
+        obtain ⟨base,atBase⟩ := v
+        simp only [PageRange.contains,Bool.and_eq_true,leb_iff,ltb_iff,atBase.pages.2] at vdso
+        by_cases early : page < base
+        · obtain ⟨frame,found⟩ := atBase.data _ vdso.1 early
+          rw [e] at found
+          exact congrArg UserPage.state (Option.some.inj found)
+        have pos : (page - base)*pageBytes < info.image.size := by
+          unfold pagesFor pageBytes at *
+          omega
+        obtain ⟨frame,found⟩ := (atBase.image _ pos).1
+        rw [← Nat.add_mul,Nat.add_sub_of_le (by omega),Nat.mul_div_cancel _ (by decide : 0 < pageBytes),e] at found
+        exact congrArg UserPage.state (Option.some.inj found)
+    · obtain ⟨frame,found⟩ := l.stack _ (Nat.mul_le_mul_right pageBytes stack.1) stack.2
+      rw [Nat.mul_div_cancel _ (by decide : 0 < pageBytes),e] at found
+      exact congrArg UserPage.state (Option.some.inj found)
+
 theorem initialState.matches {config : UserConfig} {files : FileSystem}
+    (features : config.Supports requiredFeatures)
     (l : image.Valid boot file launch) (wf : WellFormed (image.machine boot launch))
     (passes : ∀ call, launch.seccomp.Passes call) (opened : 1 ∈ launch.descriptors) :
-    Matches ⟨config,image.pages.space.footprint,files⟩ (initialState image boot launch files)
+    Matches ⟨config,image.pages.space.footprint,files,features⟩ (initialState image boot launch files)
       (visible image.regs) (image.machine boot launch).view := by
   have apart : image.pages.space.Apart := wf.spaceApart rfl
   refine ⟨⟨apart, ?_, ?_⟩,rfl,fun _ ne => (ite_eq_right ne).symm,rfl,rfl,rfl,rfl,rfl,
     fun _ => rfl,rfl,⟨rfl,rfl,rfl,rfl,passes,
-      ⟨ProcessImage.has opened (by decide),ProcessImage.inherited _⟩⟩⟩
+      ProcessImage.has opened (by decide),ProcessImage.inherited,initialState.active l⟩⟩
   · intro p ok
     change (pageAccess ((image.pages.get (p.toNat / pageBytes)).map _)).readable = true at ok
     cases e : image.pages.get (p.toNat / pageBytes) with

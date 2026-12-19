@@ -1,6 +1,7 @@
 module
 public import Rivet.Machine.State
 public meta import X86.Encode.Portable
+public meta import X86User.Machine.UserConfig
 public meta import X86.Decode.Encodable
 public meta import Lean.Elab.Tactic.Basic
 public section
@@ -22,6 +23,8 @@ meta def addressValue? (address : Expr) : MetaM (Option Nat) := do
 
 meta section
 deriving instance ToExpr for Reg
+deriving instance ToExpr for X86.Insn.Alignment
+deriving instance ToExpr for X86.Insn.Lane
 deriving instance ToExpr for X86.Insn.Cond
 deriving instance ToExpr for X86.Insn.Scale
 
@@ -39,7 +42,7 @@ def propose (code : Expr) (pc : Nat) : MetaM (Except MessageData (X86.Instr × E
       | return .error m!"rivet_step: could not evaluate code byte at 0x{hex bytePc} (is `code` concrete?)"
     bytes := bytes.push n
     let raw := bytes.toList.map (BitVec.ofNat 8)
-    if let some op := X86.decodeBytes (X86.Encode.baseline .long64 []) raw then
+    if let some op := X86.decodeBytes (X86.Encode.baseline .long64 X86.User.requiredFeatures) raw then
       return .ok (op, toExpr raw)
   return .error m!"rivet_step: no baseline x86-64 instruction at 0x{hex pc}"
 end
