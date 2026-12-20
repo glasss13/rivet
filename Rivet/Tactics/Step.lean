@@ -27,14 +27,14 @@ meta def blockGoal (tactic : String) (goal : MVarId) : MetaM Expr := do
   if type.isForall && type.getForallBody.isAppOf ``Internal.Reaches then
     let names := type.getForallBinderNames
     throwError "{tactic}: introduce the remaining block hypotheses first with `intro {String.intercalate " " (names.map toString)}`."
-  unless type.isAppOfArity ``Internal.Reaches 4 do
+  unless type.isAppOfArity ``Internal.Reaches 5 do
     throwError "{tactic}: goal is not a `Block`"
   return type
 
 namespace Step
 
 private meta def currentState (goal : MVarId) : MetaM Expr := do
-  let state := (← blockGoal "rivet_step" goal).getArg! 3
+  let state := (← blockGoal "rivet_step" goal).getArg! 4
   unless state.isFVar do throwError "rivet_step: the current state must be a variable"
   return state
 
@@ -182,10 +182,18 @@ private meta def sequenceRule (name : Name) : MetaM Expr := do
     let levels := contract.levelParams.map Level.param
     forallTelescope contract.type fun args block => do
       let block ← whnfR block
-      unless block.isAppOfArity ``Internal.Reaches 4 do throwError "rivet_step: unexpected contract type {block}"
+      unless block.isAppOfArity ``Internal.Reaches 5 do throwError "rivet_step: unexpected contract type {block}"
       forallBoundedTelescope (← inferType (mkConst ``Internal.Reaches)) (some 3) fun outer _ => do
-        let step := mkAppN (mkConst ``Rivet.Internal.Block.thenStep) #[outer[0]!, block.getArg! 0, block.getArg! 1,
-          outer[1]!, block.getArg! 2, outer[2]!, mkAppN (mkConst name levels) args]
+        withLocalDeclD `world (mkConst ``World) fun fresh => do
+        let proof := mkAppN (mkConst name levels) args
+        let env := block.getArg! 3
+        let (world, args, proof) ← if env.isFVar then
+            pure (env, args.erase env, proof)
+          else
+            pure (fresh, args, ← mkAppM ``Internal.Reaches.unconditional #[proof, fresh])
+        let outer := outer.push world
+        let step := mkAppN (mkConst ``Rivet.Internal.Block.thenStep) #[world, outer[0]!, block.getArg! 0, block.getArg! 1,
+          outer[1]!, block.getArg! 2, outer[2]!, proof]
         let rest ← mkFreshExprSyntheticOpaqueMVar (← inferType step).bindingDomain!
         let (locals, goal) ← rest.mvarId!.introN 3 [`rivet_next, `rivet_fact_code, `post]
         let target := mkAppN (mkConst ``Internal.Reaches) (outer.push block.appArg!)
@@ -450,7 +458,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
       throwError "rivet_step: `{operation}` at 0x{Fetch.hex pc} does not branch. Remove `if {condition}`."
   let mut unsolved : Array MVarId := #[]
   let pending := (← getGoals).filter (· != mainGoal)
-  let outer := (← whnfR (← instantiateMVars (← mainGoal.getType))).getAppArgs.extract 0 3
+  let outer := (← whnfR (← instantiateMVars (← mainGoal.getType))).getAppArgs.extract 0 4
   let (proof, goals) ← instantiate (← sequenceRule name) (outer ++ #[address] ++ operands ++ #[old])
   let mut continuations := #[]
   for side in goals do
@@ -475,7 +483,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   if let some (_, what, yes, no) := branch? then
     let (goal, _, _) := continuations[0]!
     let block ← goal.withContext do whnfR (← instantiateMVars (← goal.getType))
-    let_expr ite _ test _ _ _ := block.getArg! 3 | throwError "rivet_step: `{name}` does not end in `if`"
+    let_expr ite _ test _ _ _ := block.getArg! 4 | throwError "rivet_step: `{name}` does not end in `if`"
     if condition?.isNone then
       let walked ← scope.walk test
       if walked.expr.isConstOf ``True then
@@ -495,7 +503,7 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   let stepped ← continuations.mapIdxM fun i (goal, codeId, path?) => goal.withContext <|
     withLocalDeclD `rivet_next (mkConst ``MachineState) fun state => do
     let block ← whnfR (← instantiateMVars (← goal.getType))
-    let result := block.getArg! 3
+    let result := block.getArg! 4
     let (update, selected?) ← if branch?.isSome then do
       let (taken, path) ← match decidedBranch? with
         | some choice => pure choice
