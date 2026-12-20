@@ -97,6 +97,7 @@ structure Outcome where
   mismatch : Option Mismatch
   stdout : List Nat
   stderr : List Nat
+  named : Array (Option (List Nat))
   deriving ToJson
 
 def registerOrder : Array Reg := #[.rax, .rbx, .rcx, .rdx, .rsi, .rdi, .rbp, .rsp,
@@ -249,7 +250,9 @@ def evaluate (request : Request) : Outcome := Id.run do
     | .regular bytes | .stream _ bytes => bytes.map (·.val)
   return { mismatch
            stdout := contents (current.files.contents 1)
-           stderr := contents (current.files.contents 2) }
+           stderr := contents (current.files.contents 2)
+           named := request.inputs.named.map fun (path, _) =>
+             (current.files.names (bytes path)).map fun id => contents (current.files.contents id) }
 
 def layout (file : ByteArray) : Option Layout :=
   Exe.layout {

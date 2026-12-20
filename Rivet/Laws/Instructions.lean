@@ -1788,21 +1788,25 @@ theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initia
     · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide,
         by simp [zero, Bool.eq_false_iff.mpr failed]⟩
 
-theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineState)
+theorem Contract.sysOpen (address : BitVec 64) (path : Path) (flags : BitVec 32) (initial : MachineState)
     {length : Nat}
     (location : initial.status = .running address)
     (fetched : InstructionAt initial.code address length .syscall)
     (number : initial.registers .rax = 2#64)
     (named : readPath initial.memory (initial.registers .rdi) = path)
-    (flags : (initial.registers .rsi).setWidth 32 = 0#32 ∨ (initial.registers .rsi).setWidth 32 = 0x8000#32)
+    (mode : (initial.registers .rsi).setWidth 32 = flags)
+    (supported : flags = 0#32 ∨ flags = 0x8000#32 ∨ openForOutput flags = true)
     (readable : permits initial.kernel Access.readable (initial.registers .rdi) (min (path.length + 1) 4096) = true) :
     Internal.Reaches initial { registers := [.rax, .rcx, .r11], files := true } (fun final =>
-      (∃ rcx r11 returned id, (initial.files.names path = some id ∧ path ≠ [] ∧ path.length < 4096 ∧
+      (∃ rcx r11 returned id,
+        (initial.files.openId path (openForOutput flags) = some id ∧
+          path ≠ [] ∧ path.length < 4096 ∧
           returned < 0x80000000#64 ∧
           initial.files.descriptors (returned.setWidth 32) = none ∧
           ∀ i < (returned.setWidth 32).toNat, initial.files.descriptors (BitVec.ofNat 32 i) ≠ none) ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
-          files := initial.files.openFile (returned.setWidth 32) path
+          files := if openForOutput flags then initial.files.openOutput (returned.setWidth 32) path
+            else initial.files.openFile (returned.setWidth 32) path
           status := .running (address + BitVec.ofNat 64 length) }) ∨
       (∃ rcx r11 returned, syscallError returned = true ∧
         final = { ((initial.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
@@ -1813,7 +1817,8 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (initial : MachineS
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice
   rw [one fetched location choice]
-  simp only [stepOp, number, named, flags, readable, next, BitVec.reduceBEq, Bool.false_eq_true, and_self, ↓reduceIte]
+  simp only [stepOp, number, named, mode, supported, readable, next, BitVec.reduceBEq, Bool.false_eq_true,
+    and_self, ↓reduceIte]
   split
   case' h_2 id found =>
     split

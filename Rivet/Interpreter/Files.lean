@@ -10,6 +10,10 @@ inductive File where
   | pipe (reader writer : BitVec 32) (queued : List (Fin 256))
   | regular (bytes : List (Fin 256))
 
+def File.isRegular : File → Bool
+  | .regular _ => true
+  | _ => false
+
 inductive AccessMode where
   | readOnly
   | writeOnly
@@ -136,6 +140,42 @@ def seek (fs : FileSystem) (fd : BitVec 32) (offset : Int) (whence : BitVec 32) 
         if whence ≤ 2#32 ∧ 0 ≤ target ∧ target < 2^63 then
           some target.toNat
         else none
+
+def isRegular (fs : FileSystem) (fd : BitVec 32) : Bool :=
+  match fs.descriptors fd with
+  | some d => (fs.contents d.file).isRegular
+  | none => false
+
+def openId (fs : FileSystem) (path : Path) (output : Bool) : Option FileId :=
+  if output then
+    match fs.names path with
+    | some id => if (fs.contents id).isRegular then some id else none
+    | none => some fs.nextId
+  else fs.names path
+
+def openOutput (fs : FileSystem) (fd : BitVec 32) (path : Path) : FileSystem :=
+  let id := (fs.names path).getD fs.nextId
+  let limit := if fs.names path = none then fs.nextId + 1 else fs.nextId
+  have grows : fs.nextId ≤ limit := by unfold limit; split <;> simp
+  have valid : id < limit := by
+    unfold id limit
+    cases h : fs.names path with
+    | none => exact Nat.lt_succ_self _
+    | some i => simpa using fs.name_lt path i h
+  { nextId := limit
+    names := fun p => if p = path then some id else fs.names p
+    contents := fun i => if i = id then .regular [] else fs.contents i
+    descriptors := fun n => if n = fd then some ⟨id, 0, .writeOnly⟩ else fs.descriptors n
+    name_lt := by
+      intro p i h
+      split at h
+      · cases h; exact valid
+      · exact Nat.lt_of_lt_of_le (fs.name_lt _ _ h) grows
+    descriptor_lt := by
+      intro n d h
+      split at h
+      · cases h; exact valid
+      · exact Nat.lt_of_lt_of_le (fs.descriptor_lt _ _ h) grows }
 
 def newPipe (fs : FileSystem) (reader writer : BitVec 32) : FileSystem :=
   { fs with

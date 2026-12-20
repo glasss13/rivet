@@ -43,6 +43,13 @@ def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : Arbitrary
 def syscallError (returned : BitVec 64) : Bool :=
   0xfffffffffffff001#64 ≤ returned && (returned != 0xffffffffffffffda#64 && returned != 0xfffffffffffffffc#64)
 
+def openForOutput (flags : BitVec 32) : Bool :=
+  let O_WRONLY := 1#32
+  let O_CREAT := 0x40#32
+  let O_TRUNC := 0x200#32
+  let O_LARGEFILE := 0x8000#32
+  (flags &&& ~~~O_LARGEFILE) == (O_WRONLY ||| O_CREAT ||| O_TRUNC)
+
 def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 64) (bytes : Memory) : Bool :=
   match fs.descriptors fd with
   | none => false
@@ -730,15 +737,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         else if choice.returned == 0#64 || (syscallError choice.returned && choice.returned != ebadf)
           then choice.returned else 0xfffffffffffffffb#64
       { finish returned with files := state.files.close descriptor }
-    -- open accepts O_RDONLY with optional O_LARGEFILE.
     else if state.registers .rax == 2#64 then
       let pointer := state.registers .rdi
       let flags := (state.registers .rsi).setWidth 32
       let path := readPath state.memory pointer
-      if (flags = 0#32 ∨ flags = 0x8000#32) ∧
+      if (flags = 0#32 ∨ flags = 0x8000#32 ∨ openForOutput flags = true) ∧
           permits state.kernel Access.readable pointer (min (path.length + 1) 4096) = true then
         let failed := finish (if syscallError choice.returned then choice.returned else 0xfffffffffffffffe#64)
-        match state.files.names path with
+        match state.files.openId path (openForOutput flags) with
         | none => failed
         | some _ =>
           let fd := choice.returned.setWidth 32
@@ -746,7 +752,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
               choice.returned < 0x80000000#64 ∧ state.files.descriptors fd = none ∧
               ∀ i < fd.toNat, state.files.descriptors (BitVec.ofNat 32 i) ≠ none then
             { finish choice.returned with
-              files := state.files.openFile fd path }
+              files := if openForOutput flags then state.files.openOutput fd path else state.files.openFile fd path }
           else failed
       else { state with status := .fault }
     else if state.registers .rax == 5#64 then

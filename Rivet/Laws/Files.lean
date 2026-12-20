@@ -23,9 +23,9 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
 
 attribute [rivet] syscallError List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
-  FileSystem.isPipe
+  FileSystem.isPipe FileSystem.isRegular File.isRegular FileSystem.openId openForOutput
   FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFcntl FileSystem.matchesStat
-  Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
+  Option.getD_some Option.getD_none Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 
 attribute [rivet low] FileSystem.distinctRegular.eq_def FileSystem.readReady.eq_def FileSystem.writeReady.eq_def
@@ -120,6 +120,7 @@ theorem fields {a b : FileSystem} (h : a = b) :
   fields (FileSystem.setDescriptor.eq_def fs fd entry ok)
 @[rivet] abbrev close := fields (FileSystem.close.eq_def fs fd)
 @[rivet] abbrev openFile := fields (FileSystem.openFile.eq_def fs fd bytes)
+@[rivet] abbrev openOutput := fields (FileSystem.openOutput.eq_def fs fd bytes)
 @[rivet] abbrev setPosition := fields (FileSystem.setPosition.eq_def fs fd n)
 @[rivet] abbrev setFile (id : FileId) (file : File) := fields (FileSystem.setFile.eq_def fs id file)
 @[rivet] abbrev newPipe (r w : BitVec 32) := fields (FileSystem.newPipe.eq_def fs r w)
