@@ -20,10 +20,14 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
   let (holes, _, result) ← forallMetaTelescopeReducing type
   let names ← holes.mapM fun hole => return (← hole.mvarId!.getDecl).userName
   let result ← whnfR result
-  unless result.isAppOfArity ``Internal.Reaches 4 do throwError "rivet_call: not a block:{indentExpr result}"
-  unless ← isDefEq (result.getArg! 3) goalArgs[3]! do
-    throwError "rivet_call: the block starts at `{result.getArg! 3}`, but the current state is \
-      {← ReadBack.describe goalArgs[3]!}. Omit the state and give premises by name."
+  unless result.isAppOfArity ``Internal.Reaches 5 do throwError "rivet_call: not a block:{indentExpr result}"
+  unless ← isDefEq (result.getArg! 4) goalArgs[4]! do
+    throwError "rivet_call: the block starts at `{result.getArg! 4}`, but the current state is \
+      {← ReadBack.describe goalArgs[4]!}. Omit the state and give premises by name."
+  let world ← instantiateMVars (result.getArg! 3)
+  if world.isMVar then
+    unless ← isDefEq world goalArgs[3]! do
+      throwError "rivet_call: cannot infer the block's world from {goalArgs[3]!}"
   let mut supplied := #[]
   for argument in named do
     let name := argument[1].getId
@@ -39,8 +43,8 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
     let value ← withoutRecover <| Tactic.elabTermEnsuringType argument[3] (← hole.mvarId!.getType)
     if ← hole.mvarId!.isAssigned then
       unless ← isDefEq hole value do
-        if hole == result.getArg! 3 then
-          throwErrorAt argument "rivet_call: the block must start at {← ReadBack.describe goalArgs[3]!}, \
+        if hole == result.getArg! 4 then
+          throwErrorAt argument "rivet_call: the block must start at {← ReadBack.describe goalArgs[4]!}, \
             but you supplied `{value}`. Omit the state argument."
         throwErrorAt argument "rivet_call: argument `{name}` is already fixed to `{← instantiateMVars hole}`, \
           but you supplied `{value}`."
@@ -66,15 +70,22 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
     else mkFreshUserName (if suffix.isEmpty then `s else `h)
   let call ← instantiateMVars (mkAppN given holes)
   let args := (← whnfR (← inferType call)).getAppArgs
+  let same ← mkEq args[3]! goalArgs[3]!
+  let unconditional ← mkEq args[3]! (mkConst ``World.any)
+  let valid ← if ← isDefEq args[3]! goalArgs[3]! then
+      pure (mkApp3 (mkConst ``Or.inl) same unconditional (← mkEqRefl args[3]!))
+    else if ← isDefEq args[3]! (mkConst ``World.any) then
+      pure (mkApp3 (mkConst ``Or.inr) same unconditional (← mkEqRefl args[3]!))
+    else throwError "rivet_call: the block assumes {args[3]!}, but the current world is {goalArgs[3]!}"
   let changes ← abstractNestedProofs args[1]! (cache := false)
   let postName ← name "_post"
   let rest ← main.withContext do
     withLocalDeclD (← name "") (mkConst ``MachineState) fun next => do
     withLocalDeclD (← name "_kept") (mkApp3 (mkConst ``MachineState.SameExcept) next args[0]! changes) fun kept => do
     withLocalDeclD postName (args[2]!.beta #[next]) fun post => do
-      let target := mkApp4 (mkConst ``Internal.Reaches) goalArgs[0]! goalArgs[1]! goalArgs[2]! next
+      let target := mkApp5 (mkConst ``Internal.Reaches) goalArgs[0]! goalArgs[1]! goalArgs[2]! goalArgs[3]! next
       let rest ← mkFreshExprSyntheticOpaqueMVar target (← main.getTag)
-      main.assign (← mkAppM ``Block.then #[call, ← mkLambdaFVars #[next, kept, post] rest])
+      main.assign (← mkAppM ``Block.then #[call, ← mkLambdaFVars #[next, kept, post] rest, valid])
       (← ways rest.mvarId! post.fvarId! postName).filterMapM fun (goal, post) => goal.withContext do
         let walk ← ReadBack.Walk.make goal (except := #[post])
         walk.readBack goal #[post] (target := false)

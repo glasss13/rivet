@@ -8,6 +8,7 @@ public import Rivet.Laws.Changes
 public import Rivet.Laws.Regions
 public import Rivet.Laws.Files
 public import Rivet.Laws.Code
+public import Rivet.Laws.World
 public import Rivet.Laws.Block
 public import Rivet.Laws.Instructions
 

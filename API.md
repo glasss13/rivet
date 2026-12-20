@@ -61,6 +61,21 @@ If `k` proves the rest of the block, `exact Block.then (k s entry pre)` forwards
 the postcondition and checks the outer frame. Combine two proofs of preservation
 with the same change list using `last.trans first`.
 
+## Environment assumptions
+
+`Block entry effect` covers every modeled execution. Use
+`Block (world := blockingStdout) entry effect` to state extra assumptions explicitly.
+
+```lean
+abbrev blockingStdout : World where
+  writeError _ fd result := fd = 1#32 → result ≠ -11#64
+```
+
+This excludes EAGAIN on writable stdout for `write` and `writev`.
+Short writes, other errors, bad descriptors and faults remain possible.
+`rivet_call` and `Block.then` accept blocks proved in the same world or without
+assumptions.
+
 ## What Rivet can see
 
 - Expose facts through `abbrev` or public `Prop` structures. Write
