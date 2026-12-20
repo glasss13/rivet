@@ -7,7 +7,7 @@ use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{libc, sys::ptrace, unistd::Pid};
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::{CString, OsString},
+    ffi::{CString, OsStr, OsString},
     fs::{self, File},
     io::ErrorKind::{NotADirectory, NotFound, PermissionDenied},
     os::unix::{ffi::OsStrExt, fs::FileExt},
@@ -24,13 +24,29 @@ pub struct Inputs {
     stdin: Bytes,
     pipe_stdout: bool,
     named: Vec<(Bytes, Option<Bytes>)>,
+    #[serde(skip)]
+    directory: Option<tempfile::TempDir>,
 }
 
 impl Inputs {
     pub fn snapshot(stdin: Vec<u8>, paths: &[OsString], pipe_stdout: bool) -> Result<Self> {
         let mut named = Vec::new();
+        let directory = paths
+            .iter()
+            .any(|path| Path::new(path).is_relative())
+            .then(tempfile::tempdir)
+            .transpose()?;
         for path in paths {
             let path = Path::new(path);
+            let name = path.as_os_str().as_bytes();
+            if path.is_relative() {
+                ensure!(
+                    name.split(|&b| b == b'/')
+                        .all(|part| !matches!(part, b"" | b"." | b"..")),
+                    "relative --file paths must have plain components: {}",
+                    path.display()
+                );
+            }
             let snapshot = path.metadata().and_then(|meta| {
                 if !meta.is_file() {
                     return Err(std::io::Error::other("expected a regular file"));
@@ -44,20 +60,38 @@ impl Inputs {
                     return Err(e).with_context(|| format!("snapshotting {}", path.display()));
                 }
             };
-            named.push((Bytes(path.as_os_str().as_bytes().to_vec()), bytes));
+            if let Some(dir) = directory.as_ref().filter(|_| path.is_relative()) {
+                let copy = dir.path().join(path);
+                if path.parent().is_some_and(Path::is_dir) {
+                    fs::create_dir_all(copy.parent().unwrap())?;
+                }
+                if let Some(Bytes(data)) = &bytes {
+                    fs::write(copy, data)?;
+                }
+            }
+            named.push((Bytes(name.to_vec()), bytes));
         }
         Ok(Self {
             stdin: Bytes(stdin),
             pipe_stdout,
             named,
+            directory,
         })
     }
 
-    fn listed(&self, memory: &File, pointer: u64) -> bool {
+    fn allows_open(&self, memory: &File, pointer: u64, flags: u32) -> bool {
+        const KERNEL_O_LARGEFILE: u32 = 0x8000;
+        const OUTPUT: u32 = (libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC) as u32;
         let mut buffer = [0; 4096];
         self.named.iter().any(|(Bytes(name), _)| {
             let n = name.len();
-            n < buffer.len()
+            let allowed = match flags & !KERNEL_O_LARGEFILE {
+                0 => true,
+                OUTPUT => self.directory.is_some() && !name.starts_with(b"/"),
+                _ => false,
+            };
+            allowed
+                && n < buffer.len()
                 && memory.read_exact_at(&mut buffer[..=n], pointer).is_ok()
                 && buffer[n] == 0
                 && buffer[..n] == **name
@@ -334,6 +368,22 @@ fn starts(
     Ok(Ok((mappings, start_break)))
 }
 
+fn file_difference(linux: Option<&[u8]>, model: Option<&[u8]>) -> Option<String> {
+    match (linux, model) {
+        (Some(a), Some(b)) if a != b => {
+            let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+            Some(format!(
+                "Linux wrote {} bytes, model {}, first difference at byte {same}",
+                a.len(),
+                b.len()
+            ))
+        }
+        (Some(_), None) => Some("only Linux has the file".into()),
+        (None, Some(_)) => Some("only the model has the file".into()),
+        _ => None,
+    }
+}
+
 pub fn check(
     model: &Path,
     path: &Path,
@@ -373,20 +423,35 @@ pub fn check(
             path.display()
         )));
     };
-    let program = CString::new(path.as_os_str().as_bytes())?;
-    let args = args
-        .iter()
+    let program = if inputs.directory.is_some() {
+        std::path::absolute(path)?
+    } else {
+        path.to_owned()
+    };
+    let program = CString::new(program.as_os_str().as_bytes())?;
+    let args = std::iter::once(path.as_os_str())
+        .chain(args.iter().map(OsString::as_os_str))
         .map(|arg| CString::new(arg.as_bytes()))
         .collect::<Result<Vec<_>, _>>()?;
-    let expected_args: Vec<_> = std::iter::once(program.as_bytes())
-        .chain(args.iter().map(|arg| arg.as_bytes()))
-        .collect();
+    let expected_args: Vec<_> = args.iter().map(|arg| arg.as_bytes()).collect();
     let env = std::env::vars_os()
         .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
         .collect::<Result<Vec<_>, _>>()?;
     let expected_env: Vec<_> = env.iter().map(|variable| variable.as_bytes()).collect();
-    let mut child = TracedChild::start(&program, &args, &env, &inputs.stdin.0, inputs.pipe_stdout)
-        .with_context(|| format!("starting {}", path.display()))?;
+    let directory = inputs
+        .directory
+        .as_ref()
+        .map(|dir| CString::new(dir.path().as_os_str().as_bytes()))
+        .transpose()?;
+    let mut child = TracedChild::start(
+        &program,
+        &args,
+        &env,
+        &inputs.stdin.0,
+        inputs.pipe_stdout,
+        directory.as_deref(),
+    )
+    .with_context(|| format!("starting {}", path.display()))?;
     // Starts models a launch without a vDSO, so libc must use syscalls.
     let stack = File::options()
         .read(true)
@@ -436,7 +501,7 @@ pub fn check(
                 let allowed = bytes.starts_with(&[0x0f, 0x05])
                     && match rax {
                         0 | 1 | 3 | 5 | 22 | 218 | 221 | 231 => true,
-                        2 => matches!(rsi as u32, 0 | 0x8000) && inputs.listed(&stack, rdi),
+                        2 => inputs.allows_open(&stack, rdi, rsi as u32),
                         8 => rdx as u32 <= 2,
                         9 => {
                             matches!(r10, 0x22 | 0x32)
@@ -474,24 +539,41 @@ pub fn check(
             ("1 (stdout)", stdout, outcome.stdout),
             ("2 (stderr)", stderr, outcome.stderr),
         ] {
-            if linux != model {
-                let same = linux.iter().zip(&model).take_while(|(a, b)| a == b).count();
-                return Ok(Err(format!(
-                    "MISMATCH: files {descriptor}: Linux wrote {} bytes, model {}; they differ from byte {same}",
-                    linux.len(),
-                    model.len()
-                )));
+            if let Some(reason) = file_difference(Some(&linux), Some(&model)) {
+                return Ok(Err(format!("MISMATCH: files {descriptor}: {reason}")));
             }
         }
         if let Some((step, rax, address)) = stopped_syscall {
             let hint = if rax == 2 {
-                " (open requires O_RDONLY and a readable NUL-terminated pathname matching --file PATH)"
+                " (open needs an exact --file path and O_RDONLY or, for relative paths, O_WRONLY|O_CREAT|O_TRUNC)"
             } else {
                 ""
             };
             return Ok(Err(format!(
                 "UNSUPPORTED: step {step}: syscall {rax} at {address:#x}{hint}"
             )));
+        }
+        if let Some(dir) = &inputs.directory {
+            ensure!(
+                inputs.named.len() == outcome.named.len(),
+                "missing file results from model"
+            );
+            for ((Bytes(name), _), expected) in inputs.named.iter().zip(outcome.named) {
+                let path = Path::new(OsStr::from_bytes(name));
+                if path.is_absolute() {
+                    continue;
+                }
+                let actual = match fs::read(dir.path().join(path)) {
+                    Ok(data) => Some(data),
+                    Err(e) if matches!(e.kind(), NotFound | NotADirectory) => None,
+                    Err(e) => {
+                        return Err(e).with_context(|| format!("reading final {}", path.display()));
+                    }
+                };
+                if let Some(reason) = file_difference(actual.as_deref(), expected.as_deref()) {
+                    return Ok(Err(format!("MISMATCH: file {}: {reason}", path.display())));
+                }
+            }
         }
         let steps = native.len() - 1;
         return Ok(match native[steps].status {

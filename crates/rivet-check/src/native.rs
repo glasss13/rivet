@@ -158,10 +158,12 @@ impl TracedChild {
         env: &[CString],
         stdin: &[u8],
         pipe_stdout: bool,
+        directory: Option<&CStr>,
     ) -> Result<Self> {
         let parent = getpid();
-        let arguments: Vec<_> = std::iter::once(program.as_ptr())
-            .chain(args.iter().map(|arg| arg.as_ptr()))
+        let arguments: Vec<_> = args
+            .iter()
+            .map(|arg| arg.as_ptr())
             .chain([std::ptr::null()])
             .collect();
         let environment: Vec<_> = env
@@ -196,6 +198,7 @@ impl TracedChild {
                     || redirect(output, 1)
                     || redirect(stderr.as_raw_fd(), 2)
                     || libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) < 0
+                    || directory.is_some_and(|dir| libc::chdir(dir.as_ptr()) < 0)
                     || ptrace::traceme().is_err()
                 {
                     libc::_exit(120);

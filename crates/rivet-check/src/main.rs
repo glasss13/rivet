@@ -34,7 +34,8 @@ struct Arguments {
     /// Capture the program's stdout in a regular file or through a pipe.
     #[arg(long, value_enum, default_value = "file")]
     stdout: Stdout,
-    /// Snapshot an exact path for read-only open. Repeat for each regular file or unavailable path.
+    /// Snapshot one path per --file. Relative paths allow creation and truncation
+    /// in a private directory. Absolute paths are read-only.
     #[arg(long, value_name = "PATH")]
     file: Vec<OsString>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.
@@ -67,6 +68,7 @@ struct Outcome {
     mismatch: Option<Mismatch>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    named: Vec<Option<Vec<u8>>>,
 }
 
 fn evaluate(
