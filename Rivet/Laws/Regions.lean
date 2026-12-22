@@ -198,11 +198,11 @@ theorem MachineState.SameExcept.sameOnMapped {t s : MachineState} {c : Changes} 
     (Internal.Changes.KeepsMapping.of_mapped mapped fun other member => .of_apart (stays other member))
     fun other member => .of_apart (misses other member)
 
-namespace Internal
-
 theorem Region.Apart.symm {first second : Region} (apart : first.Apart second) : second.Apart first := by
   unfold Region.Apart at *
   omega
+
+namespace Internal
 
 theorem Region.Apart.of_empty {a b : Region} (empty : a.length ≤ 0) : a.Apart b := by
   unfold Region.Apart
