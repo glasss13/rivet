@@ -117,33 +117,86 @@ theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Sa
   have := placed.finish
   refine List.map_congr_left fun offset member => same _ ⟨?_, ?_⟩ <;> rw [List.mem_range] at member <;> bv_omega
 
-theorem Region.Apart.outside {r other : Region} {address : BitVec 64} (apart : r.Apart other) (inside : r.Contains address) :
-    ¬ other.Contains address := by
+namespace Internal
+
+def Unchanged {α : Type} (set : BitVec 64 → Prop) (earlier later : BitVec 64 → α) : Prop :=
+  ∀ address, set address → earlier address = later address
+
+def Misses (set : BitVec 64 → Prop) (r : Region) : Prop := ∀ address, set address → ¬ r.Contains address
+
+def Mapped (set : BitVec 64 → Prop) (kernel : Kernel) : Prop := ∀ address, set address → (kernel.access address).mapped = true
+
+namespace Unchanged
+
+theorem of_eq {α : Type} {set : BitVec 64 → Prop} {earlier later : BitVec 64 → α} (same : later = earlier) :
+    Unchanged set earlier later := fun _ _ => same ▸ rfl
+
+theorem symm {α : Type} {set : BitVec 64 → Prop} {earlier later : BitVec 64 → α} (same : Unchanged set earlier later) :
+    Unchanged set later earlier := fun address inside => (same address inside).symm
+
+theorem trans {α : Type} {set : BitVec 64 → Prop} {first second third : BitVec 64 → α} (one : Unchanged set first second)
+    (two : Unchanged set second third) : Unchanged set first third :=
+  fun address inside => (one address inside).trans (two address inside)
+
+theorem write {α : Type} {set : BitVec 64 → Prop} {earlier written later : BitVec 64 → α} {r : Region} {pointer : BitVec 64}
+    {size : Nat} (placed : r.Has pointer size) (misses : Misses set r) (result : later = fun address =>
+      if pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size then written address else earlier address) :
+    Unchanged set earlier later := by
+  intro address inside
+  have := placed.start
+  have := placed.finish
+  exact ((congrFun result address).trans (ite_eq_right fun within => misses address inside ⟨by omega, by omega⟩)).symm
+
+theorem call {set : BitVec 64 → Prop} {t u : MachineState} {c : Changes} (kept : t.SameExcept u c) (limited : c.unrestricted = false)
+    (keeps : ∀ address, set address → c.KeepsMapping u.kernel address) (misses : ∀ r ∈ c.memory, Misses set r) :
+    Unchanged set u.memory t.memory :=
+  fun address inside => (kept.sameMemory limited address ⟨keeps address inside, fun r member => misses r member address inside⟩).symm
+
+theorem callAccess {set : BitVec 64 → Prop} {t u : MachineState} {c : Changes} (kept : t.SameExcept u c)
+    (limited : c.unrestricted = false) (keeps : ∀ address, set address → c.KeepsMapping u.kernel address) :
+    Unchanged set u.kernel.access t.kernel.access :=
+  fun address inside => (kept.sameAccess limited address (keeps address inside)).symm
+
+end Unchanged
+
+theorem Misses.of_apart {r other : Region} (apart : r.Apart other) : Misses r.Contains other := by
+  intro address inside
   unfold Region.Apart at apart
   unfold Region.Contains at *
   omega
 
+theorem Misses.of_empty {set : BitVec 64 → Prop} {r : Region} (empty : r.length ≤ 0) : Misses set r :=
+  fun _ _ inside => absurd inside.1 (by have := inside.2; omega)
+
+theorem Misses.fresh {set : BitVec 64 → Prop} {kernel : Kernel} {r : Region} (mapped : Mapped set kernel)
+    (unmapped : kernel.Unmapped r) : Misses set r := by
+  intro address inside within
+  have := mapped address inside
+  have := unmapped address within
+  cases h : kernel.access address <;> simp_all [Access.mapped]
+
+theorem Changes.KeepsMapping.of_none {set : BitVec 64 → Prop} {c : Changes} {kernel : Kernel} (same : c.kernel = none)
+    (address : BitVec 64) (_ : set address) : c.KeepsMapping kernel address := by
+  simp [Changes.KeepsMapping, Changes.remapped, same]
+
+theorem Changes.KeepsMapping.of_mapped {set : BitVec 64 → Prop} {c : Changes} {kernel : Kernel} (mapped : Mapped set kernel)
+    (misses : ∀ r ∈ c.remapped, Misses set r) (address : BitVec 64) (inside : set address) : c.KeepsMapping kernel address :=
+  ⟨fun _ => mapped address inside, fun r member => misses r member address inside⟩
+
+end Internal
+
 theorem MachineState.SameExcept.sameOn {t s : MachineState} {c : Changes} (kept : t.SameExcept s c) (r : Region)
     (misses : ∀ other ∈ c.memory, r.Apart other) (limited : c.unrestricted = false := by rfl) (same : c.kernel = none := by rfl) :
-    r.Same s.memory t.memory := fun address inside =>
-  (kept.sameMemory limited address (by simp [Changes.KeepsMapping, Changes.remapped, same])
-    fun other member => (misses other member).outside inside).symm
+    r.Same s.memory t.memory :=
+  Internal.Unchanged.call kept limited (Internal.Changes.KeepsMapping.of_none same) fun other member => .of_apart (misses other member)
 
 theorem MachineState.SameExcept.sameOnMapped {t s : MachineState} {c : Changes} (kept : t.SameExcept s c) (r : Region)
     (misses : ∀ other ∈ c.memory, r.Apart other) (mapped : s.kernel.All r Access.mapped)
     (stays : ∀ other ∈ c.remapped, r.Apart other) (limited : c.unrestricted = false := by rfl) :
-    r.Same s.memory t.memory := fun address inside =>
-  (kept.sameMemory limited address ⟨fun _ => mapped address inside, fun other member => (stays other member).outside inside⟩
-    fun other member => (misses other member).outside inside).symm
-
-theorem MachineState.SameExcept.allOn {t s : MachineState} {c : Changes} (kept : t.SameExcept s c) (r : Region)
-    (stays : ∀ other ∈ c.remapped, r.Apart other) {test : Access → Bool} (holds : s.kernel.All r test)
-    (limited : c.unrestricted = false) (mapped : test .unmapped = false) : t.kernel.All r test := by
-  intro address inside
-  have allowed := holds address inside
-  rw [kept.sameAccess limited address ⟨fun _ => ?_, fun other member => (stays other member).outside inside⟩]
-  · exact allowed
-  · cases h : s.kernel.access address <;> simp_all [Access.mapped]
+    r.Same s.memory t.memory :=
+  Internal.Unchanged.call kept limited
+    (Internal.Changes.KeepsMapping.of_mapped mapped fun other member => .of_apart (stays other member))
+    fun other member => .of_apart (misses other member)
 
 namespace Internal
 
@@ -221,8 +274,9 @@ theorem Kernel.All.inside {kernel : Kernel} {a b : Region} {test : Access → Bo
   simp only [Region.Contains, Region.Inside] at *
   omega
 
-theorem Kernel.All.of_eq {kernel other : Kernel} {r : Region} {test : Access → Bool} (same : kernel = other)
-    (holds : other.All r test) : kernel.All r test := same ▸ holds
+theorem Kernel.All.of_unchanged {earlier later : Kernel} {r : Region} {test : Access → Bool}
+    (same : Unchanged r.Contains earlier.access later.access) (holds : earlier.All r test) : later.All r test :=
+  fun address inside => same address inside ▸ holds address inside
 
 theorem Kernel.All.of_empty {kernel : Kernel} {r : Region} {test : Access → Bool} (empty : r.length ≤ 0) :
     kernel.All r test := fun _ inside => absurd inside.1 (by have := inside.2; omega)
@@ -252,20 +306,6 @@ theorem Kernel.All.setAccess_inside {kernel : Kernel} {q r : Region} {pointer : 
   simp only [Region.Contains, Region.Inside] at within inside
   simp only [Kernel.setAccess, show pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size by omega,
     and_self, ↓reduceIte, allowed]
-
-theorem Kernel.All.setAccess_apart {kernel : Kernel} {q r : Region} {pointer : BitVec 64} {size : Nat}
-    {access : Access} {test : Access → Bool} (placed : q.Has pointer size) (apart : r.Apart q)
-    (holds : kernel.All r test) : (kernel.setAccess pointer size access).All r test := by
-  intro address within
-  have := placed.start
-  have := placed.finish
-  simp only [Region.Contains, Region.Apart] at within apart
-  simp only [Kernel.setAccess, show ¬(pointer.toNat ≤ address.toNat ∧ address.toNat < pointer.toNat + size) by omega,
-    ↓reduceIte]
-  exact holds address within
-
-theorem Kernel.All.setBreak {kernel : Kernel} {r : Region} {test : Access → Bool} {target : BitVec 64}
-    (holds : kernel.All r test) : (kernel.setBreak target).All r test := holds
 
 @[rivet] theorem Kernel.setAccess_overwrite (kernel : Kernel) (pointer : BitVec 64) (size : Nat) (first second : Access) :
     (kernel.setAccess pointer size first).setAccess pointer size second = kernel.setAccess pointer size second := by
@@ -320,14 +360,6 @@ theorem storeBytes_fills {r : Region} {pointer : BitVec 64} {size : Nat}
   have := placed.finish
   exact Rivet.Region.Same.storeBytes_inside (by omega) (by omega)
 
-theorem storeBytes_away {r other : Region} {pointer : BitVec 64} {size : Nat}
-    (placed : other.Has pointer size) (apart : r.Apart other) (memory bytes : Memory) :
-    r.Same memory (memory.storeBytes pointer size bytes) := by
-  have := placed.start
-  have := placed.finish
-  unfold Region.Apart at apart
-  exact Rivet.Region.Same.storeBytes_apart (by omega)
-
 theorem refl {r : Region} {memory : Memory} : r.Same memory memory := fun _ _ => rfl
 
 theorem symm {r : Region} {earlier later : Memory} (same : r.Same earlier later) :
@@ -340,125 +372,38 @@ theorem inside {inner outer : Region} {earlier later : Memory} (same : outer.Sam
     (sub : Region.Inside inner outer) : inner.Same earlier later :=
   fun address h => same address ⟨Nat.le_trans sub.1 h.1, Nat.le_trans h.2 sub.2⟩
 
-theorem of_eq {r : Region} {earlier middle later : Memory} (same : later = middle)
-    (rest : r.Same earlier middle) : r.Same earlier later := same ▸ rest
-
 end Region.Same
 
-def Changes.Same (c : Changes) (start : Kernel) (later earlier : Memory) : Prop :=
-  ∀ address, c.KeepsMapping start address → (∀ r ∈ c.memory, ¬ r.Contains address) → later address = earlier address
+theorem Region.Inside.misses {set : BitVec 64 → Prop} {a b : Region} (inside : Region.Inside a b) (misses : Misses set b) :
+    Misses set a :=
+  fun address member within => misses address member ⟨Nat.le_trans inside.1 within.1, Nat.lt_of_lt_of_le within.2 inside.2⟩
 
-def Changes.SameAccess (c : Changes) (start later : Kernel) : Prop :=
-  ∀ address, c.KeepsMapping start address → later.access address = start.access address
+namespace Changes
 
-def Changes.MayRemap (c : Changes) (start : Kernel) (r : Region) : Prop :=
-  ∀ address, r.Contains address → ¬ c.KeepsMapping start address
+theorem KeepsMapping.misses {c : Changes} {start : Kernel} {r : Region} (listed : r ∈ c.remapped) :
+    Misses (c.KeepsMapping start) r := fun _ keeps => keeps.2 r listed
 
-def Changes.Covers (c : Changes) (start : Kernel) (r : Region) : Prop :=
-  ∀ address, r.Contains address → c.KeepsMapping start address → ∃ listed ∈ c.memory, listed.Contains address
+theorem KeepsMapping.mapped {c : Changes} {start kernel : Kernel} (changed : c.kernel.isSome = true)
+    (same : Unchanged (c.KeepsMapping start) start.access kernel.access) : Mapped (c.KeepsMapping start) kernel :=
+  fun address keeps => same address keeps ▸ keeps.1 changed
 
-theorem Region.Inside.contains {a b : Region} (inside : Region.Inside a b) {address : BitVec 64} (within : a.Contains address) :
-    b.Contains address :=
-  ⟨Nat.le_trans inside.1 within.1, Nat.lt_of_lt_of_le within.2 inside.2⟩
+theorem Untouched.misses {c : Changes} {start : Kernel} {r : Region} (listed : r ∈ c.memory) :
+    Misses (c.Untouched start) r := fun _ untouched => untouched.2 r listed
 
-theorem Changes.Covers.inside {c : Changes} {start : Kernel} {a b : Region} (member : b ∈ c.memory) (inside : Region.Inside a b) :
-    Changes.Covers c start a :=
-  fun _ within _ => ⟨b, member, inside.contains within⟩
+theorem Untouched.misses_of_keeps {c : Changes} {start : Kernel} {r : Region} (misses : Misses (c.KeepsMapping start) r) :
+    Misses (c.Untouched start) r := fun address untouched => misses address untouched.1
 
-theorem Changes.Covers.of_empty {c : Changes} {start : Kernel} {r : Region} (empty : r.length ≤ 0) : Changes.Covers c start r :=
-  fun _ inside => absurd inside.1 (by have := inside.2; omega)
+theorem Untouched.mapped {c : Changes} {start kernel : Kernel} (mapped : Mapped (c.KeepsMapping start) kernel) :
+    Mapped (c.Untouched start) kernel := fun address untouched => mapped address untouched.1
 
-theorem Changes.Covers.of_mayRemap {c : Changes} {start : Kernel} {r : Region} (remap : Changes.MayRemap c start r) :
-    Changes.Covers c start r :=
-  fun address inside keeps => (remap address inside keeps).elim
-
-theorem Changes.MayRemap.inside {c : Changes} {start : Kernel} {a b : Region} (member : b ∈ c.remapped) (inside : Region.Inside a b) :
-    Changes.MayRemap c start a :=
-  fun _ within keeps => keeps.2 b member (inside.contains within)
-
-theorem Changes.MayRemap.of_unmapped {c : Changes} {start later : Kernel} {a b : Region} (changed : c.kernel.isSome = true)
-    (same : Changes.SameAccess c start later) (fresh : later.Unmapped b) (inside : Region.Inside a b) : Changes.MayRemap c start a := by
-  intro address within keeps
-  have unmapped := fresh address (inside.contains within)
-  have mapped := keeps.1 changed
-  rw [← same address keeps] at mapped
-  cases h : later.access address <;> simp_all [Access.mapped]
-
-theorem Changes.MayRemap.unmapped {start : Kernel} {r : Region} (remap : Changes.MayRemap { kernel := some [] } start r) :
+theorem unmapped {start : Kernel} {r : Region} (misses : Misses (({ kernel := some [] } : Changes).KeepsMapping start) r) :
     start.Unmapped r := by
   intro address inside
   cases h : start.access address <;> first
     | rfl
-    | exact (remap address inside ⟨fun _ => by rw [h]; rfl, nofun⟩).elim
+    | exact (misses address ⟨fun _ => by rw [h]; rfl, nofun⟩ inside).elim
 
-theorem Changes.KeepsMapping.of_none {c inner : Changes} {start later : Kernel} (same : inner.kernel = none)
-    (address : BitVec 64) (_ : c.KeepsMapping start address) : inner.KeepsMapping later address := by
-  simp [Changes.KeepsMapping, Changes.remapped, same]
-
-theorem Changes.KeepsMapping.nested {c inner : Changes} {start later : Kernel} (changed : c.kernel.isSome = true)
-    (same : Changes.SameAccess c start later) (within : ∀ range ∈ inner.remapped, Changes.MayRemap c start range)
-    (address : BitVec 64) (keeps : c.KeepsMapping start address) : inner.KeepsMapping later address :=
-  ⟨fun _ => same address keeps ▸ keeps.1 changed, fun range member inside => within range member address inside keeps⟩
-
-namespace Changes.SameAccess
-
-theorem refl {c : Changes} {start : Kernel} : Changes.SameAccess c start start := fun _ _ => rfl
-
-theorem of_eq {c : Changes} {start later middle : Kernel} (same : later = middle) (rest : Changes.SameAccess c start middle) :
-    Changes.SameAccess c start later := same ▸ rest
-
-theorem setAccess {c : Changes} {start kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat} {access : Access}
-    (placed : r.Has pointer size) (remap : Changes.MayRemap c start r) (rest : Changes.SameAccess c start kernel) :
-    Changes.SameAccess c start (kernel.setAccess pointer size access) := by
-  intro address keeps
-  have := placed.start
-  have := placed.finish
-  exact (ite_eq_right fun written => remap address ⟨by omega, by omega⟩ keeps).trans (rest address keeps)
-
-theorem nested {c inner : Changes} {t u : MachineState} {start : Kernel} (kept : t.SameExcept u inner)
-    (limited : inner.unrestricted = false)
-    (keeps : ∀ address, c.KeepsMapping start address → inner.KeepsMapping u.kernel address)
-    (rest : Changes.SameAccess c start u.kernel) : Changes.SameAccess c start t.kernel :=
-  fun address kept' => (kept.sameAccess limited address (keeps address kept')).trans (rest address kept')
-
-end Changes.SameAccess
-
-namespace Changes.Same
-
-theorem refl {c : Changes} {start : Kernel} {memory : Memory} : Changes.Same c start memory memory := fun _ _ _ => rfl
-
-theorem of_eq {c : Changes} {start : Kernel} {later middle earlier : Memory} (same : later = middle)
-    (rest : Changes.Same c start middle earlier) : Changes.Same c start later earlier := same ▸ rest
-
-theorem store {c : Changes} {start : Kernel} {memory earlier bytes : Memory} {r : Region} {pointer : BitVec 64} {size : Nat}
-    (placed : r.Has pointer size) (covers : Changes.Covers c start r) (rest : Changes.Same c start memory earlier)
-    (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
-    Changes.Same c start later earlier := by
-  subst later
-  intro address keeps outside
-  have first := placed.start
-  have finish := placed.finish
-  refine (ite_eq_right fun written => ?_).trans (rest address keeps outside)
-  obtain ⟨listed, member, inside⟩ := covers address ⟨by omega, by omega⟩ keeps
-  exact outside listed member inside
-
-theorem nested {c inner : Changes} {t u : MachineState} {start : Kernel} {earlier : Memory} (kept : t.SameExcept u inner)
-    (limited : inner.unrestricted = false) (within : ∀ range ∈ inner.memory, Changes.Covers c start range)
-    (keeps : ∀ address, c.KeepsMapping start address → inner.KeepsMapping u.kernel address)
-    (rest : Changes.Same c start u.memory earlier) : Changes.Same c start t.memory earlier := by
-  intro address mapped outside
-  refine (kept.sameMemory limited address (keeps address mapped) ?_).trans (rest address mapped outside)
-  intro range member inside
-  obtain ⟨listed, listedIn, contains⟩ := within range member address inside mapped
-  exact outside listed listedIn contains
-
-end Changes.Same
-
-@[rivet] theorem Memory.storeBytes_zero (memory : Memory) (base : BitVec 64) (bytes : Memory) :
-    memory.storeBytes base 0 bytes = memory := by
-  funext address
-  simp only [Memory.storeBytes, Nat.add_zero]
-  split <;> first | omega | rfl
+end Changes
 
 namespace Offset
 

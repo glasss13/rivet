@@ -22,9 +22,10 @@ meta structure Frame where
   scope : Walk
   changes : Expr
   start : Expr
-  kernels : Array (Expr × Expr) := #[]
+  finish : Expr
+  traces : IO.Ref (Std.HashMap Expr (Option (Array (Expr × Expr))))
 
-meta def Frame.enclosing? (f : Frame) (field : Name) (r : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+meta def Frame.listed? (f : Frame) (field law : Name) (set r : Expr) : MetaM (Option Expr) := do
   let list := mkApp (mkConst field) f.changes
   let listed ← listItems list
   let regionType := mkConst ``Region
@@ -34,117 +35,87 @@ meta def Frame.enclosing? (f : Frame) (field : Name) (r : Expr) : MetaM (Option 
     let mut proof ← mkAppOptM ``List.Mem.head #[regionType, item, ← mkListLit regionType (listed.toList.drop (index + 1))]
     for before in (listed.toList.take index).reverse do
       proof ← mkAppOptM ``List.Mem.tail #[regionType, none, before, none, proof]
-    return some (item, ← mkExpectedTypeHint proof (← mkAppM ``Membership.mem #[list, item]), inside)
+    let member ← mkExpectedTypeHint proof (← mkAppM ``Membership.mem #[list, item])
+    return some (mkApp5 (mkConst ``Region.Inside.misses) set r item inside (mkApp4 (mkConst law) f.changes f.start item member))
   return none
 
-meta def Frame.sameAccess? (f : Frame) (kernel : Expr) : MetaM (Option Expr) := do
-  let walked ← f.scope.walk kernel
-  let some (_, same) := f.kernels.find? (·.1 == walked.expr) | return none
-  return some (mkApp6 (mkConst ``Changes.SameAccess.of_eq) f.changes f.start kernel walked.expr (← walked.getProof' kernel) same)
+mutual
+meta partial def Frame.keeps (f : Frame) : Span :=
+  let set := mkApp2 (mkConst ``Changes.KeepsMapping) f.changes f.start
+  { set
+    misses? before r := do
+      if let some misses ← f.listed? ``Changes.remapped ``Changes.KeepsMapping.misses set r then return some misses
+      let some trace ← f.trace? before | return none
+      let known ← f.scope.places
+      let unmapped ← Places.equals (mkConst ``Access.unmapped)
+      for (fresh, type) in known do
+        let_expr Kernel.All kernel region test := type | continue
+        unless (← Places.same test unmapped) && trace.any (·.1 == kernel) do continue
+        let some inside ← Places.inside? r region known | continue
+        let some mapped ← f.keeps.mapped? kernel | continue
+        return some (mkApp5 (mkConst ``Region.Inside.misses) set r region inside
+          (mkApp5 (mkConst ``Misses.fresh) set kernel region mapped fresh))
+      return none
+    mapped? kernel := do
+      let some trace ← f.trace? kernel | return none
+      return trace.back?.map fun (_, same) =>
+        mkApp5 (mkConst ``Changes.KeepsMapping.mapped) f.changes f.start kernel reflBoolTrue same }
 
-meta def Walk.unmapped (w : Walk) : MetaM (Array (Expr × Expr × Expr)) := do
-  let unmapped ← Places.equals (mkConst ``Access.unmapped)
-  (← w.places).filterMapM fun (proof, type) => do
-    let_expr Kernel.All kernel region test := type | return none
-    return if ← Places.same test unmapped then some (region, kernel, proof) else none
-
-meta def Frame.mayRemap? (f : Frame) (r : Expr) : MetaM (Option Expr) := do
-  if let some (item, member, inside) ← f.enclosing? ``Changes.remapped r then
-    return some (mkAppN (mkConst ``Changes.MayRemap.inside) #[f.changes, f.start, r, item, member, inside])
-  for (region, kernel, fresh) in ← f.scope.unmapped do
-    let some inside ← Places.inside? r region (← f.scope.places) | continue
-    let some same ← f.sameAccess? kernel | continue
-    return some (mkAppN (mkConst ``Changes.MayRemap.of_unmapped)
-      #[f.changes, f.start, kernel, r, region, ← mkEqRefl (mkConst ``Bool.true), same, fresh, inside])
-  return none
-
-meta def Frame.covers? (f : Frame) (r : Expr) : MetaM (Option Expr) := do
-  if let some (item, member, inside) ← f.enclosing? ``Changes.memory r then
-    return some (mkAppN (mkConst ``Changes.Covers.inside) #[f.changes, f.start, r, item, member, inside])
-  if let some empty ← Places.fills? (← f.scope.places) r (mkRawNatLit 0) then
-    return some (mkApp4 (mkConst ``Changes.Covers.of_empty) f.changes f.start r empty)
-  return (← f.mayRemap? r).map (mkApp4 (mkConst ``Changes.Covers.of_mayRemap) f.changes f.start r)
-
-meta def Frame.keepsMapping? (f : Frame) (inner earlier : Expr) : MetaM (Option Expr) := do
-  let kernel := mkApp (mkConst ``MachineState.kernel) earlier
-  if (← whnfD (mkApp (mkConst ``Changes.kernel) inner)) == noRemapping then
-    return some (mkApp5 (mkConst ``Changes.KeepsMapping.of_none) f.changes inner f.start kernel (← mkEqRefl noRemapping))
-  let some same ← f.sameAccess? kernel | return none
-  let .inl within ← allRegions inner ``Changes.remapped (mkApp2 (mkConst ``Changes.MayRemap) f.changes f.start) f.mayRemap?
-    | return none
-  return some (mkApp7 (mkConst ``Changes.KeepsMapping.nested) f.changes inner f.start kernel (← mkEqRefl (mkConst ``Bool.true)) same within)
-
-meta partial def Frame.traceKernels? (f : Frame) (kernel : Expr) : MetaM (Option Frame) := do
-  let kernel := (← f.scope.walk kernel).expr
+meta partial def Frame.trace? (f : Frame) (kernel : Expr) : MetaM (Option (Array (Expr × Expr))) := memo f.traces kernel do
+  unless (← whnfD (mkApp (mkConst ``Changes.kernel) f.changes)).isAppOf ``Option.some do return none
+  let access := mkApp (mkConst ``Kernel.access)
   let start ← f.scope.walk f.start
-  let reached (f : Frame) (law : Name) (arguments : Array Expr) : Frame :=
-    { f with kernels := f.kernels.push (kernel, mkAppN (mkConst law) (#[f.changes] ++ arguments)) }
-  if kernel == start.expr then
-    let same ← mkEqSymm (← start.getProof' f.start)
-    return reached f ``Changes.SameAccess.of_eq
-      #[f.start, kernel, f.start, same, mkApp2 (mkConst ``Changes.SameAccess.refl) f.changes f.start]
-  if let some (earlier, _) := kernel.app2? ``Kernel.setBreak then
-    let some f ← f.traceKernels? earlier | return none
-    return f.kernels.back?.map fun (_, same) => { f with kernels := f.kernels.push (kernel, same) }
-  if let some (earlier, pointer, size, access) := kernel.app4? ``Kernel.setAccess then
-    let some f ← f.traceKernels? earlier | return none
-    let some same ← f.sameAccess? earlier | return none
-    for (r, placed) in ← f.scope.placements pointer size do
-      let some remap ← f.mayRemap? r | continue
-      return reached f ``Changes.SameAccess.setAccess #[f.start, earlier, r, pointer, size, access, placed, remap, same]
-    return none
-  let some state := kernel.app1? ``MachineState.kernel | return none
-  for (earlier, inner, kept) in f.scope.history.keptBy state do
-    let earlierKernel := mkApp (mkConst ``MachineState.kernel) earlier
-    let some f ← f.traceKernels? earlierKernel | continue
-    let some same ← f.sameAccess? earlierKernel | continue
-    let some keeps ← f.keepsMapping? inner earlier | continue
-    return reached f ``Changes.SameAccess.nested #[inner, state, earlier, f.start, kept, ← mkEqRefl (mkConst ``Bool.false), keeps, same]
-  return none
+  if kernel == f.start || kernel == start.expr then
+    let same ← if kernel == f.start then mkEqRefl kernel else mkEqSymm (← start.getProof' f.start)
+    return some #[(kernel, mkApp5 (mkConst ``Unchanged.of_eq) (mkConst ``Access) f.keeps.set (access f.start) (access kernel)
+      (← mkCongrArg (mkConst ``Kernel.access) same))]
+  let .ok (earlier, step) ← f.scope.step f.keeps kernel | return none
+  let some trace ← f.trace? earlier | return none
+  let some (_, same) := trace.back? | return none
+  return some (trace.push (kernel, mkApp7 (mkConst ``Unchanged.trans) (mkConst ``Access) f.keeps.set
+    (access f.start) (access earlier) (access kernel) same step))
+end
+
+meta def Frame.untouched (f : Frame) : Span :=
+  let set := mkApp2 (mkConst ``Changes.Untouched) f.changes f.start
+  { set
+    misses? _ r := do
+      if let some misses ← f.listed? ``Changes.memory ``Changes.Untouched.misses set r then return some misses
+      if let some empty ← Places.fills? (← f.scope.places) r (mkRawNatLit 0) then
+        return some (mkApp3 (mkConst ``Misses.of_empty) set r empty)
+      return (← f.keeps.misses? f.finish r).map (mkApp4 (mkConst ``Changes.Untouched.misses_of_keeps) f.changes f.start r)
+    mapped? kernel :=
+      return (← f.keeps.mapped? kernel).map (mkApp4 (mkConst ``Changes.Untouched.mapped) f.changes f.start kernel) }
 
 meta def Walk.unmappedBefore? (w : Walk) (kernel r : Expr) : MetaM (Option Expr) := do
   let changes ← Term.TermElabM.run' <| Term.elabTermAndSynthesize (← `(({ kernel := some [] } : Changes))) none
-  for (_, later, _) in ← w.unmapped do
-    let some f ← Frame.traceKernels? { scope := w, changes, start := kernel } later | continue
-    if let some remap ← f.mayRemap? r then return some (mkApp3 (mkConst ``Changes.MayRemap.unmapped) kernel r remap)
+  for (_, type) in ← w.places do
+    let_expr Kernel.All later _ _ := type | continue
+    let f : Frame := { scope := w, changes, start := kernel, finish := later, traces := ← IO.mkRef {} }
+    let some misses ← f.keeps.misses? later r | continue
+    return some (mkApp3 (mkConst ``Changes.unmapped) kernel r misses)
   return none
 
 meta partial def Frame.sameMemory (f : Frame) (memory start : Expr) : MetaM Expr := do
-  let history := f.scope.history
-  let c := f.changes
-  if memory == start then return mkApp3 (mkConst ``Changes.Same.refl) c f.start memory
-  if let some (earlier, fact) := history.equations[start]? then
-    let motive := mkApp3 (mkConst ``Changes.Same) c f.start memory
-    return ← mkEqMPR (← mkCongrArg motive fact) (← f.sameMemory memory earlier)
-  if let some (earlier, base, length, bytes, fact) ← store? history memory then
-    let which := describeStore history memory length base
-    let places ← f.scope.placements base length
-    let some (first, _) := places[0]? | throwError "{← which}is not placed in a region."
-    let mut found := none
-    for (r, placed) in places do
-      if let some inside ← f.covers? r then found := some (r, placed, inside); break
-    let some (r, placed, inside) := found
-      | throwError "{← which}is into `{first}`. Could not find one listed region covering this write."
-    let rest ← f.sameMemory earlier start
-    return mkAppN (mkConst ``Changes.Same.store)
-      #[c, f.start, earlier, start, bytes, r, base, length, placed, inside, rest, memory, fact]
-  if let some state := memory.app1? ``MachineState.memory then
-    if let some (earlier, fact) := history.equations[memory]? then
-      return mkAppN (mkConst ``Changes.Same.of_eq) #[c, f.start, memory, earlier, start, fact, ← f.sameMemory earlier start]
-    let mut missing := none
-    for (earlier, inner, kept) in history.keptBy state do
-      match ← allRegions inner ``Changes.memory (mkApp2 (mkConst ``Changes.Covers) c f.start) f.covers? with
-      | .inl within =>
-        let some keeps ← f.keepsMapping? inner earlier
-          | throwError "the nested block that ended in {← describe state} may change mappings that{indentExpr c}\n\
-              does not allow. List `kernel := some regions`, with each existing region it may unmap or protect."
-        return mkAppN (mkConst ``Changes.Same.nested) #[c, inner, state, earlier, f.start, start, kept,
-          ← mkEqRefl (mkConst ``Bool.false), within, keeps, ← f.sameMemory (mkApp (mkConst ``MachineState.memory) earlier) start]
-      | .inr range => missing := missing <|> some range
-    if let some range := missing then
-      throwError "the nested block that ended in {← describe state} may change{indentExpr range}\n\
-        Could not find one listed region covering this allowance."
-  throwError "the memory{indentExpr memory}\nis not traced back to the block's start."
+  let type ← mkAppM ``Fin #[mkNatLit 256]
+  let set := f.untouched.set
+  if memory == start then return mkApp5 (mkConst ``Unchanged.of_eq) type set start start (← mkEqRefl start)
+  let trans (middle first second : Expr) := mkApp7 (mkConst ``Unchanged.trans) type set start middle memory first second
+  if let some (earlier, fact) := f.scope.history.equations[start]? then
+    let same := mkApp5 (mkConst ``Unchanged.of_eq) type set start earlier (← mkEqSymm fact)
+    return trans earlier same (← f.sameMemory memory earlier)
+  match ← f.scope.step f.untouched memory with
+  | .ok (earlier, same) => return trans earlier (← f.sameMemory earlier start) same
+  | .error .unknown => throwError "the memory{indentExpr memory}\nis not traced back to the block's start."
+  | .error (.unplaced store) => throwError "{← store}is not placed in a region."
+  | .error (.writes store r) =>
+    throwError "{← store}is into `{r}`. Could not find one listed region covering this write."
+  | .error (.changes state r) =>
+    throwError "the nested block that ended in {← describe state} may change{indentExpr r}\n\
+      Could not find one listed region covering this allowance."
+  | .error (.remaps state _) | .error (.mayMap state) =>
+    throwError "the nested block that ended in {← describe state} may change mappings that{indentExpr f.changes}\n\
+      does not allow. List `kernel := some regions`, with each existing region it may unmap or protect."
 
 -- Try proving preservation for the entire vector register file before splitting it into registers.
 meta partial def sameXmm (history : History) (c state s : Expr) : MetaM (Option Expr) := do
@@ -206,11 +177,7 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
         let (xmm, parts) ← unlisted c ``Changes.xmm xmmType.bindingBody!
         pure (xmm, found ++ parts)
     let kernelOf := mkApp (mkConst ``MachineState.kernel)
-    let remaps := (← whnfD (mkApp (mkConst ``Changes.kernel) c)) != noRemapping
-    let frame : Frame := { scope, changes := c, start := kernelOf s }
-    let some frame ← if remaps then frame.traceKernels? (kernelOf t) else pure (some frame)
-      | throwError "could not prove that existing memory keeps its permissions for{indentExpr c}\n\
-        List in `kernel` each region that existed at the start and was unmapped or given other permissions."
+    let frame : Frame := { scope, changes := c, start := kernelOf s, finish := kernelOf t, traces := ← IO.mkRef {} }
     let memory ← try
         frame.sameMemory (mkApp (mkConst ``MachineState.memory) t) (mkApp (mkConst ``MachineState.memory) s)
       catch error =>
@@ -228,14 +195,15 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
       return (mkLambda `out .default out kept, some (kept.mvarId!, some m!"the {what} is not in the \
         change{indentExpr c}\nso it must end as it started. If it does change, list it: `{hint}`."))
     let (kernel, kernelLeaf) ← untouched ``Changes.kernel ``MachineState.kernel noRemapping "kernel" "kernel := some []"
-    let access ← match ← frame.sameAccess? (kernelOf t) with
-      | some access => pure access
-      | none => pure (mkApp6 (mkConst ``Changes.SameAccess.of_eq) c (kernelOf s) (kernelOf t) (kernelOf s) kernel.bindingBody!
-          (mkApp2 (mkConst ``Changes.SameAccess.refl) c (kernelOf s)))
+    let access ← if kernelLeaf.isSome then
+        mkAppOptM ``Unchanged.of_eq #[none, frame.keeps.set, none, none, ← mkCongrArg (mkConst ``Kernel.access) kernel.bindingBody!]
+      else if let some (_, same) := (← frame.trace? (kernelOf t)).bind (·.back?) then pure same
+      else throwError "could not prove that existing memory keeps its permissions for{indentExpr c}\n\
+        List in `kernel` each region that existed at the start and was unmapped or given other permissions."
     let (files, filesLeaf) ← untouched ``Changes.files ``MachineState.files (mkConst ``Bool.false) "files" "files := true"
     let guard := mkLambda `limited .default registersType.bindingDomain!
     goal.assign (← mkAppOptM ``MachineState.SameExcept.mk
-      #[t, s, c, guard registers, guard xmm, guard memory, guard access, guard kernel, guard files, code])
+      #[t, s, c, guard registers, guard xmm, guard (← mkAppM ``Unchanged.symm #[memory]), guard (← mkAppM ``Unchanged.symm #[access]), guard kernel, guard files, code])
     return found ++ kernelLeaf.toArray ++ filesLeaf.toArray |>.push (code.mvarId!, none)
   if !type.isAppOf ``Region.Has && (← splits type) then
     return ← (← goal.constructor).toArray.flatMapM (leaves scope)
