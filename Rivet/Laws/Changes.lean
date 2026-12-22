@@ -17,8 +17,7 @@ structure Changes where
 
 def Changes.remapped (c : Changes) : List Region := c.kernel.getD []
 
-/-- The block cannot map, unmap or reprotect this address. -/
-def Changes.Keeps (c : Changes) (start : Kernel) (address : BitVec 64) : Prop :=
+def Changes.KeepsMapping (c : Changes) (start : Kernel) (address : BitVec 64) : Prop :=
   (c.kernel.isSome = true → (start.access address).mapped = true) ∧ ∀ r ∈ c.remapped, ¬ r.Contains address
 
 abbrev Changes.all : Changes := { unrestricted := true }
@@ -41,9 +40,9 @@ syntax (name := Internal.rivetKnown) "rivet_known" : tactic
 structure MachineState.SameExcept (t s : MachineState) (c : Changes) : Prop where
   sameRegisters : c.unrestricted = false → ∀ register, register ∉ c.registers → t.registers register = s.registers register
   sameXmm : c.unrestricted = false → ∀ register, register ∉ c.xmm → t.xmmRegisters register = s.xmmRegisters register
-  sameMemory : c.unrestricted = false → ∀ address, c.Keeps s.kernel address →
+  sameMemory : c.unrestricted = false → ∀ address, c.KeepsMapping s.kernel address →
     (∀ r ∈ c.memory, ¬ r.Contains address) → t.memory address = s.memory address
-  sameAccess : c.unrestricted = false → ∀ address, c.Keeps s.kernel address →
+  sameAccess : c.unrestricted = false → ∀ address, c.KeepsMapping s.kernel address →
     t.kernel.access address = s.kernel.access address
   sameKernel : c.unrestricted = false → c.kernel = none → t.kernel = s.kernel
   sameFiles : c.unrestricted = false → c.files = false → t.files = s.files

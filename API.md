@@ -118,9 +118,9 @@ assumptions.
   `h.fits` proves `p.toNat + n ≤ 2^64`.
 - For a symbolic change list, `kept.sameOn r sep` gives `r.Same s.memory t.memory`
   from `sep : ∀ q ∈ c.memory, r.Apart q`. Pass a proof of
-  `c.unrestricted = false` if needed. Unless `c.kernel` is `none`, also pass
-  `.inr ⟨mapped, sep'⟩`, where `mapped : s.kernel.All r Access.mapped` and
-  `sep' : ∀ q ∈ c.remapped, r.Apart q`.
+  `c.unrestricted = false` if needed. Unless `c.kernel` is `none`,
+  use `kept.sameOnMapped r sep mapped stays`, where `mapped : s.kernel.All r Access.mapped`
+  and `stays : ∀ q ∈ c.remapped, r.Apart q`.
 - For a single read, `rivet_known` can preserve `Q (readSlice s.memory p n)`
   across disjoint writes even when `Q` is opaque.
 - For an invariant over many reads, state it about a fixed memory `m` and
