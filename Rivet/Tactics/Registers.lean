@@ -153,20 +153,22 @@ meta def unchangedRegister (history : History) : Simp.Simproc := fun e => do
   return .visit { expr := mkApp2 e.appFn!.appFn! earlier register,
                   proof? := mkApp7 (mkConst law) state earlier c kept (← mkEqRefl (mkConst ``Bool.false)) register out }
 
-meta def unchangedField (field flag law : Name) (history : History) : Simp.Simproc := fun e => do
+meta def unchangedField (field flag law : Name) (untouched : Expr) (history : History) : Simp.Simproc := fun e => do
   let some state := e.app1? field | return .continue
   for (earlier, c, kept) in history.keptBy state do
-    if (← whnfD (mkApp (mkConst flag) c)).isConstOf ``Bool.false then
+    if (← whnfD (mkApp (mkConst flag) c)) == untouched then
       return .visit { expr := mkApp e.appFn! earlier,
                       proof? := mkApp6 (mkConst law) state earlier c kept (← mkEqRefl (mkConst ``Bool.false))
-                        (← mkEqRefl (mkConst ``Bool.false)) }
+                        (← mkEqRefl untouched) }
   return .continue
 
+meta def noRemapping : Expr := mkApp (mkConst ``Option.none [0]) (mkApp (mkConst ``List [0]) (mkConst ``Region))
+
 meta def unchangedKernel : History → Simp.Simproc :=
-  unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.SameExcept.sameKernel
+  unchangedField ``MachineState.kernel ``Changes.kernel ``MachineState.SameExcept.sameKernel noRemapping
 
 meta def unchangedFiles : History → Simp.Simproc :=
-  unchangedField ``MachineState.files ``Changes.files ``MachineState.SameExcept.sameFiles
+  unchangedField ``MachineState.files ``Changes.files ``MachineState.SameExcept.sameFiles (mkConst ``Bool.false)
 
 meta def unchangedCode (history : History) : Simp.Simproc := fun e => do
   let some state := e.app1? ``MachineState.code | return .continue

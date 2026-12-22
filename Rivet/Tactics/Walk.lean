@@ -100,11 +100,11 @@ private meta def bucket (lhs : Expr) :=
   else if keyedRead lhs then lhs.appFn!
   else lhs
 
-meta def allRegions (c motive : Expr) (each : Expr → MetaM (Option Expr)) : MetaM (Expr ⊕ Expr) := do
+meta def allRegions (c motive : Expr) (each : Expr → MetaM (Option Expr)) (listed := ``Changes.memory) : MetaM (Expr ⊕ Expr) := do
   let regionType := mkConst ``Region
   let mut proof ← mkAppOptM ``List.forall_mem_nil #[regionType, motive]
   let mut rest ← mkListLit regionType []
-  for region in (← listItems (mkApp (mkConst ``Changes.memory) c)).reverse do
+  for region in (← listItems (mkApp (mkConst listed) c)).reverse do
     let some holds ← each (← instantiateMVars region) | return .inr region
     proof ← mkAppM ``Iff.mpr #[← mkAppOptM ``List.forall_mem_cons #[regionType, motive, region, rest],
       ← mkAppM ``And.intro #[← mkExpectedTypeHint holds (mkApp motive region), proof]]
@@ -157,6 +157,23 @@ meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
 meta partial def Walk.placements (w : Walk) (p n : Expr) : MetaM (Array (Expr × Expr)) :=
   memo w.readPlaces (p, n) do Places.places (← w.places) p n
 
+meta partial def Walk.all? (w : Walk) (kernel r test : Expr) : MetaM (Option Expr) := do
+  Places.all? (← w.places) (r := r) (test := test) (kernel := kernel) fun kernel => do
+    let some state := kernel.app1? ``MachineState.kernel | return none
+    for (earlier, c, kept) in w.history.keptBy state do
+      let .inl misses ← allRegions c (mkApp (mkConst ``Region.Apart) r) (w.apart r) ``Changes.remapped | continue
+      let some holds ← w.allBefore? earlier r test | continue
+      let law := mkAppN (mkConst ``Rivet.MachineState.SameExcept.allOn)
+        #[state, earlier, c, kept, r, misses, test, holds, ← mkEqRefl (mkConst ``Bool.false)]
+      if let some proof ← Places.decided? law then return some proof
+    return none
+
+meta partial def Walk.allBefore? (w : Walk) (state r test : Expr) : MetaM (Option Expr) := do
+  let kernel := mkApp (mkConst ``MachineState.kernel) state
+  let walked ← w.walk kernel
+  let some holds ← w.all? walked.expr r test | return none
+  return some (mkApp6 (mkConst ``Kernel.All.of_eq) kernel walked.expr r test (← walked.getProof' kernel) holds)
+
 meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) :
     MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) := do
   let next (earlier : Expr) (extend : Expr → Expr → MetaM Expr) :
@@ -196,7 +213,24 @@ meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) 
       match ← allRegions c motive (w.apart r) with
       | .inl proof =>
         let prev := mkApp (mkConst ``MachineState.memory) earlier
-        let step := mkApp7 (mkConst ``Rivet.MachineState.SameExcept.sameOn) state earlier c kept r proof (← mkEqRefl (mkConst ``Bool.false))
+        let law := mkApp7 (mkConst ``Rivet.MachineState.SameExcept.sameOn) state earlier c kept r proof (← mkEqRefl (mkConst ``Bool.false))
+        let some (unchanged, existing) := (← whnfR (← inferType law).bindingDomain!).app2? ``Or | unreachable!
+        let keeps ← if (← whnfD (mkApp (mkConst ``Changes.kernel) c)) == noRemapping then
+            pure (mkApp3 (mkConst ``Or.inl) unchanged existing (← mkEqRefl noRemapping))
+          else
+            let apart ← match ← allRegions c motive (w.apart r) ``Changes.remapped with
+              | .inl apart => pure apart
+              | .inr range =>
+                stop := stop <|> some do
+                  return (m!"stopped at the nested block that ended in {← describe state}: the block may unmap or protect `{range}`.", false)
+                continue
+            let some mapped ← w.allBefore? earlier r (mkConst ``Access.mapped)
+              | stop := stop <|> some do
+                  return (m!"stopped at the nested block that ended in {← describe state}: the block may map memory, and \
+                    nothing says `{r}` was mapped before it. Prove{indentExpr existing.appFn!.appArg!}", false)
+                continue
+            pure (mkApp3 (mkConst ``Or.inr) unchanged existing (← mkAppM ``And.intro #[mapped, apart]))
+        let step := mkApp law keeps
         return ← next prev fun first rest =>
           pure (if first == prev then step else mkApp6 (mkConst ``Region.Same.trans) r first prev memory rest step)
       | .inr range => stop := stop <|> some do
@@ -326,10 +360,9 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     return .continue)
   let procs := procs.addCore #[.const ``Kernel.setAccess 4, .star, .star, .star, .star] `rivetKernel true (.inl fun sub => do
     let_expr Kernel.setAccess kernel pointer size access := sub | return .continue
-    let known ← w.places
     let test ← Places.equals access
     for (q, placed) in ← w.placements pointer size do
-      let some same ← Places.all? known kernel q test | continue
+      let some same ← w.all? kernel q test | continue
       return .visit { expr := kernel, proof? := some (← mkAppM ``Kernel.setAccess_same #[placed, same]) }
     return .continue)
   let (result, state) ← simpCore e w.context (w.reductions.push procs) (s := state)

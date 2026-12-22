@@ -118,16 +118,31 @@ theorem Region.Same.readSlice {r : Region} {earlier later : Memory} (same : r.Sa
   refine List.map_congr_left fun offset member => same _ ⟨?_, ?_⟩ <;> rw [List.mem_range] at member <;> bv_omega
 
 theorem MachineState.SameExcept.sameOn {t s : MachineState} {c : Changes} (kept : t.SameExcept s c) (r : Region)
-    (misses : ∀ other ∈ c.memory, r.Apart other) (limited : c.unrestricted = false := by rfl) :
+    (misses : ∀ other ∈ c.memory, r.Apart other) (limited : c.unrestricted = false := by rfl)
+    (keeps : c.kernel = none ∨ s.kernel.All r Access.mapped ∧ ∀ other ∈ c.remapped, r.Apart other := by exact .inl rfl) :
     r.Same s.memory t.memory := by
   intro address inside
-  symm
-  apply kept.sameMemory limited
-  intro other member
-  have := misses other member
-  unfold Region.Apart at this
-  unfold Region.Contains at *
-  omega
+  have outside {other : Region} (apart : r.Apart other) : ¬ other.Contains address := by
+    unfold Region.Apart at apart
+    unfold Region.Contains at *
+    omega
+  refine (kept.sameMemory limited address ?_ fun other member => outside (misses other member)).symm
+  rcases keeps with same | ⟨mapped, away⟩
+  · simp [Changes.Keeps, Changes.remapped, same]
+  · exact ⟨fun _ => mapped address inside, fun other member => outside (away other member)⟩
+
+theorem MachineState.SameExcept.allOn {t s : MachineState} {c : Changes} (kept : t.SameExcept s c) (r : Region)
+    (misses : ∀ other ∈ c.remapped, r.Apart other) {test : Access → Bool} (holds : s.kernel.All r test)
+    (limited : c.unrestricted = false) (mapped : test .unmapped = false) : t.kernel.All r test := by
+  intro address inside
+  rw [kept.sameAccess limited address ⟨fun _ => ?_, fun other member => ?_⟩]
+  · exact holds address inside
+  · have := holds address inside
+    cases h : s.kernel.access address <;> simp_all [Access.mapped]
+  · have := misses other member
+    unfold Region.Apart at this
+    unfold Region.Contains at *
+    omega
 
 namespace Internal
 
@@ -204,6 +219,9 @@ theorem Kernel.All.inside {kernel : Kernel} {a b : Region} {test : Access → Bo
   apply holds
   simp only [Region.Contains, Region.Inside] at *
   omega
+
+theorem Kernel.All.of_eq {kernel other : Kernel} {r : Region} {test : Access → Bool} (same : kernel = other)
+    (holds : other.All r test) : kernel.All r test := same ▸ holds
 
 theorem Kernel.All.of_empty {kernel : Kernel} {r : Region} {test : Access → Bool} (empty : r.length ≤ 0) :
     kernel.All r test := fun _ inside => absurd inside.1 (by have := inside.2; omega)
@@ -326,46 +344,135 @@ theorem of_eq {r : Region} {earlier middle later : Memory} (same : later = middl
 
 end Region.Same
 
-def Changes.Same (c : Changes) (later earlier : Memory) : Prop :=
-  ∀ address, (∀ r ∈ c.memory, ¬ r.Contains address) → later address = earlier address
+def Changes.Same (c : Changes) (start : Kernel) (later earlier : Memory) : Prop :=
+  ∀ address, c.Keeps start address →
+    (∀ r ∈ c.memory, ¬ r.Contains address) → later address = earlier address
 
-def Changes.Covers (c : Changes) (r : Region) : Prop :=
-  ∀ address, r.Contains address → ∃ listed ∈ c.memory, listed.Contains address
+def Changes.SameAccess (c : Changes) (start later : Kernel) : Prop :=
+  ∀ address, c.Keeps start address → later.access address = start.access address
 
-theorem Changes.Covers.inside {c : Changes} {a b : Region} (member : b ∈ c.memory) (inside : Region.Inside a b) :
-    Changes.Covers c a :=
-  fun _ within => ⟨b, member, Nat.le_trans inside.1 within.1, Nat.lt_of_lt_of_le within.2 inside.2⟩
+-- The block may map, unmap or protect these addresses.
+def Changes.Frees (c : Changes) (start : Kernel) (r : Region) : Prop :=
+  ∀ address, r.Contains address → ¬ c.Keeps start address
 
-theorem Changes.Covers.of_empty {c : Changes} {r : Region} (empty : r.length ≤ 0) : Changes.Covers c r :=
+def Changes.Covers (c : Changes) (start : Kernel) (r : Region) : Prop :=
+  ∀ address, r.Contains address →
+    (∃ listed ∈ c.memory, listed.Contains address) ∨ ¬ c.Keeps start address
+
+theorem Region.Inside.contains {a b : Region} (inside : Region.Inside a b) {address : BitVec 64} (within : a.Contains address) :
+    b.Contains address :=
+  ⟨Nat.le_trans inside.1 within.1, Nat.lt_of_lt_of_le within.2 inside.2⟩
+
+namespace Changes.Frees
+
+theorem inside {c : Changes} {start : Kernel} {a b : Region} (member : b ∈ c.remapped) (inside : Region.Inside a b) :
+    Changes.Frees c start a :=
+  fun _ within keeps => keeps.2 b member (inside.contains within)
+
+theorem of_empty {c : Changes} {start : Kernel} {r : Region} (empty : r.length ≤ 0) : Changes.Frees c start r :=
   fun _ inside => absurd inside.1 (by have := inside.2; omega)
+
+theorem of_unmapped {c : Changes} {start kernel : Kernel} {r : Region} (changed : c.kernel.isSome = true)
+    (same : Changes.SameAccess c start kernel) (fresh : kernel.Unmapped r) : Changes.Frees c start r := by
+  intro address inside keeps
+  have := fresh address inside
+  have mapped := keeps.1 changed
+  rw [same address keeps] at this
+  cases h : start.access address <;> simp_all [Access.mapped]
+
+theorem unmapped {start : Kernel} {r : Region} (frees : Changes.Frees { kernel := some [] } start r) : start.Unmapped r := by
+  intro address inside
+  cases h : start.access address <;> first
+    | rfl
+    | exact (frees address inside ⟨fun _ => by rw [h]; rfl, nofun⟩).elim
+
+end Changes.Frees
+
+namespace Changes.Covers
+
+theorem inside {c : Changes} {start : Kernel} {a b : Region} (member : b ∈ c.memory) (inside : Region.Inside a b) :
+    Changes.Covers c start a :=
+  fun _ within => .inl ⟨b, member, inside.contains within⟩
+
+theorem of_empty {c : Changes} {start : Kernel} {r : Region} (empty : r.length ≤ 0) : Changes.Covers c start r :=
+  fun _ inside => absurd inside.1 (by have := inside.2; omega)
+
+theorem of_frees {c : Changes} {start : Kernel} {r : Region} (frees : Changes.Frees c start r) :
+    Changes.Covers c start r :=
+  fun address inside => .inr (frees address inside)
+
+theorem outside {c : Changes} {start : Kernel} {r : Region} {address : BitVec 64} (covers : Changes.Covers c start r)
+    (keeps : c.Keeps start address)
+    (unlisted : ∀ r ∈ c.memory, ¬ r.Contains address) : ¬ r.Contains address := by
+  intro inside
+  rcases covers address inside with ⟨listed, member, inside⟩ | frees
+  · exact unlisted listed member inside
+  · exact frees keeps
+
+end Changes.Covers
+
+namespace Changes.SameAccess
+
+theorem refl {c : Changes} {start : Kernel} : Changes.SameAccess c start start := fun _ _ => rfl
+
+theorem of_eq {c : Changes} {start later middle : Kernel} (same : later = middle) (rest : Changes.SameAccess c start middle) :
+    Changes.SameAccess c start later := same ▸ rest
+
+theorem of_kernel (c : Changes) {start later : Kernel} (same : later = start) : Changes.SameAccess c start later :=
+  same ▸ refl
+
+theorem setBreak {c : Changes} {start kernel : Kernel} {target : BitVec 64} (rest : Changes.SameAccess c start kernel) :
+    Changes.SameAccess c start (kernel.setBreak target) := rest
+
+theorem setAccess {c : Changes} {start kernel : Kernel} {r : Region} {pointer : BitVec 64} {size : Nat} {access : Access}
+    (placed : r.Has pointer size) (frees : Changes.Frees c start r) (rest : Changes.SameAccess c start kernel) :
+    Changes.SameAccess c start (kernel.setAccess pointer size access) := by
+  intro address keeps
+  have := placed.start
+  have := placed.finish
+  exact (ite_eq_right fun written => frees address ⟨by omega, by omega⟩ keeps).trans (rest address keeps)
+
+theorem keeps {c inner : Changes} {start later : Kernel} (changed : c.kernel.isSome = true)
+    (same : Changes.SameAccess c start later) (within : ∀ range ∈ inner.remapped, Changes.Frees c start range) {address : BitVec 64} (keeps : c.Keeps start address) :
+    inner.Keeps later address :=
+  ⟨fun _ => same address keeps ▸ keeps.1 changed, fun range member inside => within range member address inside keeps⟩
+
+theorem nested {c inner : Changes} {t u : MachineState} {start : Kernel} (kept : t.SameExcept u inner)
+    (limited : inner.unrestricted = false) (changed : c.kernel.isSome = true)
+    (within : ∀ range ∈ inner.remapped, Changes.Frees c start range) (rest : Changes.SameAccess c start u.kernel) : Changes.SameAccess c start t.kernel :=
+  fun address keeps => (kept.sameAccess limited address (rest.keeps changed within keeps)).trans (rest address keeps)
+
+end Changes.SameAccess
 
 namespace Changes.Same
 
-theorem refl {c : Changes} {memory : Memory} : Changes.Same c memory memory := fun _ _ => rfl
+theorem refl {c : Changes} {start : Kernel} {memory : Memory} : Changes.Same c start memory memory := fun _ _ _ => rfl
 
-theorem of_eq {c : Changes} {later middle earlier : Memory} (same : later = middle) (rest : Changes.Same c middle earlier) :
-    Changes.Same c later earlier := same ▸ rest
+theorem of_eq {c : Changes} {start : Kernel} {later middle earlier : Memory} (same : later = middle)
+    (rest : Changes.Same c start middle earlier) : Changes.Same c start later earlier := same ▸ rest
 
-theorem store {c : Changes} {memory earlier bytes : Memory} {r : Region} {pointer : BitVec 64} {size : Nat}
-    (placed : r.Has pointer size) (covers : Changes.Covers c r) (rest : Changes.Same c memory earlier)
+theorem store {c : Changes} {start : Kernel} {memory earlier bytes : Memory} {r : Region} {pointer : BitVec 64} {size : Nat}
+    (placed : r.Has pointer size) (covers : Changes.Covers c start r) (rest : Changes.Same c start memory earlier)
     (later : Memory := memory.storeBytes pointer size bytes) (result : later = memory.storeBytes pointer size bytes := by rfl) :
-    Changes.Same c later earlier := by
+    Changes.Same c start later earlier := by
   subst later
-  intro address outside
-  have start := placed.start
-  have finish := placed.finish
-  refine (ite_eq_right fun written => ?_).trans (rest address outside)
-  obtain ⟨listed, member, inside⟩ := covers address ⟨by omega, by omega⟩
-  exact outside listed member inside
+  intro address keeps unlisted
+  have := placed.start
+  have := placed.finish
+  have outside := covers.outside keeps unlisted
+  exact (ite_eq_right fun written => outside ⟨by omega, by omega⟩).trans (rest address keeps unlisted)
 
-theorem nested {c inner : Changes} {t u : MachineState} {earlier : Memory} (kept : t.SameExcept u inner)
-    (limited : inner.unrestricted = false) (within : ∀ range ∈ inner.memory, Changes.Covers c range) (rest : Changes.Same c u.memory earlier) :
-    Changes.Same c t.memory earlier := by
-  intro address outside
-  refine (kept.sameMemory limited address ?_).trans (rest address outside)
-  intro range member inside
-  obtain ⟨listed, listedIn, contains⟩ := within range member address inside
-  exact outside listed listedIn contains
+theorem nested {c inner : Changes} {t u : MachineState} {start : Kernel} {earlier : Memory} (kept : t.SameExcept u inner)
+    (limited : inner.unrestricted = false) (within : ∀ range ∈ inner.memory, Changes.Covers c start range)
+    (access : inner.kernel = none ∨
+      (c.kernel.isSome = true ∧ Changes.SameAccess c start u.kernel) ∧ ∀ range ∈ inner.remapped, Changes.Frees c start range)
+    (rest : Changes.Same c start u.memory earlier) : Changes.Same c start t.memory earlier := by
+  intro address keeps unlisted
+  refine (kept.sameMemory limited address ?_ fun range member =>
+    (within range member).outside keeps unlisted).trans (rest address keeps unlisted)
+  rcases access with same | ⟨⟨changed, same⟩, frees⟩
+  · simp [Changes.Keeps, Changes.remapped, same]
+  · exact same.keeps changed frees keeps
 
 end Changes.Same
 

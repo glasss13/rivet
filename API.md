@@ -98,6 +98,14 @@ assumptions.
 - `changes s pre` can use both the starting state and the proof of `requires`.
   List only the bytes that may change. A caller loses facts about the entire
   allowance unless the postcondition restores them.
+- `kernel := none` (the default) keeps every mapping. `some []` may map new memory.
+  `some [r]` may also unmap or reprotect `r`, which gives up its bytes too.
+  Other existing memory keeps its permissions.
+- Do not list newly mapped memory. Give `s.kernel.Unmapped new` and its contents in
+  `ensures`. A caller keeps a read across `kernel := some _` only if the region was
+  known to be mapped before the call, for example from `s.kernel.Readable r`.
+- If one outcome changes less, state its smaller frame in that case of `ensures`:
+  `(failed ∧ t.SameExcept s { registers := [.rax] }) ∨ …`.
 - Use `Region.emptyAt p` for a zero-byte buffer with no parent. It needs no
   permissions and allows no changes. `r.Has p 0` still requires `p` to lie
   inside `r` or at its end.
@@ -109,8 +117,10 @@ assumptions.
   across contracts. For variable offsets use `h.subrange`. Given `h : r.Has p n`,
   `h.fits` proves `p.toNat + n ≤ 2^64`.
 - For a symbolic change list, `kept.sameOn r sep` gives `r.Same s.memory t.memory`
-  from `sep : ∀ q ∈ c.memory, r.Apart q`. Pass a final proof of
-  `c.unrestricted = false` if needed.
+  from `sep : ∀ q ∈ c.memory, r.Apart q`. Pass a proof of
+  `c.unrestricted = false` if needed. Unless `c.kernel` is `none`, also pass
+  `.inr ⟨mapped, sep'⟩`, where `mapped : s.kernel.All r Access.mapped` and
+  `sep' : ∀ q ∈ c.remapped, r.Apart q`.
 - For a single read, `rivet_known` can preserve `Q (readSlice s.memory p n)`
   across disjoint writes even when `Q` is opaque.
 - For an invariant over many reads, state it about a fixed memory `m` and

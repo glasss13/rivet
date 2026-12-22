@@ -222,7 +222,9 @@ meta def apart? (known : Array (Expr × Expr)) (r other : Expr) : MetaM (Option 
   return none
 
 -- Follow permission updates backwards until one covers the region or a hypothesis implies the test.
-meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : MetaM (Option Expr) := do
+-- `before` continues from the start of a nested block that changed the kernel.
+meta partial def all? (known : Array (Expr × Expr)) (before : Expr → MetaM (Option Expr))
+    (kernel r test : Expr) : MetaM (Option Expr) := do
   let kernel ← instantiateMVars kernel
   if let some empty ← fills? known r (mkRawNatLit 0) then
     return some (mkApp4 (mkConst ``Kernel.All.of_empty) kernel r test empty)
@@ -235,11 +237,11 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : Me
     if let some weaker ← decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, r, given, test, holds]) then
       return some weaker
   if let some (earlier, target) := kernel.app2? ``Kernel.setBreak then
-    return (← all? known earlier r test).map
+    return (← all? known before earlier r test).map
       (mkAppN (mkConst ``Kernel.All.setBreak) #[earlier, r, test, target, ·])
-  let_expr Kernel.setAccess earlier pointer size access := kernel | return none
+  let_expr Kernel.setAccess earlier pointer size access := kernel | before kernel
   if let some both ← decided? (mkAppN (mkConst ``Kernel.All.setAccess_both) #[earlier, r, pointer, size, access, test]) then
-    if let some holds ← all? known earlier r test then
+    if let some holds ← all? known before earlier r test then
       return some (mkApp both holds)
     for (q, placed) in ← places known pointer size do
       let some inside ← insideSlice? known r q | continue
@@ -250,7 +252,7 @@ meta partial def all? (known : Array (Expr × Expr)) (kernel r test : Expr) : Me
   for (q, placed) in ← places known pointer size do
     if (← inside? r q).isSome then return none
     let some apart ← apart? known r q | continue
-    let some holds ← all? known earlier r test | continue
+    let some holds ← all? known before earlier r test | continue
     return some (mkAppN (mkConst ``Kernel.All.setAccess_apart) #[earlier, q, r, pointer, size, access, test, placed, apart, holds])
   return none
 

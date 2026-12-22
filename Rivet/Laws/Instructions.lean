@@ -57,16 +57,17 @@ private theorem except_congr {t u s : MachineState} {c : Changes} (same : u.Same
   have same := same (by unfold MachineState.code at *; rwa [← memory, ← kernel])
   ⟨fun h register out => registers ▸ same.sameRegisters h register out,
     fun h register out => xmm ▸ same.sameXmm h register out,
-    fun h address away => memory ▸ same.sameMemory h address away,
+    fun h address mapped away => memory ▸ same.sameMemory h address mapped away,
+    fun h address kept => kernel ▸ same.sameAccess h address kept,
     fun h out => kernel ▸ same.sameKernel h out, fun h out => files ▸ same.sameFiles h out, code⟩
 
 private theorem write_except (state : MachineState) (register : Reg) (value : BitVec 64) :
     (state.writeRegister register value).SameExceptCode state { registers := [register] } := fun code =>
-  ⟨fun _ other out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
+  ⟨fun _ other out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem write_write_except (state : MachineState) (first second : Reg) (one two : BitVec 64) :
     ((state.writeRegister first one).writeRegister second two).SameExceptCode state { registers := [first, second] } := fun code =>
-  ⟨fun _ other out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
+  ⟨fun _ other out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem outside_written {p address : BitVec 64} {n : Nat}
     (outside : ¬ (Internal.Region.written p n).Contains address) :
@@ -78,29 +79,30 @@ private theorem outside_written {p address : BitVec 64} {n : Nat}
 private theorem store_except (state : MachineState) (base : BitVec 64) (length : Nat) (bytes : Memory) :
     ({ state with memory := state.memory.storeBytes base length bytes } : MachineState).SameExceptCode state
       { memory := [Internal.Region.written base length] } := fun code =>
-  ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ away => ite_eq_right (outside_written (away _ List.mem_cons_self)),
-    fun _ _ => rfl, fun _ _ => rfl, code⟩
+  ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ away => ite_eq_right (outside_written (away _ List.mem_cons_self)),
+    fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem writeXmm_except (state : MachineState) (destination : Xmm) (value : BitVec 128) :
     ({ state with xmmRegisters := fun register =>
         if register = destination then value else state.xmmRegisters register } : MachineState).SameExceptCode state
       { xmm := [destination] } := fun code =>
-  ⟨fun _ _ _ => rfl, fun _ other out => by simp_all, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
+  ⟨fun _ _ _ => rfl, fun _ other out => by simp_all, fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem push_except (state : MachineState) (value : BitVec 64) :
     ((state.writeMemory (state.registers .rsp - 8#64) .qword value).writeRegister .rsp
       (state.registers .rsp - 8#64)).SameExceptCode state
       { registers := [.rsp], memory := [Internal.Region.written (state.registers .rsp - 8#64) 8] } := fun code =>
   ⟨fun _ other out => by simp_all [MachineState.writeRegister, MachineState.writeMemory], fun _ _ _ => rfl,
-    fun _ _ away => ite_eq_right (outside_written (away _ List.mem_cons_self)),
-    fun _ _ => rfl, fun _ _ => rfl, code⟩
+    fun _ _ _ away => ite_eq_right (outside_written (away _ List.mem_cons_self)),
+    fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
 
 private theorem stored_except (state t : MachineState) (pointer : BitVec 64) (width : Width) (value : BitVec n)
     (written : List Reg) (registers : ∀ register, register ∉ written → t.registers register = state.registers register)
     (memory : t.memory = (state.writeMemory pointer width value).memory) (xmm : t.xmmRegisters = state.xmmRegisters)
     (kernel : t.kernel = state.kernel) (files : t.files = state.files) :
     t.SameExceptCode state { registers := written, memory := [Internal.Region.written pointer width.bytes] } := fun code =>
-  ⟨fun _ => registers, fun _ _ _ => xmm ▸ rfl, fun _ _ away => memory ▸ ite_eq_right (outside_written (away _ List.mem_cons_self)),
+  ⟨fun _ => registers, fun _ _ _ => xmm ▸ rfl, fun _ _ _ away => memory ▸ ite_eq_right (outside_written (away _ List.mem_cons_self)),
+    fun _ _ _ => kernel ▸ rfl,
     fun _ _ => kernel, fun _ _ => files, code⟩
 
 private theorem writeOperand_except (state : MachineState) (width : Width) (destination : Operand)
@@ -758,13 +760,14 @@ theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
     · intro code
       have kept := writeOperand_except initial width destination (initial.readOperand width source) code
       exact ⟨fun h r out => kept.sameRegisters h r fun listed => out (.tail _ listed), kept.sameXmm,
-        kept.sameMemory, kept.sameKernel, kept.sameFiles, kept.sameCode⟩
+        kept.sameMemory, kept.sameAccess, kept.sameKernel, kept.sameFiles, kept.sameCode⟩
     · intro code
       have kept := writeOperand_except initial width width.accumulator (initial.readOperand width destination) code
       cases width <;> exact ⟨fun _ r out => kept.sameRegisters rfl r
           (by simp_all [Width.accumulator, Operand.changes, Reg8.parent, Reg16.parent, Reg32.parent]),
         fun _ r _ => kept.sameXmm rfl r (by simp [Width.accumulator, Operand.changes]),
-        fun _ _ _ => kept.sameMemory rfl _ (by simp [Width.accumulator, Operand.changes]),
+        fun _ _ _ _ => kept.sameMemory rfl _ ⟨nofun, nofun⟩ nofun,
+        fun _ _ _ => kept.sameAccess rfl _ ⟨nofun, nofun⟩,
         fun _ _ => kept.sameKernel rfl rfl, fun _ _ => kept.sameFiles rfl rfl, kept.sameCode⟩)
   intro choice
   rw [one fetched location choice]
@@ -1221,7 +1224,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) (initia
           status := .running (address + BitVec.ofNat 64 length) })) world := by
   apply Block.of_stepIn (by
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice allowed
   specialize allowed address length location fetched (.inl number)
@@ -1274,10 +1277,10 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) (initial
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
     · exact fun code =>
         ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-          (store_except initial _ _ _ code).sameMemory,
+          (store_except initial _ _ _ code).sameMemory, fun _ _ _ => rfl,
           fun _ _ => rfl, fun _ out => by simp at out, code⟩
     · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   subst named
@@ -1472,7 +1475,7 @@ theorem Contract.sysArchPrctl (address : BitVec 64) (initial : MachineState)
           status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by
     rintro _ ⟨_, _, rfl⟩ kept
-    exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+    exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
       fun _ _ => rfl, fun _ _ => rfl, kept⟩)
   intro choice
   rw [one fetched location choice]
@@ -1489,7 +1492,7 @@ theorem Contract.sysSetTidAddress (address : BitVec 64) (initial : MachineState)
           status := .running (address + BitVec.ofNat 64 length) }) := by
   apply Block.of_step (by
     rintro _ ⟨_, _, rfl⟩ kept
-    exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+    exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
       fun _ _ => rfl, fun _ _ => rfl, kept⟩)
   intro choice
   rw [one fetched location choice]
@@ -1516,9 +1519,9 @@ theorem Contract.sysIoctl (address : BitVec 64) (initial : MachineState)
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
     · exact fun code =>
         ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-          (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ _ => rfl, code⟩
+          (store_except initial _ _ _ code).sameMemory, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
     · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, request, writable, next, BitVec.reduceBEq, Bool.false_eq_true, Bool.and_self, ↓reduceIte]
@@ -1560,7 +1563,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) (initi
           status := .running (address + BitVec.ofNat 64 length) })) world := by
   apply Block.of_stepIn (by
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice allowed
   specialize allowed address length location fetched (.inr number)
@@ -1653,13 +1656,13 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) (initia
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
     · exact fun code =>
         ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-          fun _ address away =>
+          fun _ address _ away =>
             storeSlices_outside _ _ _ _ fun slice inside => by
               have := outside_written (away _ (List.mem_map_of_mem inside))
               omega,
-          fun _ _ => rfl, fun _ out => by simp at out, code⟩
+          fun _ _ _ => rfl, fun _ _ => rfl, fun _ out => by simp at out, code⟩
     · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   subst file
@@ -1700,7 +1703,7 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) (initia
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice
   rw [one fetched location choice]
@@ -1742,9 +1745,9 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) (initial : MachineSta
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
     · exact fun code =>
         ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-          (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ _ => rfl, code⟩
+          (store_except initial _ _ _ code).sameMemory, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
     · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, thread, writable, next, BitVec.reduceBEq, Bool.false_eq_true, Bool.and_self,
@@ -1782,7 +1785,7 @@ theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) (initia
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
     rintro _ (⟨_, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) <;> exact fun code =>
-      ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+      ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by simp at out, code⟩)
   intro choice
   rw [one fetched location choice]
@@ -1824,7 +1827,7 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (flags : BitVec 32)
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
     rintro _ (⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice
   rw [one fetched location choice]
@@ -1863,9 +1866,9 @@ theorem Contract.sysPipe (address : BitVec 64) (initial : MachineState)
     rintro _ (⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
     · exact fun code =>
         ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-          (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ out => by simp at out, code⟩
+          (store_except initial _ _ _ code).sameMemory, fun _ _ _ => rfl, fun _ _ => rfl, fun _ out => by simp at out, code⟩
     · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
@@ -1899,9 +1902,9 @@ theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) (initia
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩)
     · exact fun code =>
         ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-          (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ _ => rfl, code⟩
+          (store_except initial _ _ _ code).sameMemory, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩
     · exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, file, writable, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
@@ -1938,7 +1941,7 @@ theorem Contract.sysFcntl (address : BitVec 64) (descriptor command : BitVec 32)
   apply Block.of_step (by
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) <;> exact fun code =>
       ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, file, operation, supported, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
@@ -1980,7 +1983,7 @@ theorem Contract.sysSplice (address : BitVec 64) (source target : BitVec 32) (in
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice
   rw [one fetched location choice]
@@ -2019,7 +2022,7 @@ theorem Contract.sysCopyFileRange (address : BitVec 64) (source target : BitVec 
           status := .running (address + BitVec.ofNat 64 length) })) := by
   apply Block.of_step (by
     rintro _ (⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) code <;>
-      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ => rfl,
+      exact ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl,
         fun _ _ => rfl, fun _ out => by first | rfl | simp at out, code⟩)
   intro choice
   rw [one fetched location choice]
@@ -2051,7 +2054,7 @@ theorem Contract.sysFadvise64 (address : BitVec 64) (descriptor : BitVec 32) (in
   apply Block.of_step (by
     rintro _ (⟨_, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩) <;> exact fun code =>
       ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-        fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+        fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, file, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
@@ -2082,7 +2085,7 @@ theorem Contract.sysClockGettime (address : BitVec 64) (initial : MachineState)
   apply Block.of_step (by
     rintro _ ⟨_, _, _, _, rfl⟩
     exact fun code => ⟨fun _ _ out => by simp_all [MachineState.writeRegister], fun _ _ _ => rfl,
-      (store_except initial _ _ _ code).sameMemory, fun _ _ => rfl, fun _ _ => rfl, code⟩)
+      (store_except initial _ _ _ code).sameMemory, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, code⟩)
   intro choice
   rw [one fetched location choice]
   simp only [stepOp, number, clock, writable, next, BitVec.reduceBEq, Bool.false_eq_true, decide_true,
