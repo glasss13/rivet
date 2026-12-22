@@ -360,7 +360,7 @@ private meta def permit (scope : ReadBack.Walk) (pc : Nat) (tag : Name) (goal : 
         {indentExpr (mkApp3 (mkConst ``Region.Has) (mkConst `r) pointer size)}\nfor the region `r` it lies in; \
         `r.Has p r.length` places every part of `r`. {← Places.nearby known pointer}{MessageData.joinSep (← scope.notes asked pointer).toList ""}"
   for (region, placed) in places do
-    let some holds ← Places.all? known kernel region test | continue
+    let some holds ← scope.all? kernel region test | continue
     return ← granted (mkApp7 (mkConst ``Kernel.All.permits) kernel region test pointer size holds placed)
   throwError "rivet_step: the kernel is not known to allow the access `{tag}` of {at_}: nothing says\
     {indentExpr (mkApp3 (mkConst ``Kernel.All) kernel first test)}"

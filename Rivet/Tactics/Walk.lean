@@ -100,11 +100,11 @@ private meta def bucket (lhs : Expr) :=
   else if keyedRead lhs then lhs.appFn!
   else lhs
 
-meta def allRegions (c motive : Expr) (each : Expr → MetaM (Option Expr)) : MetaM (Expr ⊕ Expr) := do
+meta def allRegions (c : Expr) (listed : Name) (motive : Expr) (each : Expr → MetaM (Option Expr)) : MetaM (Expr ⊕ Expr) := do
   let regionType := mkConst ``Region
   let mut proof ← mkAppOptM ``List.forall_mem_nil #[regionType, motive]
   let mut rest ← mkListLit regionType []
-  for region in (← listItems (mkApp (mkConst ``Changes.memory) c)).reverse do
+  for region in (← listItems (mkApp (mkConst listed) c)).reverse do
     let some holds ← each (← instantiateMVars region) | return .inr region
     proof ← mkAppM ``Iff.mpr #[← mkAppOptM ``List.forall_mem_cons #[regionType, motive, region, rest],
       ← mkAppM ``And.intro #[← mkExpectedTypeHint holds (mkApp motive region), proof]]
@@ -129,7 +129,7 @@ meta def location? (e : Expr) : Option Expr :=
       ``MachineState.overflowFlag, ``MachineState.kernel, ``MachineState.files].any (e.isAppOfArity · 1) then some e.appArg!
   else none
 
-private meta def memo [BEq α] [Hashable α] (ref : IO.Ref (Std.HashMap α β)) (key : α) (compute : MetaM β) : MetaM β := do
+meta def memo [BEq α] [Hashable α] (ref : IO.Ref (Std.HashMap α β)) (key : α) (compute : MetaM β) : MetaM β := do
   if let some hit := (← ref.get)[key]? then return hit
   let result ← compute
   ref.modify (·.insert key result)
@@ -150,6 +150,20 @@ private meta def evalBytes? (src : Expr) (addrVal : BitVec 64) (n : Nat) (partia
     | return none
   return some (bytes, toExpr (bytes.toList.map (Fin.ofNat 256)))
 
+meta structure Span where
+  set : Expr
+  misses? (before region : Expr) : MetaM (Option Expr)
+  mapped? (kernel : Expr) : MetaM (Option Expr)
+deriving Nonempty
+
+meta inductive Stop
+  | unknown
+  | unplaced (store : MetaM MessageData)
+  | writes (store : MetaM MessageData) (region : Expr)
+  | changes (state region : Expr)
+  | remaps (state region : Expr)
+  | mayMap (state : Expr)
+
 mutual
 meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
   memo w.apartness (a, b) do Places.apart? (← w.places) a b
@@ -157,58 +171,111 @@ meta partial def Walk.apart (w : Walk) (a b : Expr) : MetaM (Option Expr) :=
 meta partial def Walk.placements (w : Walk) (p n : Expr) : MetaM (Array (Expr × Expr)) :=
   memo w.readPlaces (p, n) do Places.places (← w.places) p n
 
-meta partial def Walk.regionStep (w : Walk) (r memory : Expr) (follow := false) :
-    MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) := do
-  let next (earlier : Expr) (extend : Expr → Expr → MetaM Expr) :
-      MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) := do
-    let (first, rest?) ← if follow then w.region r earlier else pure (earlier, none)
-    return (first, some (← extend first (rest?.getD (mkApp2 (mkConst ``Region.Same.refl) r earlier))), none)
-  if let some (earlier, base, length, bytes, fact) ← store? w.history memory then
-    let which := describeStore w.history memory length base
+meta partial def Walk.step (w : Walk) (span : Span) (value : Expr) : MetaM (Except Stop (Expr × Expr)) := do
+  let kernel := (← inferType value).isConstOf ``Kernel
+  let field := if kernel then ``MachineState.kernel else ``MachineState.memory
+  let contents (value : Expr) := if kernel then mkApp (mkConst ``Kernel.access) value else value
+  let type ← if kernel then pure (mkConst ``Access) else mkAppM ``Fin #[mkNatLit 256]
+  let equal (earlier fact : Expr) : MetaM (Expr × Expr) := return (earlier, mkApp5 (mkConst ``Unchanged.of_eq) type span.set
+    (contents earlier) (contents value) (← if kernel then mkCongrArg (mkConst ``Kernel.access) fact else pure fact))
+  if let some (earlier, fact) := w.history.equations[value]? then return .ok (← equal earlier fact)
+  if let some (earlier, _) := value.app2? ``Kernel.setBreak then
+    return .ok (earlier, mkApp5 (mkConst ``Unchanged.of_eq) type span.set (contents earlier) (contents value) (← mkEqRefl (contents earlier)))
+  let write? ← match value.app4? ``Kernel.setAccess with
+    | some (earlier, base, length, access) =>
+      pure (some (earlier, base, length, mkLambda `address .default (mkApp (mkConst ``BitVec) (mkNatLit 64)) access, ← mkEqRefl (contents value)))
+    | none => store? w.history value
+  if let some (earlier, base, length, written, fact) := write? then
     let places ← w.placements base length
-    if places.isEmpty then
-      return (memory, none, some (do return (m!"stopped at {← which}which I could not place in a region.", false)))
-    let stored := mkApp4 (mkConst ``Memory.storeBytes) earlier base length bytes
-    let ofStoreEq (source same : Expr) := mkApp6 (mkConst ``Region.Same.of_eq) r source stored memory fact same
-    for (other, placed) in places do
-      if let some apart ← w.apart r other then
-        let same := mkAppN (mkConst ``Region.Same.storeBytes_away)
-          #[r, other, base, length, placed, apart, earlier, bytes]
-        return ← next earlier fun first rest =>
-          pure (mkApp6 (mkConst ``Region.Same.trans) r first earlier memory rest (ofStoreEq earlier same))
-    for (other, placed) in places do
+    for (r, placed) in places do
+      let some misses ← span.misses? earlier r | continue
+      return .ok (earlier, mkAppN (mkConst ``Unchanged.write)
+        #[type, span.set, contents earlier, written, contents value, r, base, length, placed, misses, fact])
+    let store := describeStore w.history value length base
+    return .error (match places[0]? with | some (r, _) => .writes store r | none => .unplaced store)
+  let some state := value.app1? field | return .error .unknown
+  let mut stop := none
+  for (earlier, c, kept) in w.history.keptBy state do
+    let before := mkApp (mkConst ``MachineState.kernel) earlier
+    let limited ← mkEqRefl (mkConst ``Bool.false)
+    let misses (listed : Name) := allRegions c listed (mkApp (mkConst ``Misses) span.set) (span.misses? (mkApp (mkConst field) earlier))
+    let keeps ← if (← whnfD (mkApp (mkConst ``Changes.kernel) c)) == noRemapping then
+        pure (mkApp4 (mkConst ``Changes.KeepsMapping.of_none) span.set c before (← mkEqRefl noRemapping))
+      else
+        let stays ← match ← misses ``Changes.remapped with
+          | .inl stays => pure stays
+          | .inr r => stop := stop <|> some (.remaps state r); continue
+        let some mapped ← span.mapped? before | stop := stop <|> some (.mayMap state); continue
+        pure (mkApp5 (mkConst ``Changes.KeepsMapping.of_mapped) span.set c before mapped stays)
+    let call (law : Name) := mkApp7 (mkConst law) span.set state earlier c kept limited keeps
+    if kernel then return .ok (before, call ``Unchanged.callAccess)
+    match ← misses ``Changes.memory with
+    | .inl misses => return .ok (mkApp (mkConst field) earlier, mkApp (call ``Unchanged.call) misses)
+    | .inr r => stop := stop <|> some (.changes state r)
+  if kernel then
+    let walked ← w.walk value
+    if walked.expr != value then return .ok (← equal walked.expr (← walked.getProof' value))
+  return .error (stop.getD .unknown)
+
+meta partial def Walk.span (w : Walk) (r : Expr) : Span where
+  set := mkApp (mkConst ``Region.Contains) r
+  misses? _ other := return (← w.apart r other).map (mkApp3 (mkConst ``Misses.of_apart) r other)
+  mapped? kernel := w.all? kernel r (mkConst ``Access.mapped)
+
+meta partial def Walk.all? (w : Walk) (kernel r test : Expr) : MetaM (Option Expr) := do
+  let known ← w.places
+  let kernel ← instantiateMVars kernel
+  if let some empty ← Places.fills? known r (mkRawNatLit 0) then
+    return some (mkApp4 (mkConst ``Kernel.All.of_empty) kernel r test empty)
+  for (proof, type) in known do
+    let_expr Kernel.All other region given := type | continue
+    unless ← Places.same other kernel do continue
+    let some inside ← Places.inside? r region known | continue
+    let holds := mkApp6 (mkConst ``Kernel.All.inside) kernel r region given proof inside
+    if ← Places.same given test then return some holds
+    if let some weaker ← Places.decided? (mkAppN (mkConst ``Kernel.All.weaken) #[kernel, r, given, test, holds]) then
+      return some weaker
+  if let some (earlier, pointer, size, access) := kernel.app4? ``Kernel.setAccess then
+    if let some both ← Places.decided? (mkAppN (mkConst ``Kernel.All.setAccess_both) #[earlier, r, pointer, size, access, test]) then
+      if let some holds ← w.all? earlier r test then return some (mkApp both holds)
+      for (q, placed) in ← w.placements pointer size do
+        let some inside ← Places.insideSlice? known r q | continue
+        let some fills ← Places.fills? known q size | continue
+        return ← Places.decided? (mkAppN (mkConst ``Kernel.All.setAccess_inside)
+          #[earlier, q, r, pointer, size, access, test, placed, fills, inside])
+      return none
+  let .ok (earlier, same) ← w.step (w.span r) kernel | return none
+  return (← w.all? earlier r test).map (mkApp6 (mkConst ``Kernel.All.of_unchanged) earlier kernel r test same)
+
+meta partial def Walk.regionStep (w : Walk) (r memory : Expr) :
+    MetaM (Expr × Option Expr × Option (MetaM (MessageData × Bool))) := do
+  let why ← match ← w.step (w.span r) memory with
+    | .ok (earlier, same) => return (earlier, some same, none)
+    | .error why => pure why
+  if let some (earlier, base, length, bytes, fact) ← store? w.history memory then
+    for (other, placed) in ← w.placements base length do
       let some inside ← Places.insideSlice? (← w.places) r other | continue
       let some fills ← Places.fills? (← w.places) other length | continue
       let written := mkApp7 (mkConst ``Region.Same.storeBytes_fills) other base length placed fills earlier bytes
+      let stored := mkApp4 (mkConst ``Memory.storeBytes) earlier base length bytes
       let same := mkApp6 (mkConst ``Region.Same.inside) r other bytes stored written inside
-      return (bytes, some (ofStoreEq bytes same), none)
-    let other := places[0]!.1
-    return (memory, none, some (do
-      let hint := if ← overlap r other then m!"The ranges overlap." else
-        m!"If the ranges are disjoint, supply `{mkApp2 (mkConst ``Region.Apart) r other}`."
-      return (m!"stopped at {← which}into `{other}`. {hint}", true)))
-  if let some state := memory.app1? ``MachineState.memory then
-    if let some (earlier, fact) := w.history.equations[memory]? then
-      return ← next earlier fun first rest => pure (mkApp6 (mkConst ``Region.Same.of_eq) r first earlier memory fact rest)
-    let motive := mkApp (mkConst ``Region.Apart) r
-    let mut stop := none
-    for (earlier, c, kept) in w.history.keptBy state do
-      match ← allRegions c motive (w.apart r) with
-      | .inl proof =>
-        let prev := mkApp (mkConst ``MachineState.memory) earlier
-        let step := mkApp7 (mkConst ``Rivet.MachineState.SameExcept.sameOn) state earlier c kept r proof (← mkEqRefl (mkConst ``Bool.false))
-        return ← next prev fun first rest =>
-          pure (if first == prev then step else mkApp6 (mkConst ``Region.Same.trans) r first prev memory rest step)
-      | .inr range => stop := stop <|> some do
-        let where_ := m!"stopped at the nested block that ended in {← describe state}: "
-        let other ← instantiateMVars range
-        let apart := if (← Places.inside? r other).isSome || (← overlap r other) then m!"" else
-          m!" If the ranges are disjoint, supply `{mkApp2 (mkConst ``Region.Apart) r other}`."
-        return (m!"{where_}the block may change `{other}`.{apart} \
-          If it never writes the bytes you need, narrow its change list to exclude them. \
-          Otherwise, state what you need in its postcondition.", false)
-    if stop.isSome then return (memory, none, stop)
-  return (memory, none, none)
+      return (bytes, some (← mkEqMPR (← mkCongrArg (mkApp2 (mkConst ``Region.Same) r bytes) fact) same), none)
+  let disjoint (other : Expr) := m!"If the ranges are disjoint, supply `{mkApp2 (mkConst ``Region.Apart) r other}`."
+  let ended (state : Expr) : MetaM MessageData := return m!"stopped at the nested block that ended in {← describe state}: the block may"
+  return (memory, none, match why with
+    | .unknown => none
+    | .unplaced store => some (do return (m!"stopped at {← store}which I could not place in a region.", false))
+    | .writes store other => some (do
+      let hint := if ← overlap r other then m!"The ranges overlap." else disjoint other
+      return (m!"stopped at {← store}into `{other}`. {hint}", true))
+    | .changes state other => some (do
+      let apart := if (← Places.inside? r other).isSome || (← overlap r other) then m!"" else m!" {disjoint other}"
+      return (m!"{← ended state} change `{other}`.{apart} \
+        If it never writes the bytes you need, narrow its change list to exclude them. \
+        Otherwise, state what you need in its postcondition.", false))
+    | .remaps state other => some (do return (m!"{← ended state} unmap or protect `{other}`.", false))
+    | .mayMap state => some (do return (m!"{← ended state} map memory, and nothing says `{r}` was mapped before it. \
+        Prove that it was, for example with `Kernel.Readable`.", false)))
 
 private meta partial def Walk.concreteRead? (w : Walk) (memory address size : Expr) :
     MetaM (Option (Expr × Expr)) := do
@@ -237,8 +304,9 @@ private meta partial def Walk.concreteRead? (w : Walk) (memory address size : Ex
 
 private meta partial def Walk.region (w : Walk) (r memory : Expr) : MetaM (Expr × Option Expr) :=
   memo w.regions (r, memory) do
-    let (earlier, same, _) ← w.regionStep r memory true
-    return (earlier, same)
+    let (earlier, some same, _) ← w.regionStep r memory | return (memory, none)
+    let (first, some rest) ← w.region r earlier | return (earlier, some same)
+    return (first, some (mkApp6 (mkConst ``Region.Same.trans) r first earlier memory rest same))
 
 meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : MetaM Simp.Result := do
   let state := (← w.answers.get)[limit]?.getD {}
@@ -326,10 +394,9 @@ meta partial def Walk.walk (w : Walk) (e : Expr) (limit : Nat := w.count) : Meta
     return .continue)
   let procs := procs.addCore #[.const ``Kernel.setAccess 4, .star, .star, .star, .star] `rivetKernel true (.inl fun sub => do
     let_expr Kernel.setAccess kernel pointer size access := sub | return .continue
-    let known ← w.places
     let test ← Places.equals access
     for (q, placed) in ← w.placements pointer size do
-      let some same ← Places.all? known kernel q test | continue
+      let some same ← w.all? kernel q test | continue
       return .visit { expr := kernel, proof? := some (← mkAppM ``Kernel.setAccess_same #[placed, same]) }
     return .continue)
   let (result, state) ← simpCore e w.context (w.reductions.push procs) (s := state)
