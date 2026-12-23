@@ -340,6 +340,8 @@ theorem Kernel.All.permits {kernel : Kernel} {r : Region} {test : Access → Boo
     (kernel.setAccess base length access).programBreak = kernel.programBreak := rfl
 @[rivet] theorem Kernel.setAccess_tid (kernel : Kernel) (base : BitVec 64) (length : Nat) (access : Access) :
     (kernel.setAccess base length access).tid = kernel.tid := rfl
+theorem Kernel.setBreak_access (kernel : Kernel) (target : BitVec 64) :
+    (kernel.setBreak target).access = kernel.access := rfl
 @[rivet] theorem Kernel.setBreak_breakStart (kernel : Kernel) (target : BitVec 64) :
     (kernel.setBreak target).breakStart = kernel.breakStart := rfl
 @[rivet] theorem Kernel.setBreak_programBreak (kernel : Kernel) (target : BitVec 64) :

@@ -50,18 +50,12 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
           but you supplied `{value}`."
     else
       hole.mvarId!.assign value
-  let cached ← IO.mkRef (none : Option ReadBack.Walk)
-  let index : TacticM ReadBack.Walk := do
-    if let some w ← cached.get then return w
-    let w ← ReadBack.Walk.make main
-    cached.set (some w)
-    return w
   for (hole, name) in holes.zip names do
     let goal := hole.mvarId!
     if ← goal.isAssigned then continue
     unless ← isProp (← goal.getType) do throwError "rivet_call: give the block its argument `{name}`"
     try
-      discard <| Tactic.run goal do ReadBack.proveKnown goal index
+      discard <| Tactic.run goal do ReadBack.proveKnown goal (ReadBack.Walk.make main)
     catch error =>
       throwError "rivet_call: the block's precondition `{name}` is not proved. Give it: `({name} := …)`.\n\
         {error.toMessageData}"

@@ -1,7 +1,8 @@
 module
-public import Rivet.Interpreter.Decode
+public import Rivet.Laws.Code
 public meta import Rivet.Interpreter.Decode
 public meta import Lean.Elab.Tactic.Basic
+public meta import Lean.Meta.Closure
 public section
 namespace Rivet.Internal
 open Lean Meta Elab Tactic
@@ -36,7 +37,10 @@ deriving instance ToExpr for Xmm
 deriving instance ToExpr for XmmOp
 deriving instance ToExpr for Op
 
+initialize decoded : EnvExtension (Std.HashMap (Expr × Nat) (Expr × Expr × Expr)) ← registerEnvExtension (pure {}) (asyncMode := .local)
+
 def prove (code : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr × Expr)) := withTransparency .all do
+  if let some known := (decoded.getState (← getEnv))[(code, pc)]? then return .ok known
   let mut front : DecodeState := .opcode {}
   let mut bytes := #[]
   for offset in [:15] do
@@ -58,7 +62,10 @@ def prove (code : Expr) (pc : Nat) : MetaM (Except MessageData (Expr × Expr × 
     | .done finish =>
       let op := finish (BitVec.ofNat 64 (pc + offset + 1))
       let result := toExpr (some (offset + 1, op))
-      return .ok (toExpr op, mkNatLit (offset + 1), ← mkEqRefl result)
+      let instruction := mkApp4 (mkConst ``InstructionAt) code (toExpr (BitVec.ofNat 64 pc)) (mkNatLit (offset + 1)) (toExpr op)
+      let known := (toExpr op, mkNatLit (offset + 1), ← mkAuxTheorem instruction (← mkEqRefl result) (zetaDelta := true))
+      modifyEnv (decoded.modifyState · (·.insert (code, pc) known))
+      return .ok known
   return .error m!"rivet_step: instruction at 0x{hex pc} exceeds 15 bytes"
 end
 

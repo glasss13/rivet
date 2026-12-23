@@ -238,7 +238,11 @@ private meta partial def written (goal : MVarId) (ctx : Simp.Context) (simprocs 
     proofs := proofs.push (← result.getProof)
   return #[← rewriteFields goal fields proofs]
 
+meta initialize stepLemmas : EnvExtension (Std.HashMap Expr Expr) ← registerEnvExtension (pure {}) (asyncMode := .local)
+
 private meta def stepLemma (name : Name) (operands : Array Expr) (operation : Expr) : TacticM Expr := do
+  let key := mkAppN (mkConst name) operands
+  if let some known := (stepLemmas.getState (← getEnv))[key]? then return known
   let { ctx, simprocs, .. } ← mkSimpContext
     (← `(tactic| simp only [rivet, MachineState.writeRegister, MachineState.writeMemory])) (eraseLocal := false)
   let ctx := ctx.setFailIfUnchanged false
@@ -288,7 +292,9 @@ private meta def stepLemma (name : Name) (operands : Array Expr) (operation : Ex
     let type ← lambdaBoundedTelescope value (outer.size + fields.size + 3 + rest.size + continuing.size) fun all _ => do
       mkForallFVars all (mkApp (mkAppN (mkConst ``Internal.Walks) (all.extract 0 5))
         (mkApp (mkAppN (mkConst ``MachineState.mk) (all.extract 5 14)) (mkApp state.appArg!.appFn! all[14]!)))
-    mkAuxTheorem type value (zetaDelta := true)
+    let known ← mkAuxTheorem type value (zetaDelta := true)
+    modifyEnv (stepLemmas.modifyState · (·.insert key known))
+    return known
 
 meta def noAddress (tactic : String) (state : Expr) : MetaM MessageData := do
   for decl in ← getLCtx do
