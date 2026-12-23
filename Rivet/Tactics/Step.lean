@@ -38,12 +38,12 @@ private meta def currentState (goal : MVarId) : MetaM Expr := do
   unless state.isFVar do throwError "rivet_step: the current state must be a variable"
   return state
 
-private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat) : MetaM (Expr × Expr) := do
+private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat) : MetaM (Expr × Expr × Expr) := do
   let mut failures := #[]
   for (code, holds) in ← scope.held state do
     match ← Fetch.prove code pc with
     | .ok (op, length, fetched) =>
-      return (op, mkApp7 (mkConst ``Internal.MachineState.Holds.fetch) state code address length op holds fetched)
+      return (op, length, mkApp7 (mkConst ``Internal.MachineState.Holds.fetch) state code address length op holds fetched)
     | .error message => failures := failures.push (code, message)
   match failures with
   | #[] =>
@@ -147,19 +147,20 @@ private meta def continuations (proof result : Expr) (goals : Array MVarId) : Me
   let mut binders := #[]
   let mut arguments := #[]
   for goal in goals do
-    let (param, type, app, argument) ← goal.withContext do
+    let (binder, type, app, argument) ← goal.withContext do
       let locals := (← getLCtx).getFVars.filter fun x => !original.contains x.fvarId!
       let args ← locals.filterM fun x => return !(← x.fvarId!.isLetVar)
       let param := mkFVar (← mkFreshFVarId)
-      return (param, ← mkForallFVars locals (← goal.getType), mkAppN param args,
-        ← mkLambdaFVars locals (mkMVar goal))
+      let type ← instantiateMVars (← goal.getType)
+      let name ← if type.isAppOf ``Internal.Reaches || type.isAppOf ``Internal.Walks then pure `rivet_continue else goal.getTag
+      return ((name, param), ← mkForallFVars locals type, mkAppN param args, ← mkLambdaFVars locals (mkMVar goal))
     symbolic := { symbolic with eAssignment := symbolic.eAssignment.insert goal app }
-    binders := binders.push (param, type)
+    binders := binders.push (binder, type)
     arguments := arguments.push argument
   let (body, _) := instantiateMVarsCore symbolic proof
-  let rule := binders.foldr (init := body) fun (param, type) body =>
-    .lam `rivet_continue type (body.abstract #[param]) .default
-  let type := binders.foldr (init := result) fun (_, domain) body => mkForall `rivet_continue .default domain body
+  let rule := binders.foldr (init := body) fun ((name, param), type) body =>
+    .lam name type (body.abstract #[param]) .default
+  let type := binders.foldr (init := result) fun ((name, _), domain) body => mkForall name .default domain body
   return (rule, type, arguments)
 
 private meta partial def outcomes (goal : MVarId) (fact : FVarId) : MetaM (Array MVarId) := goal.withContext do
@@ -202,6 +203,92 @@ private meta def sequenceRule (name : Name) : MetaM Expr := do
         addDecl <| .thmDecl {
           name := lemmaName, levelParams := contract.levelParams, type := ← mkForallFVars (outer ++ args) type, value }
   mkConstWithFreshMVarLevels lemmaName
+
+private meta def rewriteFields (goal : MVarId) (fields proofs : Array Expr) : MetaM MVarId := do
+  let walks := (← instantiateMVars (← goal.getType)).getAppArgs
+  let rest ← mkFreshExprSyntheticOpaqueMVar
+    (mkApp (mkAppN (mkConst ``Internal.Walks) walks.pop) (mkAppN (mkConst ``MachineState.mk) fields)) (← goal.getTag)
+  goal.assign (mkApp (mkAppN (mkConst ``Internal.Walks.of_fields) (walks ++ fields ++ proofs)) rest)
+  return rest.mvarId!
+
+private meta partial def written (goal : MVarId) (ctx : Simp.Context) (simprocs : Simp.SimprocsArray) : MetaM (Array MVarId) :=
+    goal.withContext do
+  let walks := (← instantiateMVars (← goal.getType)).appFn!
+  let state ← whnfR (← goal.getType).appArg!
+  if let some #[type, test, inst, yes, no] := if state.isAppOfArity ``ite 5 then some state.getAppArgs else none then
+    let (test', _) ← simpCore test ctx simprocs
+    let branch (goal : MVarId) (law : Name) (proof chosen : Expr) := do
+      let rest ← mkFreshExprSyntheticOpaqueMVar (mkApp walks chosen)
+      goal.assign (← mkEqMPR (← mkCongrArg walks (mkApp6 (mkConst law [1]) test inst proof type yes no)) rest)
+      written rest.mvarId! ctx simprocs
+    if test'.expr.isTrue then return ← branch goal ``ite_eq_left (← mkOfEqTrue (← test'.getProof' test)) yes
+    if test'.expr.isFalse then return ← branch goal ``ite_eq_right (← mkOfEqFalse (← test'.getProof' test)) no
+    let (left, right) ← goal.byCases test `rivet_fact_path
+    let taken ← left.mvarId.withContext do branch left.mvarId ``ite_eq_left (.fvar left.fvarId) yes
+    let other ← right.mvarId.withContext do branch right.mvarId ``ite_eq_right (.fvar right.fvarId) no
+    return taken ++ other
+  let mut cache : Simp.State := {}
+  let mut fields := #[]
+  let mut proofs := #[]
+  for (field, i) in (getStructureFields (← getEnv) ``MachineState).zipIdx do
+    let projected := mkApp (mkConst (``MachineState ++ field)) state
+    let (result, next) ← simpCore ((← projectCore? state i).getD projected) ctx simprocs (s := cache)
+    cache := ReadBack.caches next
+    fields := fields.push result.expr
+    proofs := proofs.push (← result.getProof)
+  return #[← rewriteFields goal fields proofs]
+
+private meta def stepLemma (name : Name) (operands : Array Expr) (operation : Expr) : TacticM Expr := do
+  let { ctx, simprocs, .. } ← mkSimpContext
+    (← `(tactic| simp only [rivet, MachineState.writeRegister, MachineState.writeMemory])) (eraseLocal := false)
+  let ctx := ctx.setFailIfUnchanged false
+  forallBoundedTelescope (← inferType (mkConst ``Internal.Walks)) (some 5) fun outer _ => do
+  forallBoundedTelescope (← inferType (mkConst ``MachineState.mk)) (some 9) fun fields _ => do
+  withLocalDeclD `address (mkApp (mkConst ``BitVec) (mkNatLit 64)) fun address => do
+  withLocalDeclD `length (mkConst ``Nat) fun length => do
+  let state := mkApp (mkAppN (mkConst ``MachineState.mk) fields) (mkApp (mkConst ``ExecutionStatus.running) address)
+  let instruction (code : Expr) := mkApp4 (mkConst ``InstructionAt) code address length operation
+  let ours := mkApp (mkConst ``MachineState.code) state
+  let target := mkApp (mkAppN (mkConst ``Internal.Walks) outer) state
+  withLocalDeclD `fetched (instruction outer[0]!) fun fetched => do
+  withLocalDeclD `same (← mkEq ours outer[0]!) fun same => do
+    let (proof, goals) ← instantiate (← sequenceRule name) (outer.extract 1 5 ++ #[address] ++ operands ++ #[state])
+    let mut rest := #[]
+    let mut continuing := #[]
+    for goal in goals do
+      match ← goal.getTag with
+      | `location => goal.assign (← mkEqRefl (mkApp (mkConst ``MachineState.status) state))
+      | `fetched =>
+        unless ← isDefEq (← goal.getType) (instruction ours) do throwError "rivet_step: unexpected instruction {operation}"
+        let motive ← withLocalDeclD `code (mkConst ``Code) fun code => mkLambdaFVars #[code] (instruction code)
+        goal.assign (← mkEqMPR (← mkCongrArg motive same) fetched)
+      | `rivet_continue =>
+        let (ids, branch) ← goal.introNP (getIntrosSize (← instantiateMVars (← goal.getType)))
+        let next ← branch.withContext do
+          let context ← getLCtx
+          let some code := ids.find? (fun id => (context.get! id).userName == `rivet_fact_code) | unreachable!
+          let next ← mkFreshExprSyntheticOpaqueMVar (mkApp target.appFn! (← whnfR (← instantiateMVars (← branch.getType))).appArg!)
+          branch.assign (mkApp next (← mkEqTrans (.fvar code) same))
+          next.mvarId!.tryClear code
+        continuing := continuing ++ (← written next ctx simprocs)
+      | tag =>
+        let type ← instantiateMVars (← goal.getType)
+        if let some (_, lhs, rhs) := type.eq? then
+          if !type.hasFVar && !type.hasMVar then
+            if ← isDefEq (← whnfD lhs) rhs then
+              goal.assign (← mkEqRefl rhs)
+              continue
+        if let some left := (← simpTarget goal ctx simprocs).1 then
+          left.setTag tag
+          rest := rest.push left
+    let (rule, _, _) ← continuations proof target.appArg! (rest ++ continuing)
+    let value ← lambdaBoundedTelescope rule (rest.size + continuing.size) fun premises body =>
+      mkLambdaFVars (outer ++ fields ++ #[address, length, fetched] ++ premises ++ #[same]) body
+    let value ← instantiateMVars value
+    let type ← lambdaBoundedTelescope value (outer.size + fields.size + 3 + rest.size + continuing.size) fun all _ => do
+      mkForallFVars all (mkApp (mkAppN (mkConst ``Internal.Walks) (all.extract 0 5))
+        (mkApp (mkAppN (mkConst ``MachineState.mk) (all.extract 5 14)) (mkApp state.appArg!.appFn! all[14]!)))
+    mkAuxTheorem type value (zetaDelta := true)
 
 meta def noAddress (tactic : String) (state : Expr) : MetaM MessageData := do
   for decl in ← getLCtx do
@@ -251,7 +338,7 @@ private meta partial def dedupe (e : Expr) (excluded : List (Expr × Expr) := []
       e.getArg! 2, e.getArg! 2, ← mkEqRefl test, same, ← mkLambdaFVars #[h] proof]
     return { expr := mkApp e.appFn! rest.expr, proof? := some congr }
 
-private meta def dropStates (goal : MVarId) (history : ReadBack.History) (replaced : Array FVarId) : MetaM MVarId := goal.withContext do
+private meta def dropStates (goal : MVarId) (history : ReadBack.History) : MetaM MVarId := goal.withContext do
   let mut owners : Std.HashMap FVarId FVarId := {}
   for (field, _, proof) in history.equations.toArray do
     owners := owners.insert proof.fvarId! field.appArg!.fvarId!
@@ -261,7 +348,7 @@ private meta def dropStates (goal : MVarId) (history : ReadBack.History) (replac
   let mut used := collectFVars {} (← instantiateMVars (← goal.getType))
   let mut subjects := #[]
   for decl in ← getLCtx do
-    if replaced.contains decl.fvarId || (annotation? `Rivet.Step.state decl.type).isSome || history.instructions.contains decl.toExpr then
+    if (annotation? `Rivet.Step.state decl.type).isSome || history.instructions.contains decl.toExpr then
       subjects := subjects.push decl.fvarId
       continue
     let owner := (decl.type.app3? ``StoredBy).bind (·.1.fvarId?) <|> owners[decl.fvarId]?
@@ -286,54 +373,35 @@ private meta def dropStates (goal : MVarId) (history : ReadBack.History) (replac
     #[subject] ++ (notes[subject]?.getD #[]).map (·.fvarId)
   ReadBack.clearFacts goal drop
 
-private meta def checkpoint (w : ReadBack.Walk) (old lhs rhs : Expr) : MetaM Simp.Result := do
-  let inherited := mkApp lhs.getAppFn old
-  let previous := w.history.equations[inherited]?
-  let result : Simp.Result ← if rhs == inherited then
-      pure <| previous.map (fun (v, h) => { expr := v, proof? := some h }) |>.getD { expr := rhs }
-    else if rhs.isLambda then
-      lambdaTelescope rhs fun args body => do
-        let mut rest := body
-        let mut writes := #[]
-        while rest.isAppOfArity ``ite 5 do
-          let value ← w.walk (rest.getArg! 3)
-          writes := writes.push (rest.appFn!.appFn!, value)
-          rest := rest.appArg!
-        unless rest == mkApp inherited args[0]! do
-          throwError "rivet_step: expected the preceding register file at the end of{indentExpr rhs}"
-        let mut value : Simp.Result := { expr := rest }
-        if let some (chain, equation) := previous then
-          value := { expr := chain.beta args, proof? := some (← mkCongrFun equation args[0]!) }
-        for (test, written) in writes.reverse do
-          value ← Simp.mkCongr (← Simp.mkCongrArg test written) value
-        value ← value.mkEqTrans (← dedupe value.expr)
-        return { expr := ← mkLambdaFVars args value.expr, proof? := some (← mkAppM ``funext #[← mkLambdaFVars args (← value.getProof' body)]) }
-    else w.walk rhs
-  if (← ReadBack.isStepState old) && ReadBack.mentions result.expr (· == old.fvarId!) then
-    throwError "rivet_step: cannot state `{lhs}` without the earlier state `{old}`: {indentExpr result.expr}"
-  return result
+-- Read back only the entries an instruction wrote. The rest of the register file already is.
+private meta def readFile (w : ReadBack.Walk) (before after : Expr) : MetaM Simp.Result :=
+  lambdaTelescope after fun args body => do
+    let untouched := mkApp before args[0]!
+    let mut rest := body
+    let mut writes := #[]
+    while rest.isAppOfArity ``ite 5 && rest != untouched do
+      writes := writes.push (rest.appFn!.appFn!, ← w.walk (rest.getArg! 3))
+      rest := rest.appArg!
+    unless rest == untouched do throwError "rivet_step: expected the preceding register file at the end of{indentExpr after}"
+    let mut value : Simp.Result := { expr := untouched.headBeta }
+    for (test, written) in writes.reverse do
+      value ← Simp.mkCongr (← Simp.mkCongrArg test written) value
+    value ← value.mkEqTrans (← dedupe value.expr)
+    return { expr := ← mkLambdaFVars args value.expr, proof? := some (← mkAppM ``funext #[← mkLambdaFVars args (← value.getProof)]) }
 
--- Name each store before the new state so later facts can share its memory expression.
-private meta def nameMemory (goal : MVarId) (state fact : FVarId) (pc : Nat) (operation : Expr) : MetaM MVarId := goal.withContext do
-  let some (_, _, value) := (← instantiateMVars (← fact.getType)).eq? | return goal
-  unless value.isAppOfArity ``Memory.storeBytes 4 do return goal
+-- Name each store so later facts can share its memory expression.
+private meta def nameMemory (goal : MVarId) (value : Expr) (pc : Nat) (operation : Expr) : MetaM (MVarId × Expr × Expr) := goal.withContext do
   let lctx ← getLCtx
   let name (i : Nat) := Name.mkSimple s!"m{i.toSubscriptString}"
   let mut i := 1
   while lctx.usesUserName (name i) || lctx.usesUserName ((name i).appendAfter "_def") do i := i + 1
-  let (reverted, goal) ← goal.revert #[state]
   let goal ← goal.assertExt (name i) (mkConst ``Memory) value ((name i).appendAfter "_def")
   let (memory, goal) ← goal.intro1P
   let (definition, goal) ← goal.intro1P
-  let goal ← goal.withContext do
+  goal.withContext do
     let proof := mkApp3 (mkConst ``StoredBy.intro) (.fvar memory) (mkNatLit pc) operation
     let marker : Hypothesis := { userName := ← mkFreshUserName `mark, type := ← inferType proof, value := proof, kind := .implDetail }
-    return (← goal.assertHypotheses #[marker]).2
-  let (fresh, goal) ← goal.introNP reverted.size
-  goal.withContext do
-    let fact := fresh[reverted.idxOf fact]!
-    let result ← goal.replace fact (← mkEqTrans (.fvar fact) (← mkEqSymm (.fvar definition)))
-    return result.mvarId
+    return ((← goal.assertHypotheses #[marker]).2, .fvar memory, ← mkEqSymm (.fvar definition))
 
 -- Roll back partial progress unless the tactic closes the goal.
 meta def closes (tactic : TSyntax `tactic) (goal : MVarId) : TacticM Bool := do
@@ -384,13 +452,10 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
       if ← isDefEq (← whnfD lhs) rhs then
         goal.assign (← mkEqRefl rhs)
         return none
-  let (some reduced, _) ← simpTarget goal scope.context scope.reductions | return none
-  let asked ← reduced.withContext do
-    let some (_, lhs, _) := (← instantiateMVars (← reduced.getType)).eq? | return none
-    return if lhs.isAppOfArity ``permits 4 then some lhs else none
-  if let some asked := asked then
-    permit scope pc tag reduced asked
+  if let some proof ← permitAll scope pc tag type then
+    goal.assign proof
     return none
+  let (some reduced, _) ← simpTarget goal scope.context scope.reductions | return none
   let plain (g : MVarId) : TacticM Bool := do
     if (← withReducible (observing? g.applyRfl)).isSome || (← withReducible g.assumptionCore) then return true
     return ← closes (← `(tactic| decide)) g
@@ -416,32 +481,66 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
 
 private meta def closeStep (root : MVarId) (goals : Array MVarId) : MetaM Unit := root.withContext do
   let (rule, type, arguments) ← continuations (mkMVar root) (← root.getType) goals
-  let rule ← mkAuxTheorem type (Lean.ShareCommon.shareCommon rule) (kind? := some `walk) (cache := false)
+  let rule ← mkAuxTheorem type rule (zetaDelta := true) (kind? := some `walk) (cache := false)
   root.assign (mkAppN rule arguments)
+
+private meta def enter (goal : MVarId) : TacticM MVarId := goal.withContext do
+  let state ← currentState goal
+  let args := (← whnfR (← instantiateMVars (← goal.getType))).getAppArgs
+  let some (written, pc, location) ← currentPc state | throwError (← noAddress "rivet_step" state)
+  let equations := (← ReadBack.History.read).equations
+  let mut fields := #[]
+  let mut proofs := #[]
+  for field in (getStructureFields (← getEnv) ``MachineState).pop do
+    let read := mkApp (mkConst (``MachineState ++ field)) state
+    let (value, proof) ← equations[read]?.getDM (return (read, ← mkEqRefl read))
+    fields := fields.push value
+    proofs := proofs.push proof
+  -- Keep the program counter literal across steps, including at a named entry point.
+  let address := if (← getBitVecValue? written).isSome then written else toExpr (BitVec.ofNat 64 pc)
+  let running := mkApp (mkConst ``ExecutionStatus.running) address
+  let status := mkApp (mkConst ``MachineState.status) state
+  let code := mkApp (mkConst ``MachineState.code) state
+  let (root, same) ← equations[code]?.getDM (return (code, ← mkEqRefl code))
+  let walk ← mkFreshExprSyntheticOpaqueMVar (mkAppN (mkConst ``Internal.Walks) (#[root] ++ args)) (← goal.getTag)
+  goal.assign (mkApp walk same)
+  rewriteFields walk.mvarId! (fields.push running) (proofs.push (← mkExpectedTypeHint location (← mkEq status running)))
+
+private meta def leave (goal : MVarId) (named? : Option Name) : MetaM MVarId := goal.withContext do
+  let args := (← instantiateMVars (← goal.getType)).getAppArgs
+  let fields := (getStructureFields (← getEnv) ``MachineState).push `code
+  let signature ← withLocalDeclD (← named?.getDM (mkFreshUserName `s)) (mkAnnotation `Rivet.Step.state (mkConst ``MachineState)) fun next => do
+    let mut target := mkApp (mkAppN (mkConst ``Internal.Reaches) (args.extract 1 5)) next
+    for (field, value) in (fields.zip (args[5]!.getAppArgs.push args[0]!)).reverse do
+      let name ← match named? with
+        | some state => pure (state.appendAfter s!"_{field}")
+        | none => mkFreshUserName `h
+      target := mkForall name .default (← mkEq (mkApp (mkConst (``MachineState ++ field)) next) value) target
+    mkForallFVars #[next] target
+  let rest ← mkFreshExprSyntheticOpaqueMVar signature (← goal.getTag)
+  goal.assign (mkApp (mkAppN (mkConst ``Internal.Walks.name) args) rest)
+  let (_, next) ← rest.mvarId!.introNP (fields.size + 1)
+  dropStates next (← next.withContext ReadBack.History.read)
 
 end Step
 
 syntax (name := rivetStep) "rivet_step" (" as " ident)? (" if " ident)? : tactic
 
-private meta def Step.writeTheorems : MetaM SimpTheorems :=
-  #[``MachineState.writeRegister, ``MachineState.writeMemory].foldlM SimpTheorems.addDeclToUnfold {}
-
 open Step in
-private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named? condition? : Option Name)
-    (target? : Option Nat := none) (advanced := false) : TacticM Bool := withMainContext do
-  let old ← currentState (← getMainGoal)
-  let some (written, pc, location) ← currentPc old | throwError (← noAddress "rivet_step" old)
+private meta def Step.run (scope : ReadBack.Walk) (goal : MVarId) (named? condition? : Option Name)
+    (target? : Option Nat := none) (advanced := false) : TacticM (Array MVarId × Array MVarId) := goal.withContext do
+  setGoals [goal]
+  let tag ← goal.getTag
+  let args := (← instantiateMVars (← goal.getType)).getAppArgs
+  let state := args[5]!
+  let before := state.getAppArgs
+  let address := before[9]!.appArg!
+  let some pc ← Fetch.addressValue? address | unreachable!
   reporting m!"rivet_step, at the instruction at 0x{Fetch.hex pc}" do
-  -- Keep the program counter literal across steps, including at a named entry point.
-  let (address, location) ← if (← getBitVecValue? written).isSome then pure (written, location) else do
-    let address := toExpr (BitVec.ofNat 64 pc)
-    let status := mkApp (mkConst ``MachineState.status) old
-    pure (address, ← mkExpectedTypeHint location (← mkEq status (mkApp (mkConst ``ExecutionStatus.running) address)))
-  let mainGoal ← getMainGoal
-  let (operation, instructionProof) ← try fetch scope old address pc catch error =>
+  let (operation, length, instructionProof) ← try fetch scope args[0]!.appArg! address pc catch error =>
     let some target := target? | throw error
     throwError "{error.toMessageData}\nThe requested endpoint was 0x{Fetch.hex target}."
-  let (name, operands) ← contractFor scope old pc operation
+  let (name, operands) ← contractFor scope state pc operation
   let branch? := branches.find? (·.1 == name)
   let call? : Option (String × Name) := syscalls.findSome? fun (_, call, contract, tag?) =>
     if contract == name then tag?.map (call, ·) else none
@@ -456,136 +555,74 @@ private meta def Step.run (scope : ReadBack.Walk) (writes : SimpTheorems) (named
   if let some condition := condition? then
     unless branch?.isSome || call?.isSome do
       throwError "rivet_step: `{operation}` at 0x{Fetch.hex pc} does not branch. Remove `if {condition}`."
+  let rule ← stepLemma name operands operation
+  let (proof, goals) ← instantiate rule (args.pop ++ before.pop ++ #[address, length, instructionProof])
   let mut unsolved : Array MVarId := #[]
-  let pending := (← getGoals).filter (· != mainGoal)
-  let outer := (← whnfR (← instantiateMVars (← mainGoal.getType))).getAppArgs.extract 0 4
-  let (proof, goals) ← instantiate (← sequenceRule name) (outer ++ #[address] ++ operands ++ #[old])
-  let mut continuations := #[]
+  let mut outcomes := #[]
   for side in goals do
-    match ← side.getTag with
-    | `rivet_continue =>
-      side.setTag (← mainGoal.getTag)
-      let (ids, branch) ← side.introNP (getIntrosSize (← instantiateMVars (← side.getType)))
-      let ctx := (← branch.getDecl).lctx
-      let some code := ids.find? (fun id => (ctx.get! id).userName == `rivet_fact_code) | unreachable!
-      let path? := ids.find? (fun id => (ctx.get! id).userName == `rivet_fact_path)
-      continuations := continuations.push (branch, code, path?)
-    | `location => side.assign location
-    | `fetched =>
-      -- Matching the instruction evidence also fixes the length in the postcondition.
-      unless ← isDefEq (← side.getType) (← inferType instructionProof) do
-        throwError "rivet_step: unexpected instruction at {pc}"
-      side.assign instructionProof
-    | _ =>
-      if let some remaining ← discharge scope pc side then unsolved := unsolved.push remaining
-  let mut decidedBranch? : Option (Bool × Expr) := none
-  let mut test? : Option Expr := none
-  if let some (_, what, yes, no) := branch? then
-    let (goal, _, _) := continuations[0]!
-    let block ← goal.withContext do whnfR (← instantiateMVars (← goal.getType))
-    let_expr ite _ test _ _ _ := block.getArg! 4 | throwError "rivet_step: `{name}` does not end in `if`"
-    if condition?.isNone then
+    if (← side.getTag) == `rivet_continue then outcomes := outcomes.push side
+    else if let some remaining ← discharge scope pc side then unsolved := unsolved.push remaining
+  goal.assign proof
+  if let (some (_, what, yes, no), none) := (branch?, condition?) then
+    if let #[taken, other] := outcomes then
+      let test := (← instantiateMVars (← taken.getType)).bindingDomain!
       let walked ← scope.walk test
-      if walked.expr.isConstOf ``True then
-        decidedBranch? := some (true, ← mkEqMPR (← walked.getProof' test) (mkConst ``True.intro))
-      else if walked.expr.isConstOf ``False then
-        decidedBranch? := some (false, Lean.mkLambda `h .default test (← mkEqMP (← walked.getProof' test) (.bvar 0)))
+      if walked.expr.isTrue then
+        let absurd ← other.introN 1
+        absurd.2.withContext do
+          absurd.2.assign (← mkAbsurd (← absurd.2.getType) (← mkOfEqTrue (← walked.getProof' test)) (.fvar absurd.1[0]!))
+        outcomes := #[taken]
+      else if walked.expr.isFalse then
+        let absurd ← taken.introN 1
+        absurd.2.withContext do
+          absurd.2.assign (← mkAbsurd (← absurd.2.getType) (.fvar absurd.1[0]!) (← mkOfEqFalse (← walked.getProof' test)))
+        outcomes := #[other]
       else
         throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
           decided:{indentExpr walked.expr}\n{splitHint yes no}"
-    else test? := some test
-  mainGoal.assign proof
-  if let some test := test? then
-    let (goal, code, _) := continuations[0]!
-    let (yes, no) ← goal.byCases test
-    continuations := #[(yes.mvarId, code, some yes.fvarId), (no.mvarId, code, some no.fvarId)]
-  let fields := getStructureFields (← getEnv) ``MachineState
-  let stepped ← continuations.mapIdxM fun i (goal, codeId, path?) => goal.withContext <|
-    withLocalDeclD `rivet_next (mkConst ``MachineState) fun state => do
-    let block ← whnfR (← instantiateMVars (← goal.getType))
-    let result := block.getArg! 4
-    let (update, selected?) ← if branch?.isSome then do
-      let (taken, path) ← match decidedBranch? with
-        | some choice => pure choice
-        | none => pure (i == 0, .fvar path?.get!)
-      let_expr ite ty test inst yes no := result | unreachable!
-      let law := if taken then ``ite_eq_left else ``ite_eq_right
-      let eq := mkApp6 (mkConst law [Level.one]) test inst path ty yes no
-      pure (if taken then yes else no, some eq)
-    else pure (result, none)
-    -- Expand register aliases before a write captures them in its decidability instance.
-    let ctx := scope.context.setSimpTheorems (scope.context.simpTheorems.push writes)
-    let mut updates : Simp.State := {}
-    let mut projections : Array Hypothesis := #[]
-    for (field, i) in fields.zipIdx do
-      let proj := mkConst (`Rivet.MachineState ++ field)
-      let rhs := (← projectCore? update i).getD (mkApp proj update)
-      let (expanded, next) ← if rhs == mkApp proj old then
-          pure (({ expr := rhs } : Simp.Result), updates)
-        else simpCore rhs ctx scope.reductions (s := updates)
-      updates := ReadBack.caches next
-      let lhs := mkApp proj state
-      let result ← expanded.mkEqTrans (← checkpoint scope old lhs expanded.expr)
-      projections := projections.push {
-        userName := field, type := ← mkEq lhs result.expr
-        value := ← result.getProof }
-    let code := mkFVar codeId
-    let some (_, _, rhs) := (← inferType code).eq? | unreachable!
-    let kept ← match selected? with
-      | none => pure code
-      | some eq => mkEqTrans (← mkEqSymm (← mkCongrArg (mkConst ``MachineState.code) eq)) code
-    let lhs := mkApp (mkConst ``MachineState.code) state
-    let result ← checkpoint scope old lhs rhs
-    projections := projections.push {
-      userName := `code
-      type := ← mkEq lhs result.expr
-      value := ← mkEqTrans kept (← result.getProof' rhs) }
-    let mut replaced := #[state.fvarId!, codeId]
-    if let some id := path? then
-      let path ← id.getDecl
-      let result ← scope.walk path.type
-      let proof ← mkEqMP (← result.getProof' path.type) path.toExpr
-      projections := projections.push { userName := condition?.getD path.userName, type := result.expr, value := proof }
-      replaced := replaced.push id
-    let target := mkApp block.appFn! state
-    let premises := projections.foldr (init := target) fun h body => mkForall h.userName .default h.type body
-    let signature ← mkForallFVars #[state] premises
-    let rule ← mkFreshExprSyntheticOpaqueMVar signature (← goal.getTag)
-    let applied := mkAppN (mkApp (.bvar 0) update) (projections.map (·.value))
-    let applied := Expr.letE `next signature rule applied false
-    goal.assign (← match selected? with
-      | none => pure applied
-      | some eq => mkEqMPR (← mkCongrArg block.appFn! eq) applied)
-    let (ids, goal) ← rule.mvarId!.introNP (projections.size + 1)
-    return (← dropStates goal scope.history replaced, ids)
-  let mut finished := #[]
-  let mut reached := false
-  for ((goal, ids), index) in stepped.zipIdx do
-    let state := mkFVar ids[0]!
-    goal.setFVarType state.fvarId! (mkAnnotation `Rivet.Step.state (mkConst ``MachineState))
-    if let some target := target? then
-      let some (_, pc, _) ← goal.withContext (currentPc state)
-        | throwError (← goal.withContext (noAddress "rivet_step to" state))
-      reached := pc == target
-    let named? := if target?.isNone || reached then named? else none
-    let finalName ← named?.elim (mkFreshUserName `s) pure
-    let lctx ← goal.withContext getLCtx
-    let mut renamed := lctx.setUserName state.fvarId! finalName
-    for field in fields.push `code, fact in ids.extract 1 ids.size do
-      renamed := renamed.setUserName fact (← match named? with
-        | some state => pure (state.appendAfter s!"_{field}")
-        | none => mkFreshUserName `h)
-    if let (some (_, _, yes, no), some _) := (branch?, test?) then goal.setTag (if index == 0 then yes else no)
-    if let some (_, tag) := call? then goal.setTag (if index == 0 then tag else `failed)
-    goal.modifyLCtx fun _ => renamed.foldl (init := { auxDeclToFullName := renamed.auxDeclToFullName }) LocalContext.addDecl
-    let goal ← nameMemory goal state.fvarId! ids[fields.idxOf `memory + 1]! pc operation
-    finished := finished.push goal
-  setGoals (finished.toList ++ unsolved.toList ++ pending)
-  return reached
+  let finished ← outcomes.mapIdxM fun i outcome => do
+    let (locals, goal) ← outcome.introNP (getIntrosSize (← instantiateMVars (← outcome.getType)))
+    goal.setTag <| match branch?, call?, condition? with
+      | some (_, _, yes, no), _, some _ => if i == 0 then yes else no
+      | _, some (_, tag), _ => if i == 0 then tag else `failed
+      | _, _, _ => tag
+    let goal ← match locals.back? with
+      | none => pure goal
+      | some path => goal.withContext do
+        unless ← isProp (← path.getType) do return goal
+        let some condition := condition? | goal.clear path
+        let type ← instantiateMVars (← path.getType)
+        let result ← scope.walk type
+        let goal ← goal.assert condition result.expr (← mkEqMP (← result.getProof' type) (.fvar path))
+        (← goal.intro1P).2.clear path
+    goal.withContext do
+      let after := (← instantiateMVars (← goal.getType)).appArg!.getAppArgs
+      let mut fields := #[]
+      let mut proofs := #[]
+      for old in before, new in after, i in [0:after.size] do
+        if old == new then
+          fields := fields.push new
+          proofs := proofs.push (← mkEqRefl new)
+        else
+          let result ← if i < 2 then readFile scope old new else scope.walk new
+          fields := fields.push result.expr
+          proofs := proofs.push (← result.getProof)
+      let mut goal := goal
+      if before[6]! != after[6]! && fields[6]!.isAppOfArity ``Memory.storeBytes 4 then
+        let (next, memory, stored) ← nameMemory goal fields[6]! pc operation
+        goal := next
+        proofs ← next.withContext do return proofs.set! 6 (← mkEqTrans proofs[6]! stored)
+        fields := fields.set! 6 memory
+      goal.withContext <| rewriteFields goal fields proofs
+  return (finished, unsolved)
 
-@[tactic rivetStep] meta def Step.evalRivetStep : Tactic := fun stx => do
+@[tactic rivetStep] meta def Step.evalRivetStep : Tactic := fun stx => withMainContext do
   let name? (arg : Syntax) := if arg.getNumArgs > 0 then some arg[1].getId else none
-  discard <| run (← ReadBack.Walk.make (← getMainGoal)) (← writeTheorems) (name? stx[1]) (name? stx[2])
+  let goal ← getMainGoal
+  let pending := (← getGoals).tail
+  let walk ← enter goal
+  let (outcomes, unsolved) ← run (← ReadBack.Walk.make walk) walk (name? stx[1]) (name? stx[2])
+  setGoals ((← outcomes.mapM (leave · (name? stx[1]))).toList ++ unsolved.toList ++ pending)
 
 syntax (name := rivetStepTo) "rivet_step" &" to " term (" as " ident)? : tactic
 
@@ -595,18 +632,31 @@ open Step in
     | throwError "rivet_step to: expected a concrete address, could not evaluate `{stx[2]}`"
   let named? := if stx[3].getNumArgs > 0 then some stx[3][1].getId else none
   let goal ← getMainGoal
+  let pending := (← getGoals).tail
   let state ← currentState goal
   let some (_, pc, _) ← currentPc state | throwError (← noAddress "rivet_step to" state)
   if pc == target then
     if named?.isSome then throwError "rivet_step to: the block is already at 0x{Fetch.hex target}, so no step is named"
     return
-  let pending := (← getGoals).erase goal
-  let writes ← writeTheorems
-  let mut scope ← ReadBack.Walk.make goal
+  let mut walk ← enter goal
+  let mut scope ← ReadBack.Walk.make walk
+  let mut left := #[]
+  let mut advanced := false
   repeat
-    if ← run scope writes named? none (some target) ((← getMainGoal) != goal) then
-      return ← closeStep goal ((← getGoals).filter (!pending.contains ·)).toArray
-    scope ← ReadBack.Walk.make (← getMainGoal) (prior? := some scope)
+    let (outcomes, unsolved) ← run scope walk named? none (some target) advanced
+    left := left ++ unsolved
+    walk := outcomes[0]!
+    advanced := true
+    let status := (← instantiateMVars (← walk.getType)).appArg!.appArg!
+    let pc? ← walk.withContext do (status.app1? ``ExecutionStatus.running).bindM (Fetch.addressValue? ·)
+    if pc? == some target then break
+    if pc?.isNone then
+      let goal ← leave walk none
+      throwError ← goal.withContext do noAddress "rivet_step to" (← currentState goal)
+    scope ← ReadBack.Walk.make walk (prior? := some scope)
+  let goals := #[← leave walk named?] ++ left
+  closeStep goal goals
+  setGoals (goals.toList ++ pending)
 
 end Rivet.Internal
 end

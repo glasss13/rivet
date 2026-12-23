@@ -71,6 +71,29 @@ theorem Internal.Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : M
     Internal.Reaches s c Q world t :=
   Block.then step fun next kept => rest next kept.sameCode
 
+-- Tactics write the current state out field by field, so a step computes the next one instead of introducing it.
+def Internal.Walks (code : Code) (s : MachineState) (c : Changes) (Q : MachineState → Prop) (world : World)
+    (t : MachineState) : Prop :=
+  t.code = code → Internal.Reaches s c Q world t
+
+theorem Internal.Walks.of_fields (code : Code) (s : MachineState) (c : Changes) (Q : MachineState → Prop) (world : World)
+    (t : MachineState) (registers : Reg → BitVec 64) (xmm : Xmm → BitVec 128) (sign zero carry overflow : Bool)
+    (memory : Memory) (kernel : Kernel) (files : FileSystem) (status : ExecutionStatus)
+    (hr : t.registers = registers) (hx : t.xmmRegisters = xmm) (hs : t.signFlag = sign)
+    (hz : t.zeroFlag = zero) (hc : t.carryFlag = carry) (ho : t.overflowFlag = overflow) (hm : t.memory = memory)
+    (hk : t.kernel = kernel) (hf : t.files = files) (ht : t.status = status)
+    (rest : Walks code s c Q world ⟨registers, xmm, sign, zero, carry, overflow, memory, kernel, files, status⟩) :
+    Walks code s c Q world t := by
+  subst hr hx hs hz hc ho hm hk hf ht; exact rest
+
+theorem Internal.Walks.name (code : Code) (s : MachineState) (c : Changes) (Q : MachineState → Prop) (world : World)
+    (t : MachineState) (rest : ∀ next : MachineState, next.registers = t.registers → next.xmmRegisters = t.xmmRegisters →
+      next.signFlag = t.signFlag → next.zeroFlag = t.zeroFlag → next.carryFlag = t.carryFlag →
+      next.overflowFlag = t.overflowFlag → next.memory = t.memory → next.kernel = t.kernel →
+      next.files = t.files → next.status = t.status → next.code = code → Reaches s c Q world next) :
+    Walks code s c Q world t :=
+  rest t rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
 theorem Block.loop {t : MachineState} {c : Changes} {exit : MachineState → Prop}
     (invariant : MachineState → Prop) (measure : MachineState → Nat) (initial : invariant t)
     (body : ∀ current, current.SameExcept t c → invariant current →
