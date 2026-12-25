@@ -190,11 +190,6 @@ theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
   simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, value]
   rw [← setWidth_signExtend _ wider.2, MachineState.writeOperand64_setWidth initial destination _ hasTarget]
 
-private theorem sub_beq_zero (left right : BitVec width) :
-    (left - right == 0#width) = (left == right) := by
-  apply Bool.eq_iff_iff.mpr
-  simp [BitVec.sub_eq_iff_eq_add]
-
 theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destination source : Operand)
     (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validBinary operation destination source = true) :
@@ -241,7 +236,7 @@ theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destinatio
   rw [hasWidth]
   cases operation <;>
     simp [MachineState.readOperand, MachineState.writeOperand, BinaryOp.writes, BinaryOp.result, BinaryOp.carry,
-      BinaryOp.overflow, next, sub_beq_zero] <;> rfl
+      BinaryOp.overflow, next, Bool.beq_eq_decide_eq, BitVec.sub_eq_iff_eq_add] <;> rfl
 
 theorem Contract.imul (address : BitVec 64) (destination source : Operand) (immediate : Option Int)
     (width : Width := destination.width.getD .qword)

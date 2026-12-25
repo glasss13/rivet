@@ -184,6 +184,9 @@ attribute [rivet] BitVec.lt_irrefl BitVec.not_lt BitVec.not_le
 @[rivet] theorem lt_or_eq_iff_le {a b : BitVec w} : (a < b ∨ a = b) ↔ a ≤ b := by
   bv_omega
 
+@[rivet] theorem sub_eq_zero_iff (x y : BitVec w) : x - y = 0#w ↔ x = y := by
+  simp [BitVec.sub_eq_iff_eq_add]
+
 -- After CMP, SF = OF means signed y ≤ x.
 attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
 
