@@ -558,9 +558,6 @@ private meta def Step.run (scope : ReadBack.Walk) (goal : MVarId) (named? condit
     m!"Use {before}{step}. The cases are `{yes}` and `{no}`."
   if let (some (call, tag), none) := (call?, condition?) then
     throwError "rivet_step: the `{call}` syscall at 0x{Fetch.hex pc} may fail.\n{splitHint tag `failed}"
-  if let some condition := condition? then
-    unless branch?.isSome || call?.isSome do
-      throwError "rivet_step: `{operation}` at 0x{Fetch.hex pc} does not branch. Remove `if {condition}`."
   let rule ← stepLemma name operands operation
   let (proof, goals) ← instantiate rule (args.pop ++ before.pop ++ #[address, length, instructionProof])
   let mut unsolved : Array MVarId := #[]
@@ -569,38 +566,31 @@ private meta def Step.run (scope : ReadBack.Walk) (goal : MVarId) (named? condit
     if (← side.getTag) == `rivet_continue then outcomes := outcomes.push side
     else if let some remaining ← discharge scope pc side then unsolved := unsolved.push remaining
   goal.assign proof
-  if let (some (_, what, yes, no), none) := (branch?, condition?) then
-    if let #[taken, other] := outcomes then
-      let test := (← instantiateMVars (← taken.getType)).bindingDomain!
-      let walked ← scope.walk test
-      if walked.expr.isTrue then
-        let absurd ← other.introN 1
-        absurd.2.withContext do
-          absurd.2.assign (← mkAbsurd (← absurd.2.getType) (← mkOfEqTrue (← walked.getProof' test)) (.fvar absurd.1[0]!))
-        outcomes := #[taken]
-      else if walked.expr.isFalse then
-        let absurd ← taken.introN 1
-        absurd.2.withContext do
-          absurd.2.assign (← mkAbsurd (← absurd.2.getType) (.fvar absurd.1[0]!) (← mkOfEqFalse (← walked.getProof' test)))
-        outcomes := #[other]
-      else
-        throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
-          decided:{indentExpr walked.expr}\n{splitHint yes no}"
-  let finished ← outcomes.mapIdxM fun i outcome => do
+  if let (some condition, #[_]) := (condition?, outcomes) then
+    throwError "rivet_step: `{operation}` at 0x{Fetch.hex pc} does not branch. Remove `if {condition}`."
+  let mut possible := #[]
+  for outcome in outcomes do
     let (locals, goal) ← outcome.introNP (getIntrosSize (← instantiateMVars (← outcome.getType)))
+    let some fact ← locals.back?.filterM fun last => goal.withContext do isProp (← last.getType)
+      | possible := possible.push (goal, mkConst ``True)
+    let type ← goal.withContext do instantiateMVars (← fact.getType)
+    let result ← goal.withContext <| scope.walk type
+    let holds ← goal.withContext do mkEqMP (← result.getProof' type) (.fvar fact)
+    if condition?.isNone && result.expr.isFalse then
+      goal.withContext do goal.assign (← mkFalseElim (← goal.getType) holds)
+    else if condition?.isNone && result.expr.isTrue then
+      possible := possible.push (← goal.clear fact, result.expr)
+    else
+      let goal ← goal.assert (← condition?.getDM (mkFreshUserName `h)) result.expr holds
+      possible := possible.push (← (← goal.intro1P).2.clear fact, result.expr)
+  if let (some (_, what, yes, no), none, #[(_, test), _]) := (branch?, condition?, possible) then
+    throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
+      decided:{indentExpr test}\n{splitHint yes no}"
+  let finished ← possible.mapIdxM fun i (goal, _) => do
     goal.setTag <| match branch?, call?, condition? with
       | some (_, _, yes, no), _, some _ => if i == 0 then yes else no
       | _, some (_, tag), _ => if i == 0 then tag else `failed
       | _, _, _ => tag
-    let goal ← match locals.back? with
-      | none => pure goal
-      | some path => goal.withContext do
-        unless ← isProp (← path.getType) do return goal
-        let some condition := condition? | goal.clear path
-        let type ← instantiateMVars (← path.getType)
-        let result ← scope.walk type
-        let goal ← goal.assert condition result.expr (← mkEqMP (← result.getProof' type) (.fvar path))
-        (← goal.intro1P).2.clear path
     goal.withContext do
       let after := (← instantiateMVars (← goal.getType)).appArg!.getAppArgs
       let mut fields := #[]
