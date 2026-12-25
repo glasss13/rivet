@@ -211,7 +211,7 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
 meta def stops (scope : Walk) (type : Expr) : MetaM (Option MessageData) := do
   let history := scope.history
   let reads ← IO.mkRef (#[] : Array Expr)
-  forEachExpr type fun e => do
+  type.forEach fun e => do
     if e.hasLooseBVars then return
     if (location? e).isSome then
       unless (← reads.get).contains e do reads.modify (·.push e)
@@ -271,7 +271,7 @@ meta def atomsOf (e : Expr) : MetaM (Array Expr) := do
     unless (← getProjectionFnInfo? name).isSome do return false
     return !(← inferType sub.appArg!).isConstOf ``MachineState
   let found ← IO.mkRef (#[] : Array Expr)
-  forEachExpr e fun sub => do
+  e.forEach fun sub => do
     if sub.hasLooseBVars then return
     if (← isAtom sub) && !(← found.get).contains sub then found.modify (·.push sub)
   found.get
@@ -420,7 +420,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
         | some whyRight =>
           saved.restore
           return some m!"\nI could not prove either side.\nLeft:{whyLeft}\nRight:{whyRight}"
-    let target := if type == shown || frame then residual shown else
+    let target := if frame || (← Places.same type shown) then residual shown else
       m!"{residual type}\nRead back as{residual shown}"
     let messages ← scope.notes type shown
     let notes := MessageData.joinSep messages.toList ""
@@ -434,8 +434,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       return some (← diagnostic m!"{target}\nI could not establish this permission. \
         Supply it for this region or an enclosing one in the relevant kernel.{notes}")
     if let some reason ← stops scope shown then
-      let goal := if ← Places.same type shown then residual shown else target
-      return some (← diagnostic m!"{goal}{reason}{notes}")
+      return some (← diagnostic m!"{target}{reason}{notes}")
     if (shown.find? fun e => e.isFVar && scope.history.later.contains e.fvarId!).isSome then
       let env ← getEnv
       if let some name := shown.getAppFn.constName?.filter fun name => (env.find? name).any (·.isDefinition) then
