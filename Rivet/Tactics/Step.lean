@@ -615,7 +615,7 @@ open Step in
     if pc? == some target then break
     if pc?.isNone then
       let goal ← leave walk none
-      throwError ← goal.withContext do noAddress "rivet_step to" (← currentState goal)
+      goal.withContext do throwError ← noAddress "rivet_step to" (← currentState goal)
     scope ← ReadBack.Walk.make walk (prior? := some scope)
   let goals := #[← leave walk named?] ++ left
   closeStep goal goals
