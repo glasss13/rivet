@@ -5,7 +5,8 @@ namespace Rivet.Internal
 
 section Simplifications
 
-attribute [rivet_arith_simp] BitVec.msb_eq_decide BitVec.not_eq_neg_add
+attribute [rivet_arith_simp] BitVec.msb_eq_decide BitVec.not_eq_neg_add BitVec.saddOverflow BitVec.ssubOverflow
+  BitVec.getLsbD Nat.testBit_eq_decide_div_mod_eq
 
 @[rivet_arith_simp] theorem signExtend_eq_add (value : BitVec w) (positive : 0 < w) (wider : w ≤ v) :
     value.signExtend v = value.setWidth v +
@@ -31,6 +32,10 @@ attribute [lia =] BitVec.toNat_ofFin BitVec.toInt_eq_toNat_of_lt
 
 @[lia =] theorem toNat_ofNat_of_lt {w n : Nat} (small : n < 2^w) : (BitVec.ofNat w n).toNat = n := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small]
+
+@[lia =] theorem toInt_of_negative {w : Nat} {x : BitVec w} (high : 2^w ≤ 2 * x.toNat) :
+    x.toInt = x.toNat - (2^w : Nat) := by
+  rw [BitVec.toInt_eq_toNat_cond, ite_eq_right_of_eq_false]; simpa using high
 
 @[lia =] theorem clearByte (r : BitVec 64) (small : r.toNat < 256) :
     r &&& 0xffffffffffffff00#64 = 0#64 := by
