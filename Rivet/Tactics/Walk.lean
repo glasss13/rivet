@@ -84,6 +84,9 @@ meta structure Walk where
   answers : IO.Ref (Std.HashMap Nat Simp.State)
   used : IO.Ref (Array (Expr × Expr × Expr))
   skipped : IO.Ref (Array (Expr × Expr × MessageData))
+  facts : Array FVarId
+
+meta initialize lastWalk : EnvExtension (Option Walk) ← registerEnvExtension (pure none) (asyncMode := .local)
 
 meta def caches (s : Simp.State) : Simp.State :=
   { cache := s.cache.switch, congrCache := s.congrCache, dsimpCache := s.dsimpCache }
@@ -179,8 +182,9 @@ meta partial def Walk.step (w : Walk) (span : Span) (value : Expr) : MetaM (Exce
   let equal (earlier fact : Expr) : MetaM (Expr × Expr) := return (earlier, mkApp5 (mkConst ``Unchanged.of_eq) type span.set
     (contents earlier) (contents value) (← if kernel then mkCongrArg (mkConst ``Kernel.access) fact else pure fact))
   if let some (earlier, fact) := w.history.equations[value]? then return .ok (← equal earlier fact)
-  if let some (earlier, _) := value.app2? ``Kernel.setBreak then
-    return .ok (earlier, mkApp5 (mkConst ``Unchanged.of_eq) type span.set (contents earlier) (contents value) (← mkEqRefl (contents earlier)))
+  if let some (earlier, target) := value.app2? ``Kernel.setBreak then
+    return .ok (earlier, mkApp5 (mkConst ``Unchanged.of_eq) type span.set (contents earlier) (contents value)
+      (mkApp2 (mkConst ``Kernel.setBreak_access) earlier target))
   let write? ← match value.app4? ``Kernel.setAccess with
     | some (earlier, base, length, access) =>
       pure (some (earlier, base, length, mkLambda `address .default (mkApp (mkConst ``BitVec) (mkNatLit 64)) access, ← mkEqRefl (contents value)))
@@ -448,11 +452,18 @@ meta def Walk.readBack (w : Walk) (goal : MVarId) (hypotheses : Array FVarId := 
 
 meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
     (extra : Array (TSyntax `Lean.Parser.Tactic.simpLemma) := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
+  let facts := (← getLCtx).getFVarIds
+  let whole := except.isEmpty && extra.isEmpty
+  if whole then
+    if let some w := lastWalk.getState (← getEnv) then
+      if w.facts == facts then return w
   let history ← History.read
   -- Steps can reuse the user facts and placements, but answers depend on the current history.
   if let some w := prior? then
     if history.lets == w.history.lets && history.users.isEqv w.history.users (·.fvarId == ·.fvarId) then
-      return { w with history, answers := ← IO.mkRef {}, used := ← IO.mkRef #[] }
+      let w := { w with facts, history, answers := ← IO.mkRef {}, used := ← IO.mkRef #[] }
+      modifyEnv (lastWalk.setState · (some w))
+      return w
   let mut aliases : Std.HashSet FVarId := {}
   let mut lets : SimpTheorems := {}
   for id in history.lets do
@@ -518,11 +529,13 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
   for ((source, lhs, rhs), rank) in ordered.zipIdx do
     let key := bucket lhs
     candidates := candidates.insert key ((candidates[key]?.getD #[]).push (rank, source, lhs, rhs))
-  return {
-    history, context := ctx, reductions := simprocs, candidates, count := ordered.size, fields, loaded, concrete
+  let w := {
+    facts, history, context := ctx, reductions := simprocs, candidates, count := ordered.size, fields, loaded, concrete
     answers := ← IO.mkRef {}, readPlaces := ← IO.mkRef {}, placeCache := ← IO.mkRef none
     regions := ← IO.mkRef {}, apartness := ← IO.mkRef {}
     used := ← IO.mkRef #[], skipped := ← IO.mkRef skipped }
+  if whole then modifyEnv (lastWalk.setState · (some w))
+  return w
 
 meta def Walk.held (w : Walk) (state : Expr) : MetaM (Array (Expr × Expr)) := do
   let code (state : Expr) := mkApp (mkConst ``MachineState.code) state
