@@ -33,6 +33,8 @@ structure ArbitraryValues where
   r11 : BitVec 64
   returned : BitVec 64
   bytes : Memory
+  -- Linux can remove the old mapping before a MAP_FIXED call fails.
+  lost : Bool
 
 abbrev ArbitraryChoices := Nat → ArbitraryValues
 
@@ -590,7 +592,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
                 0xffffffffffffffea#64
               else 0xfffffffffffffff4#64
             if 0xfffffffffffff001#64 ≤ returned then
-              finish returned
+              { finish returned with
+                kernel := if fixed && (mmapFits size offset base && choice.lost) then
+                    state.kernel.setAccess base size .unmapped
+                  else state.kernel }
             else
               { finish returned with
                 memory := state.memory.storeBytes returned size (fun _ => 0)

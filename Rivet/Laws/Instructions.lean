@@ -879,8 +879,9 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
             memory := s.memory.storeBytes returned size (fun _ => 0)
             kernel := s.kernel.setAccess returned size access
             status := .running (address + BitVec.ofNat 64 length) }) ∨
-        (∃ rcx r11 returned, syscallError returned = true ∧
+        (∃ rcx r11 returned lost, syscallError returned = true ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+            kernel := if fixed && lost then s.kernel.setAccess (s.registers .rdi) size .unmapped else s.kernel
             status := .running (address + BitVec.ofNat 64 length) }) } := by
   refine Block.of_step fun initial choice _ ⟨number, flags, protection, sized, plain⟩ => ?_
   have r10 : (initial.registers .r10 == 0x32#64) = fixed ∧ (initial.registers .r10 == 0x22#64 || fixed) = true := by
@@ -893,7 +894,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
   by_cases allowed :
       mmapReturns initial.kernel fixed (initial.registers .rdi) size (initial.registers .r9) choice.returned
   · by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
-    · refine .inr ⟨choice.rcx, choice.r11, choice.returned, ?_, by simp [allowed, failed]⟩
+    · refine .inr ⟨choice.rcx, choice.r11, choice.returned, _, ?_, by simp only [allowed, failed, ↓reduceIte]; rfl⟩
       simp [mmapReturns, mmapFits] at allowed
       rcases allowed with err | h
       · exact err
@@ -910,7 +911,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
           simpa [Internal.Region.root_base, Internal.Region.root_length] using unmapped other inside.1 inside.2⟩
       · exact ⟨by simpa using landed, positive, low, aligned, below⟩
   · cases fixed <;> simp only [allowed, Bool.false_eq_true, ↓reduceIte] <;>
-      split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, by decide, rfl⟩
+      split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, _, by decide, rfl⟩
 
 theorem Contract.sysMprotect (address : BitVec 64) (access : Access) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 10#64)

@@ -147,7 +147,11 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       split
       next access protection =>
         exact Kept.ite (fun _ => Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun kept =>
-          Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun fresh =>
+          Kept.ite (fun _ => ⟨by
+            dsimp only
+            split
+            · exact accessKept plainKept (by simp_all) rfl
+            · rfl, fun _ => rfl⟩) fun fresh =>
           ⟨accessKept plainKept (mmapFresh kept fresh) (noExec protection),
             storeKept (bytes := fun _ => 0) plainKept (mmapFresh kept fresh)⟩) fun _ => ⟨rfl, fun _ => rfl⟩
       next => exact ⟨rfl, fun _ => rfl⟩
