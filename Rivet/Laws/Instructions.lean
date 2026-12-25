@@ -117,9 +117,7 @@ theorem Contract.storeXmm (address : BitVec 64) (aligned : Bool) (destination : 
   cases aligned <;> simp_all [stepOp, next]
 
 theorem Contract.lea (address : BitVec 64) (destination : Operand) (source : Address)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validLea destination = true) :
     Block (Op.at (.lea destination source) address length) {
       changes _ _ := .all
@@ -132,9 +130,7 @@ theorem Contract.lea (address : BitVec 64) (destination : Operand) (source : Add
     MachineState.writeOperand64_setWidth initial destination _ hasWidth]
 
 theorem Contract.movzx (address : BitVec 64) (destination : Reg32) (source : Operand)
-    (width : Width := match source.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := source.width.getD .qword)
     (hasWidth : source.width = some width) (valid : width = .byte ∨ width = .word) :
     Block (Op.at (.movzx destination source) address length) {
       requires s := s.canRead source = true
@@ -171,13 +167,9 @@ private theorem setWidth_signExtend (value : BitVec w) (narrower : v ≤ 64) :
   simp [BitVec.getElem_signExtend, BitVec.getElem_setWidth, show i < 64 by omega]
 
 theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
-    (width : Width := match source.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := source.width.getD .qword)
    
-    (target : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (target : Width := destination.width.getD .qword)
     (hasWidth : source.width = some width) (hasTarget : destination.width = some target)
     (valid : validMovsx destination source = true) : Block (Op.at (.movsx destination source) address length) {
       requires s := s.canRead source = true
@@ -204,9 +196,7 @@ private theorem sub_beq_zero (left right : BitVec width) :
   simp [BitVec.sub_eq_iff_eq_add]
 
 theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validBinary operation destination source = true) :
     Block (Op.at (.binary operation destination source) address length) {
       requires s := s.canRead destination = true ∧ s.canRead source = true ∧
@@ -254,9 +244,7 @@ theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destinatio
       BinaryOp.overflow, next, sub_beq_zero] <;> rfl
 
 theorem Contract.imul (address : BitVec 64) (destination source : Operand) (immediate : Option Int)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validImul destination source immediate = true) :
     Block (Op.at (.imul destination source immediate) address length) {
       requires s := s.canRead source = true
@@ -315,9 +303,7 @@ theorem Contract.cqo (address : BitVec 64) : Block (Op.at .cqo address length) {
   rfl
 
 theorem Contract.div (address : BitVec 64) (source : Operand)
-    (width : Width := match source.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := source.width.getD .qword)
     (hasWidth : source.width = some width) (valid : width = .dword ∨ width = .qword) :
     Block (Op.at (.div source) address length) {
       requires s := ∃ (fits : (s.registers .rdx).setWidth width.bits < s.readOperand width source),
@@ -343,9 +329,7 @@ theorem Contract.div (address : BitVec 64) (source : Operand)
     MachineState.readOperand]
 
 theorem Contract.idiv (address : BitVec 64) (source : Operand)
-    (width : Width := match source.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := source.width.getD .qword)
     (hasWidth : source.width = some width) (valid : width = .dword ∨ width = .qword) :
     Block (Op.at (.idiv source) address length) {
       requires s := ∃ (nonzero : (s.readOperand width source).toInt ≠ 0)
@@ -377,9 +361,7 @@ theorem Contract.idiv (address : BitVec 64) (source : Operand)
   exact ⟨nonzero, fits⟩
 
 theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validConditionalMove destination source = true) :
     Block (Op.at (.tzcnt destination source) address length) {
       requires s := s.canRead source = true
@@ -401,9 +383,7 @@ theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
   rfl
 
 theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validConditionalMove destination source = true) :
     Block (Op.at (.bsr destination source) address length) {
       requires s := s.canRead source = true
@@ -427,9 +407,7 @@ theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
   by_cases zero : (initial.readOperand64 source).setWidth width.bits = 0#width.bits <;> simp [zero]
 
 theorem Contract.bt (address : BitVec 64) (base index : Operand)
-    (width : Width := match base.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := base.width.getD .qword)
     (hasWidth : base.width = some width) (valid : validBt base index = true) :
     Block (Op.at (.bt base index) address length) {
       changes _ _ := .all
@@ -445,9 +423,7 @@ theorem Contract.bt (address : BitVec 64) (base index : Operand)
   simp only [Option.getD_some, next, MachineState.readOperand]
 
 theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validCmpxchg destination source = true) :
     Block (Op.at (.cmpxchg destination source) address length) {
       requires s := s.canRead destination = true ∧
@@ -475,9 +451,7 @@ theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
   · simp [equal]
 
 theorem Contract.shift (address : BitVec 64) (operation : ShiftOp) (destination count : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validShift destination count = true) :
     Block (Op.at (.shift operation destination count) address length) {
       changes _ _ := .all
@@ -511,9 +485,7 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp) (destination 
   · cases operation <;> simp only [toNat_beq_zero] <;> simp [zero, next]
 
 theorem Contract.rotate (address : BitVec 64) (operation : RotateOp) (destination count : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validShift destination count = true) :
     Block (Op.at (.rotate operation destination count) address length) {
       changes _ _ := .all
@@ -542,9 +514,7 @@ theorem Contract.rotate (address : BitVec 64) (operation : RotateOp) (destinatio
   · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
 
 theorem Contract.not (address : BitVec 64) (destination : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) : Block (Op.at (.not destination) address length) {
       requires s := s.canRead destination = true ∧
         s.canWrite destination = true
@@ -559,9 +529,7 @@ theorem Contract.not (address : BitVec 64) (destination : Operand)
     ← BitVec.setWidth_not narrow, MachineState.writeOperand64_setWidth initial destination _ hasWidth]
 
 theorem Contract.neg (address : BitVec 64) (destination : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) : Block (Op.at (.neg destination) address length) {
       requires s := s.canRead destination = true ∧
         s.canWrite destination = true
@@ -593,9 +561,7 @@ theorem Contract.setcc (address : BitVec 64) (condition : Condition) (destinatio
   simp [next]
 
 theorem Contract.cmovcc (address : BitVec 64) (condition : Condition) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validConditionalMove destination source = true) :
     Block (Op.at (.cmovcc condition destination source) address length) {
       requires s := s.canRead source = true
@@ -612,9 +578,7 @@ theorem Contract.cmovcc (address : BitVec 64) (condition : Condition) (destinati
   simp [next]
 
 theorem Contract.inc (address : BitVec 64) (destination : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) : Block (Op.at (.inc destination) address length) {
       requires s := s.canRead destination = true ∧
         s.canWrite destination = true
@@ -633,9 +597,7 @@ theorem Contract.inc (address : BitVec 64) (destination : Operand)
   rfl
 
 theorem Contract.dec (address : BitVec 64) (destination : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) : Block (Op.at (.dec destination) address length) {
       requires s := s.canRead destination = true ∧
         s.canWrite destination = true
@@ -1144,9 +1106,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) {world
     exact .inr ⟨choice.rcx, choice.r11, returned, ⟨failed, allowed (by simp) failed, by simp⟩, rfl⟩
 
 theorem Contract.mov (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
+    (width : Width := destination.width.getD .qword)
     (hasWidth : destination.width = some width) (valid : validMove destination source = true) :
     Block (Op.at (.mov destination source) address length) {
       requires s := s.canRead source = true ∧
