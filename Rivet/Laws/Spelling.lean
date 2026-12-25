@@ -9,16 +9,18 @@ namespace Rivet.Internal
 
 section Identities
 
-attribute [rivet] Nat.add_zero
+attribute [rivet] Nat.add_zero Nat.mul_one
 attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq BitVec.setWidth_zero
   BitVec.extractLsb'_eq_self BitVec.ushiftRight_zero BitVec.shiftLeft_zero
   BitVec.xor_self BitVec.and_self BitVec.sub_self BitVec.sub_zero
   BitVec.zero_add BitVec.add_zero BitVec.one_mul BitVec.mul_one
+  BitVec.zero_or
 
 attribute [rivet] and_self or_false false_or or_true true_or and_true true_and and_false false_and
   not_true_eq_false not_false_eq_true eq_self true_implies false_implies Classical.not_not
   Bool.false_eq_true Bool.true_eq_false Bool.not_true Bool.not_false
   Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true Bool.and_true
+  Bool.or_false Bool.false_or Bool.false_and decide_true decide_false
   decide_eq_true_eq decide_eq_false_iff_not beq_iff_eq beq_eq_false_iff_ne ne_eq
 
 attribute [rivet] List.all_nil List.all_cons List.map_nil List.map_cons List.sum_nil List.sum_cons
@@ -206,6 +208,8 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
   all_goals rw [Bool.eq_iff_iff]; simp only [decide_eq_true_eq, Bool.or_eq_true]
   · rw [inside low high]; omega
   all_goals omega
+@[rivet] theorem ssubOverflow_self (x : BitVec w) : x.ssubOverflow x = false := by
+  simp [BitVec.ssubOverflow, Int.pow_pos, Int.le_of_lt]
 @[rivet] theorem msb_eq_ssubOverflow_zero_iff (x : BitVec w) :
     (x.msb = x.ssubOverflow 0#w) ↔ 0 ≤ x.toInt := by
   simpa using msb_sub_eq_ssubOverflow_iff x 0
@@ -231,8 +235,8 @@ end Comparisons
 
 section PartialRegisters
 
-@[rivet] theorem read_low_byte (register : BitVec 64) (value : BitVec 8) :
-    (register &&& 0xffffffffffffff00#64 ||| value.setWidth 64).setWidth 8 = value := by
+@[rivet] theorem read_low_byte (register value : BitVec 64) :
+    (register &&& 0xffffffffffffff00#64 ||| value).setWidth 8 = value.setWidth 8 := by
   ext i; simp
 @[rivet] theorem write_low_byte_twice (register : BitVec 64) (first second : BitVec 8) :
     (register &&& 0xffffffffffffff00#64 ||| first.setWidth 64) &&& 0xffffffffffffff00#64 ||| second.setWidth 64 =
@@ -243,8 +247,8 @@ section PartialRegisters
     exact this i size
   simp only [BitVec.getElem_or, BitVec.getElem_and, mask, BitVec.getElem_setWidth]
   by_cases high : 8 ≤ i <;> simp [high, BitVec.getLsbD_of_ge]
-@[rivet] theorem read_low_word (register : BitVec 64) (value : BitVec 16) :
-    (register &&& 0xffffffffffff0000#64 ||| value.setWidth 64).setWidth 16 = value := by
+@[rivet] theorem read_low_word (register value : BitVec 64) :
+    (register &&& 0xffffffffffff0000#64 ||| value).setWidth 16 = value.setWidth 16 := by
   ext i; simp
 @[rivet] theorem write_low_word_twice (register : BitVec 64) (first second : BitVec 16) :
     (register &&& 0xffffffffffff0000#64 ||| first.setWidth 64) &&& 0xffffffffffff0000#64 ||| second.setWidth 64 =
