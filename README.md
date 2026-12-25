@@ -6,6 +6,7 @@ the proof.
 
 ```sh
 lake build
+lake lean File.lean
 ```
 
 ## What a theorem says
