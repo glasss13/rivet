@@ -83,7 +83,7 @@ syntax (name := rivetCall) "rivet_call " term:max (ppSpace colGt (Lean.Parser.Te
       (← ways rest.mvarId! post.fvarId! postName).filterMapM fun (goal, post) => goal.withContext do
         let walk ← ReadBack.Walk.make goal (except := #[mkFVar post])
         let shapePreserving := #[``and_true, ``true_and, ``and_self].foldl (·.eraseTheorem <| .decl ·) walk.context.simpTheorems
-        { walk with context := walk.context.setSimpTheorems shapePreserving }.readBack goal #[post] (target := false)
+        { walk with context := walk.context.setSimpTheorems shapePreserving }.readBack goal #[kept.fvarId!, post] (target := false)
   setGoals (rest.toList ++ pending)
 where
   ways (goal : MVarId) (post : FVarId) (name : Name) : MetaM (Array (MVarId × FVarId)) := goal.withContext do
