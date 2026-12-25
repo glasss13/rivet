@@ -450,7 +450,7 @@ meta def Walk.readBack (w : Walk) (goal : MVarId) (hypotheses : Array FVarId := 
     (simplifyTarget := target) (fvarIdsToSimp := hypotheses)
   return result.map (·.2)
 
-meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
+meta def Walk.make (goal : MVarId) (except : Array Expr := #[])
     (extra : Array (TSyntax `Lean.Parser.Tactic.simpLemma) := #[]) (prior? : Option Walk := none) : TacticM Walk := goal.withContext do
   let facts := (← getLCtx).getFVarIds
   let whole := except.isEmpty && extra.isEmpty
@@ -501,7 +501,7 @@ meta def Walk.make (goal : MVarId) (except : Array FVarId := #[])
         continue
       | _ => pure ()
       fields := fields.push (source, part)
-      if except.contains decl.fvarId then continue
+      if except.contains decl.toExpr || except.contains source then continue
       let some (_, lhs, rhs) := part.eq? | continue
       let mut lhs ← zetaDeltaFVars lhs history.lets
       while (location? lhs).isNone do
