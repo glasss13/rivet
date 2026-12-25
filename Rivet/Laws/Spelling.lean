@@ -71,6 +71,7 @@ dsimproc [rivet] intToNat (Int.toNat _) := Int.reduceToNat
 simproc [rivet] intLe ((_ : Int) ≤ _) := Int.reduceLE
 simproc [rivet] intLt ((_ : Int) < _) := Int.reduceLT
 
+attribute [rivet] BitVec.ofNat_eq_ofNat
 dsimproc [rivet] wordOfNat (BitVec.ofNat _ _) := BitVec.reduceOfNat
 dsimproc [rivet] wordAdd ((_ + _ : BitVec _)) := BitVec.reduceAdd
 dsimproc [rivet] wordSub ((_ - _ : BitVec _)) := BitVec.reduceSub
