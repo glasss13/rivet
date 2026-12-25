@@ -198,220 +198,60 @@ theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
   simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, value]
   rw [← setWidth_signExtend _ wider.2, MachineState.writeOperand64_setWidth initial destination _ hasTarget]
 
-private theorem binary (operation : BinaryOp) (address : BitVec 64) (destination source : Operand) (width : Width)
-    (hasWidth : destination.width = some width) (valid : validBinary operation destination source = true) :
-    Block (Op.at (.binary operation destination source) address length) {
-      requires s := s.canRead destination = true ∧ s.canRead source = true ∧
-        (!operation.writes || s.canWrite destination) = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := operation.result left right s.carryFlag
-        let updated := if operation.writes then s.writeOperand width destination result else s
-        t = { updated with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := operation.carry left right result s.carryFlag,
-          overflowFlag := operation.overflow left right result s.carryFlag, signFlag := result.msb } } := by
-  refine Block.of_step fun initial choice _ ⟨leftReadable, rightReadable, writable⟩ => ?_
-  simp only [stepOp, MachineState.binary, valid, leftReadable, rightReadable, writable,
-    Bool.true_and, ite_true]
-  rw [hasWidth]
-  simp only [Option.getD_some, MachineState.readOperand, MachineState.writeOperand]
-  cases operation <;>
-    simp [BinaryOp.writes, next]
-
 private theorem sub_beq_zero (left right : BitVec width) :
     (left - right == 0#width) = (left == right) := by
   apply Bool.eq_iff_iff.mpr
   simp [BitVec.sub_eq_iff_eq_add]
 
-theorem Contract.add (address : BitVec 64) (destination source : Operand)
+theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destination source : Operand)
     (width : Width := match destination.width with
       | some width => width
       | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .add destination source = true) :
-    Block (Op.at (.binary .add destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true ∧
-        s.canWrite destination = true
+    (hasWidth : destination.width = some width) (valid : validBinary operation destination source = true) :
+    Block (Op.at (.binary operation destination source) address length) {
+      requires s := s.canRead destination = true ∧ s.canRead source = true ∧
+        (operation = .cmp ∨ operation = .test ∨ s.canWrite destination = true)
       changes _ _ := .all
       ensures s t :=
         let left := s.readOperand width destination
         let right := s.readOperand width source
-        let result := left + right
-        t = { s.writeOperand width destination result with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := result < left, overflowFlag := left.saddOverflow right,
+        let result := match operation with
+          | .add => left + right
+          | .adc => left + right + (if s.carryFlag then 1#width.bits else 0#width.bits)
+          | .sub | .cmp => left - right
+          | .sbb => left - right - (if s.carryFlag then 1#width.bits else 0#width.bits)
+          | .and | .test => left &&& right
+          | .or => left ||| right
+          | .xor => left ^^^ right
+        let updated := match operation with
+          | .cmp | .test => s
+          | _ => s.writeOperand width destination result
+        t = { updated with
+          status := .running (address + BitVec.ofNat 64 length)
+          zeroFlag := match operation with
+            | .cmp => left == right
+            | _ => result == 0#width.bits
+          carryFlag := match operation with
+            | .add => result < left
+            | .adc => result < left || (s.carryFlag && result == left)
+            | .sub | .cmp => left < right
+            | .sbb => left < right || (s.carryFlag && left == right)
+            | .and | .or | .xor | .test => false
+          overflowFlag := match operation with
+            | .add => left.saddOverflow right
+            | .adc => result.toInt != left.toInt + right.toInt + (if s.carryFlag then 1 else 0)
+            | .sub | .cmp => left.ssubOverflow right
+            | .sbb => result.toInt != left.toInt - right.toInt - (if s.carryFlag then 1 else 0)
+            | .and | .or | .xor | .test => false
           signFlag := result.msb } } := by
-  intro s entry pre
-  exact binary .add address destination source width hasWidth valid s entry pre
-
-theorem Contract.adc (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .adc destination source = true) :
-    Block (Op.at (.binary .adc destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true ∧
-        s.canWrite destination = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left + right + (if s.carryFlag then 1#width.bits else 0#width.bits)
-        t = { s.writeOperand width destination result with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := result < left || (s.carryFlag && result == left),
-          overflowFlag := result.toInt != left.toInt + right.toInt + (if s.carryFlag then 1 else 0),
-          signFlag := result.msb } } := by
-  intro s entry pre
-  exact binary .adc address destination source width hasWidth valid s entry pre
-
-theorem Contract.sub (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .sub destination source = true) :
-    Block (Op.at (.binary .sub destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true ∧
-        s.canWrite destination = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left - right
-        t = { s.writeOperand width destination result with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := left < right, overflowFlag := left.ssubOverflow right,
-          signFlag := result.msb } } := by
-  intro s entry pre
-  exact binary .sub address destination source width hasWidth valid s entry pre
-
-theorem Contract.sbb (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .sbb destination source = true) :
-    Block (Op.at (.binary .sbb destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true ∧
-        s.canWrite destination = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left - right - (if s.carryFlag then 1#width.bits else 0#width.bits)
-        t = { s.writeOperand width destination result with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := left < right || (s.carryFlag && left == right),
-          overflowFlag := result.toInt != left.toInt - right.toInt - (if s.carryFlag then 1 else 0),
-          signFlag := result.msb } } := by
-  intro s entry pre
-  exact binary .sbb address destination source width hasWidth valid s entry pre
-
-theorem Contract.cmp (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .cmp destination source = true) :
-    Block (Op.at (.binary .cmp destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left - right
-        t = { s with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := left == right,
-          carryFlag := left < right, overflowFlag := left.ssubOverflow right,
-          signFlag := result.msb } } := by
-  intro s entry ⟨leftReadable, rightReadable⟩
-  simpa only [BinaryOp.writes, Bool.false_eq_true, ite_false, BinaryOp.result, BinaryOp.carry, BinaryOp.overflow,
-    sub_beq_zero] using
-    binary .cmp address destination source width hasWidth valid s entry ⟨leftReadable, rightReadable, rfl⟩
-
-theorem Contract.test (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .test destination source = true) :
-    Block (Op.at (.binary .test destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left &&& right
-        t = { s with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := false, overflowFlag := false, signFlag := result.msb } } := by
-  intro s entry ⟨leftReadable, rightReadable⟩
-  exact binary .test address destination source width hasWidth valid s entry ⟨leftReadable, rightReadable, rfl⟩
-
-theorem Contract.and (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .and destination source = true) :
-    Block (Op.at (.binary .and destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true ∧
-        s.canWrite destination = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left &&& right
-        t = { s.writeOperand width destination result with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := false, overflowFlag := false, signFlag := result.msb } } := by
-  intro s entry pre
-  exact binary .and address destination source width hasWidth valid s entry pre
-
-theorem Contract.or (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .or destination source = true) :
-    Block (Op.at (.binary .or destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true ∧
-        s.canWrite destination = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left ||| right
-        t = { s.writeOperand width destination result with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := false, overflowFlag := false, signFlag := result.msb } } := by
-  intro s entry pre
-  exact binary .or address destination source width hasWidth valid s entry pre
-
-theorem Contract.xor (address : BitVec 64) (destination source : Operand)
-    (width : Width := match destination.width with
-      | some width => width
-      | none => .qword)
-    (hasWidth : destination.width = some width) (valid : validBinary .xor destination source = true) :
-    Block (Op.at (.binary .xor destination source) address length) {
-      requires s := s.canRead destination = true ∧
-        s.canRead source = true ∧
-        s.canWrite destination = true
-      changes _ _ := .all
-      ensures s t :=
-        let left := s.readOperand width destination
-        let right := s.readOperand width source
-        let result := left ^^^ right
-        t = { s.writeOperand width destination result with
-          status := .running (address + BitVec.ofNat 64 length), zeroFlag := result == 0#width.bits,
-          carryFlag := false, overflowFlag := false, signFlag := result.msb } } := by
-  intro s entry pre
-  exact binary .xor address destination source width hasWidth valid s entry pre
+  refine Block.of_step fun initial choice _ ⟨leftReadable, rightReadable, writable⟩ => ?_
+  have permitted : (!operation.writes || initial.canWrite destination) = true := by
+    cases operation <;> simp_all [BinaryOp.writes]
+  simp only [stepOp, MachineState.binary, valid, leftReadable, rightReadable, permitted, Bool.true_and, ite_true]
+  rw [hasWidth]
+  cases operation <;>
+    simp [MachineState.readOperand, MachineState.writeOperand, BinaryOp.writes, BinaryOp.result, BinaryOp.carry,
+      BinaryOp.overflow, next, sub_beq_zero] <;> rfl
 
 theorem Contract.imul (address : BitVec 64) (destination source : Operand) (immediate : Option Int)
     (width : Width := match destination.width with

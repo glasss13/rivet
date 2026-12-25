@@ -128,11 +128,9 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     let some (_, _, contract, _) := syscalls.find? (·.1 == value.toNat)
       | throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. It models only {modeled}."
     return (contract, ← syscallOperands scope state contract at_)
-  let operationName ← if ctor == ``Op.binary then whnf args[0]! else pure operation.getAppFn
-  let some op := operationName.constName? | throwError "rivet_step: unrecognized operation {operation}"
-  let name := Name.str `Rivet.Contract op.getString!
+  let name := Name.str `Rivet.Contract ctor.getString!
   unless (← getEnv).contains name do throwError "rivet_step: unsupported operation {operation}"
-  return (name, if ctor == ``Op.binary then args.extract 1 3 else args)
+  return (name, args)
 
 private meta def instantiate (rule : Expr) (explicit : Array Expr) : MetaM (Expr × Array MVarId) := do
   let mut spine ← inferType rule
