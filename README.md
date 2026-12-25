@@ -6,7 +6,7 @@ the proof.
 
 ```sh
 lake build
-lake lean File.lean   # check one file with Rivet's compiled tactics, which `lake env lean` skips
+lake lean File.lean
 ```
 
 ## What a theorem says
