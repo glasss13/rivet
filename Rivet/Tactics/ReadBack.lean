@@ -157,7 +157,6 @@ meta def unlisted (c : Expr) (listed : Name) (statement : Expr) : MetaM (Expr ×
 meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId × Option MessageData)) :=
     goal.withContext do
   let type ← whnfR (← instantiateMVars (← goal.getType))
-  if type.isForall then return ← leaves scope (← goal.intro1P).2
   if let some (t, s, c) := type.app3? ``MachineState.SameExcept then
     if t == s then
       goal.assign (← mkAppOptM ``MachineState.SameExcept.refl #[s, c])
@@ -394,19 +393,6 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
             and `Region.Same.storeBytes_apart` for the rest. Check that the new bytes agree with the requested memory."
         | some (reason, false) => reason
         | none => m!"ended at{indentExpr final}\nwhich is not the memory asked for."}")
-  if let some (left, right) := type.app2? ``Or then
-    let saved ← saveState
-    let leftGoal ← mkFreshExprSyntheticOpaqueMVar left
-    match ← closeAll leftGoal.mvarId! with
-    | none => leaf.assign (← mkAppOptM ``Or.inl #[left, right, leftGoal]); return none
-    | some whyLeft =>
-      saved.restore
-      let rightGoal ← mkFreshExprSyntheticOpaqueMVar right
-      match ← closeAll rightGoal.mvarId! with
-      | none => leaf.assign (← mkAppOptM ``Or.inr #[left, right, rightGoal]); return none
-      | some whyRight =>
-        saved.restore
-        return some m!"\nI could not prove either side.\nLeft:{whyLeft}\nRight:{whyRight}"
   let some rest ← scope.readBack leaf | return none
   if ← finish scope rest facts then return none
   if let some why ← elsewhere type then return some why
@@ -420,6 +406,20 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
         | some equal => mkEqMP equal source
         | none => mkExpectedTypeHint source shown)
       return none
+    if shown.isForall then return ← closeAll (← rest.intro1P).2
+    if let some (left, right) := shown.app2? ``Or then
+      let saved ← saveState
+      let leftGoal ← mkFreshExprSyntheticOpaqueMVar left
+      match ← closeAll leftGoal.mvarId! with
+      | none => rest.assign (← mkAppOptM ``Or.inl #[left, right, leftGoal]); return none
+      | some whyLeft =>
+        saved.restore
+        let rightGoal ← mkFreshExprSyntheticOpaqueMVar right
+        match ← closeAll rightGoal.mvarId! with
+        | none => rest.assign (← mkAppOptM ``Or.inr #[left, right, rightGoal]); return none
+        | some whyRight =>
+          saved.restore
+          return some m!"\nI could not prove either side.\nLeft:{whyLeft}\nRight:{whyRight}"
     let target := if type == shown || frame then residual shown else
       m!"{residual type}\nRead back as{residual shown}"
     let messages ← scope.notes type shown
