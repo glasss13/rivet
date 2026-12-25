@@ -3,6 +3,7 @@ public import Rivet.Laws.Block
 public import Rivet.Laws.Files
 public import Rivet.Laws.Operands
 public import Rivet.Laws.Regions
+public import Rivet.Laws.Spelling
 import all Rivet.Interpreter.Machine
 import all Rivet.Interpreter.Memory
 import all Rivet.Laws.Block
@@ -145,27 +146,6 @@ theorem Contract.movzx (address : BitVec 64) (destination : Reg32) (source : Ope
     rcases valid with rfl | rfl <;> cases source <;> simp_all [MachineState.readOperand64]
   simp [stepOp, encoded, readable, next, MachineState.writeRegister, MachineState.readOperand, extended]
 
-private theorem signExtend_eq_add (value : BitVec w) (positive : 0 < w) (wider : w ≤ v) :
-    value.signExtend v = value.setWidth v +
-      if value < BitVec.ofNat w (2 ^ (w - 1)) then 0 else BitVec.ofNat v (2 ^ v - 2 ^ w) := by
-  apply BitVec.eq_of_toNat_eq
-  have half : 2 ^ (w - 1) < 2 ^ w := Nat.pow_lt_pow_right (by decide) (by omega)
-  have below : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by decide) wider
-  have small := value.isLt
-  rw [BitVec.toNat_signExtend, BitVec.msb_eq_decide, BitVec.toNat_add, BitVec.toNat_setWidth,
-    Nat.mod_eq_of_lt (by omega : value.toNat < 2 ^ v)]
-  simp only [BitVec.lt_def, BitVec.toNat_ofNat, Nat.mod_eq_of_lt half]
-  by_cases high : 2 ^ (w - 1) ≤ value.toNat
-  · simp only [high, Nat.not_lt.mpr high, decide_true, ite_true, ite_false, BitVec.toNat_ofNat,
-      Nat.mod_eq_of_lt (by omega : 2 ^ v - 2 ^ w < 2 ^ v)]
-    rw [Nat.mod_eq_of_lt (by omega)]
-  · simp [high, Nat.lt_of_not_le high, Nat.mod_eq_of_lt (by omega : value.toNat < 2 ^ v)]
-
-private theorem setWidth_signExtend (value : BitVec w) (narrower : v ≤ 64) :
-    (value.signExtend 64).setWidth v = value.signExtend v := by
-  ext i inside
-  simp [BitVec.getElem_signExtend, BitVec.getElem_setWidth, show i < 64 by omega]
-
 theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
     (width : Width := source.width.getD .qword)
    
@@ -175,20 +155,14 @@ theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
       requires s := s.canRead source = true
       changes _ _ := .all
       ensures s t :=
-        let value := s.readOperand width source
-        t = { s.writeOperand target destination
-            (value.setWidth target.bits + if value < BitVec.ofNat width.bits (2 ^ (width.bits - 1)) then 0
-              else BitVec.ofNat target.bits (2 ^ target.bits - 2 ^ width.bits)) with
+        t = { s.writeOperand target destination ((s.readOperand width source).signExtend target.bits) with
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ readable => ?_
-  intro value
-  have wider : width.bits ≤ target.bits ∧ target.bits ≤ 64 := by
-    cases destination <;> cases width <;> simp_all [validMovsx, Operand.width] <;> subst target <;> decide
-  rw [← signExtend_eq_add _ (by cases width <;> decide) wider.1]
   simp only [stepOp, valid, readable, Bool.and_self, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, value]
-  rw [← setWidth_signExtend _ wider.2, MachineState.writeOperand64_setWidth initial destination _ hasTarget]
+  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand]
+  have narrow : target.bits ≤ 64 := by cases target <;> decide
+  rw [← Internal.setWidth_signExtend _ narrow, MachineState.writeOperand64_setWidth initial destination _ hasTarget]
 
 theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destination source : Operand)
     (width : Width := destination.width.getD .qword)
@@ -515,10 +489,9 @@ theorem Contract.not (address : BitVec 64) (destination : Operand)
         s.canWrite destination = true
       changes _ _ := .all
       ensures s t :=
-        t = { s.writeOperand width destination (-s.readOperand width destination - 1#width.bits) with
+        t = { s.writeOperand width destination (~~~s.readOperand width destination) with
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
-  rw [← BitVec.not_eq_neg_add]
   have narrow : width.bits ≤ 64 := by cases width <;> decide
   simp [stepOp, readable, writable, next, MachineState.readOperand, MachineState.writeOperand,
     ← BitVec.setWidth_not narrow, MachineState.writeOperand64_setWidth initial destination _ hasWidth]

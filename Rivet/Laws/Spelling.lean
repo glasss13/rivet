@@ -235,6 +235,12 @@ end Comparisons
 
 section PartialRegisters
 
+attribute [rivet] BitVec.signExtend_eq_setWidth_of_le
+@[rivet] theorem setWidth_signExtend (value : BitVec w) (narrower : v ≤ u) :
+    (value.signExtend u).setWidth v = value.signExtend v := by
+  ext i inside
+  simp [BitVec.getElem_signExtend, BitVec.getElem_setWidth, show i < u by omega]
+
 @[rivet] theorem read_low_byte (register value : BitVec 64) :
     (register &&& 0xffffffffffffff00#64 ||| value).setWidth 8 = value.setWidth 8 := by
   ext i; simp
