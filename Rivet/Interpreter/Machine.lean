@@ -717,12 +717,11 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       if !(state.files.descriptors descriptor).isSome then
         finish ebadf
       else if whence ≤ 2#32 then
-        match state.files.seek descriptor (state.registers .rsi).toInt whence with
-        | some position =>
-          if choice.returned == BitVec.ofNat 64 position then
-            { finish choice.returned with files := state.files.setPosition descriptor position }
-          else ioError
-        | none => finish (if syscallError choice.returned then choice.returned else 0xffffffffffffffe3#64)
+        let position := choice.returned.toNat
+        if state.files.seeks descriptor (state.registers .rsi).toInt whence position then
+          { finish choice.returned with
+            files := if state.files.isRegular descriptor then state.files.setPosition descriptor position else state.files }
+        else ioError
       else { state with status := .fault }
     -- sched_getaffinity must allow at least one CPU for the running thread.
     else if state.registers .rax == 204#64 then

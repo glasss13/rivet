@@ -14,6 +14,11 @@ def File.isRegular : File → Bool
   | .regular _ => true
   | _ => false
 
+-- O_TRUNC empties regular files only.
+def File.truncate : File → File
+  | .regular _ => .regular []
+  | device => device
+
 inductive AccessMode where
   | readOnly
   | writeOnly
@@ -129,17 +134,16 @@ def put (fs : FileSystem) (fd : BitVec 32) (out : List (Fin 256)) : FileSystem :
     | .regular .. => updated.setPosition fd (d.position + out.length)
 
 -- whence 0, 1 and 2 select SEEK_SET, SEEK_CUR and SEEK_END.
-def seek (fs : FileSystem) (fd : BitVec 32) (offset : Int) (whence : BitVec 32) :
-    Option Nat :=
+-- A stream has no position. Seeking fails on a terminal and reports 0 on /dev/null.
+def seeks (fs : FileSystem) (fd : BitVec 32) (offset : Int) (whence : BitVec 32) (position : Nat) : Bool :=
   match fs.descriptors fd with
-  | none => none
+  | none => false
   | some d => match fs.contents d.file with
-    | .stream .. | .pipe .. => none
+    | .stream .. => position = 0
+    | .pipe .. => false
     | .regular bytes =>
         let target := (if whence = 0#32 then 0 else if whence = 1#32 then d.position else bytes.length) + offset
-        if whence ≤ 2#32 ∧ 0 ≤ target ∧ target < 2^63 then
-          some target.toNat
-        else none
+        whence ≤ 2#32 ∧ 0 ≤ target ∧ target < 2^63 ∧ target.toNat = position
 
 def isRegular (fs : FileSystem) (fd : BitVec 32) : Bool :=
   match fs.descriptors fd with
@@ -147,11 +151,7 @@ def isRegular (fs : FileSystem) (fd : BitVec 32) : Bool :=
   | none => false
 
 def openId (fs : FileSystem) (path : Path) (output : Bool) : Option FileId :=
-  if output then
-    match fs.names path with
-    | some id => if (fs.contents id).isRegular then some id else none
-    | none => some fs.nextId
-  else fs.names path
+  if output then some ((fs.names path).getD fs.nextId) else fs.names path
 
 def openOutput (fs : FileSystem) (fd : BitVec 32) (path : Path) : FileSystem :=
   let id := (fs.names path).getD fs.nextId
@@ -164,7 +164,8 @@ def openOutput (fs : FileSystem) (fd : BitVec 32) (path : Path) : FileSystem :=
     | some i => simpa using fs.name_lt path i h
   { nextId := limit
     names := fun p => if p = path then some id else fs.names p
-    contents := fun i => if i = id then .regular [] else fs.contents i
+    contents := fun i => if i = id then if fs.names path = none then .regular [] else (fs.contents id).truncate
+      else fs.contents i
     descriptors := fun n => if n = fd then some ⟨id, 0, .writeOnly⟩ else fs.descriptors n
     name_lt := by
       intro p i h

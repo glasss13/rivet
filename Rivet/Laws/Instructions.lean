@@ -1172,10 +1172,9 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) : Block
       changes _ _ := .all
       ensures s t :=
         (∃ rcx r11 position,
-          s.files.seek descriptor (s.registers .rsi).toInt ((s.registers .rdx).setWidth 32) =
-            some position ∧
+          s.files.seeks descriptor (s.registers .rsi).toInt ((s.registers .rdx).setWidth 32) position = true ∧
           t = { ((s.writeRegister .rax (BitVec.ofNat 64 position)).writeRegister .rcx rcx).writeRegister .r11 r11 with
-            files := s.files.setPosition descriptor position
+            files := if s.files.isRegular descriptor then s.files.setPosition descriptor position else s.files
             status := .running (address + BitVec.ofNat 64 length) }) ∨
         (∃ rcx r11 returned, (syscallError returned = true ∧
             ((s.files.descriptors descriptor).isSome = false → returned = 0xfffffffffffffff7#64)) ∧
@@ -1188,16 +1187,10 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) : Block
   case neg => exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, by simp [access] <;> decide, by simp [access]⟩
   simp only [access, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
-  next position sought =>
-    by_cases returned : choice.returned = BitVec.ofNat 64 position
-    · exact .inl ⟨choice.rcx, choice.r11, position, sought, by simp [returned]⟩
-    by_cases failed : syscallError choice.returned = true
-    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [returned, failed]⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, by simp [returned, failed]⟩
-  next =>
-    by_cases failed : syscallError choice.returned = true
-    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [failed]⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe3#64, by simp <;> decide, by simp [failed]⟩
+  next sought => exact .inl ⟨choice.rcx, choice.r11, choice.returned.toNat, sought, by simp⟩
+  by_cases failed : syscallError choice.returned = true
+  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [failed]⟩
+  · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, by simp [failed]⟩
 
 theorem Contract.sysSchedGetaffinity (address : BitVec 64) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 204#64)
