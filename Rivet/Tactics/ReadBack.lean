@@ -460,9 +460,11 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
     return some (if numeric then .tagged `Rivet.arithmetic message else message)
 where
   closeAll (goal : MVarId) : TacticM (Option MessageData) := do
-    for (leaf, _) in ← leaves scope goal do
-      if let some why ← close scope leaf facts then return some why
-    return none
+    try
+      for (leaf, _) in ← leaves scope goal do
+        if let some why ← close scope leaf facts then return some why
+      return none
+    catch error => return some m!"\n{error.toMessageData}"
 
 meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := start.withContext do
   let wanted := (← instantiateMVars (← start.getType)).headBeta
