@@ -45,7 +45,7 @@ structure ArbitraryValues where
 abbrev ArbitraryChoices := Nat → ArbitraryValues
 
 def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : ArbitraryChoices :=
-  fun index => choices (count + index)
+  fun index => choices (index + count)
 
 private def ArbitraryValues.errorExceptEBADF (choice : ArbitraryValues) : BitVec 64 :=
   if choice.error.val == 0xfffffffffffffff7#64 then 0xfffffffffffffffb#64 else choice.error

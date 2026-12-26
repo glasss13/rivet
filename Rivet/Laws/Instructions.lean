@@ -39,8 +39,8 @@ private theorem Block.of_stepIn {R : MachineState → Prop} {E : MachineState �
       world.Allows s (step s choice) → R s → E s (stepOp operation (address + BitVec.ofNat 64 length) s choice)) :
     Block (operation.at address length) { requires := R, changes := fun _ _ => .all, ensures := E } world :=
   fun s ⟨location, fetched⟩ pre => ⟨fun choices admitted =>
-    have allowed := by simpa only [execute_zero] using admitted 0
-    ⟨_, ⟨1, by rw [execute_succ, execute_zero]⟩, Internal.MachineState.SameExcept.all (Internal.MachineState.code_step s _),
+    have allowed := by simpa only [execute] using admitted 0
+    ⟨_, ⟨1, by simp only [execute]⟩, Internal.MachineState.SameExcept.all (Internal.MachineState.code_step s _),
       one fetched location _ ▸ transition s (choices 0) location fetched allowed pre⟩⟩
 
 private theorem Block.of_step {R : MachineState → Prop} {E : MachineState → MachineState → Prop}
