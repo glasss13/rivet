@@ -79,9 +79,9 @@ private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
   (t.kernel.access address).executable = (s.kernel.access address).executable ∧
     ((s.kernel.access address).executable = true → t.memory address = s.memory address)
 
-private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec 64)
-    (allowed : s.canWrite dest = true) : Kept (s.writeOperand64 dest value) s address := by
-  cases dest <;> simp [Kept, MachineState.writeOperand64, MachineState.writeRegister, MachineState.writeMemory]
+private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec width.bits)
+    (allowed : s.canWrite dest = true) : Kept (s.writeOperand width dest value) s address := by
+  cases dest <;> simp [Kept, MachineState.writeOperand, MachineState.writeRegister, MachineState.writeMemory]
   exact keptByte (by simpa [MachineState.canWrite] using allowed)
 
 private theorem canWrite_lea {s : MachineState} {d : Operand} (h : validLea d = true) : s.canWrite d = true := by

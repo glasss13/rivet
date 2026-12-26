@@ -13,40 +13,13 @@ namespace Rivet
 -- `rivet_step` names the goal for each requirement after its `∃` binder.
 set_option linter.unusedVariables.funArgs false
 
-private theorem MachineState.writeOperand64_flags (state : MachineState) (operand : Operand)
-    (value : BitVec 64) :
-    (state.writeOperand64 operand value).carryFlag = state.carryFlag ∧
-      (state.writeOperand64 operand value).zeroFlag = state.zeroFlag ∧
-      (state.writeOperand64 operand value).signFlag = state.signFlag ∧
-      (state.writeOperand64 operand value).overflowFlag = state.overflowFlag := by
-  cases operand <;> simp [MachineState.writeOperand64, MachineState.writeRegister, MachineState.writeMemory]
-
-private theorem MachineState.writeOperand64_setWidth (state : MachineState) (operand : Operand)
-    (value : BitVec 64) (hasWidth : operand.width = some width) :
-    state.writeOperand64 operand ((value.setWidth width.bits).setWidth 64) = state.writeOperand64 operand value := by
-  cases operand <;> simp only [Operand.width, Option.some.injEq, reduceCtorEq] at hasWidth <;> subst hasWidth
-  case memory width address =>
-    simp only [MachineState.writeOperand64, MachineState.writeMemory, MachineState.mk.injEq, and_true,
-      true_and]
-    funext other
-    simp only [Memory.storeBytes]
-    split
-    · next inside =>
-      have offset : (other - address.evaluate state.registers).toNat < width.bytes := by
-        rw [BitVec.toNat_sub_of_le (BitVec.le_def.mpr inside.1)]
-        omega
-      have bits : 2 ^ width.bits = 256 ^ width.bytes := by cases width <;> rfl
-      have fits : value.toNat % 256 ^ width.bytes < 2 ^ 64 :=
-        Nat.lt_of_lt_of_le (Nat.mod_lt _ (Nat.pow_pos (by decide))) (by cases width <;> decide)
-      unfold littleEndianAt
-      apply Fin.ext
-      simp only [BitVec.toNat_setWidth, bits, Nat.shiftRight_eq_div_pow, Nat.pow_mul, show 2 ^ 8 = 256 by rfl]
-      rw [Nat.mod_eq_of_lt fits]
-      generalize (other - address.evaluate state.registers).toNat = byte at offset ⊢
-      obtain ⟨rest, split⟩ : ∃ rest, width.bytes = byte + (rest + 1) := ⟨width.bytes - byte - 1, by omega⟩
-      rw [split, Nat.pow_add, Nat.mod_mul_right_div_self, Nat.pow_succ, Nat.mod_mul_left_mod]
-    · rfl
-  all_goals simp [MachineState.writeOperand64]
+private theorem MachineState.writeOperand_flags (state : MachineState) (operand : Operand)
+    (value : BitVec width.bits) :
+    (state.writeOperand width operand value).carryFlag = state.carryFlag ∧
+      (state.writeOperand width operand value).zeroFlag = state.zeroFlag ∧
+      (state.writeOperand width operand value).signFlag = state.signFlag ∧
+      (state.writeOperand width operand value).overflowFlag = state.overflowFlag := by
+  cases operand <;> simp [MachineState.writeOperand, MachineState.writeRegister, MachineState.writeMemory]
 
 private theorem one {initial : MachineState} (fetched : InstructionAt initial.code address length instruction)
     (location : initial.status = .running address) (choice : ArbitraryValues) :
@@ -127,8 +100,9 @@ theorem Contract.lea (address : BitVec 64) (destination : Operand) (source : Add
             ((source.evaluate s.registers).setWidth width.bits) with
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ _ => ?_
-  simp [stepOp, next, valid, MachineState.writeOperand,
-    MachineState.writeOperand64_setWidth initial destination _ hasWidth]
+  simp only [stepOp, valid, ite_true]
+  rw [hasWidth]
+  rfl
 
 theorem Contract.movzx (address : BitVec 64) (destination : Reg32) (source : Operand)
     (width : Width := source.width.getD .qword)
@@ -142,9 +116,9 @@ theorem Contract.movzx (address : BitVec 64) (destination : Reg32) (source : Ope
   refine Block.of_step fun initial choice _ readable => ?_
   have encoded : (source.width == some .byte || source.width == some .word) = true := by
     rcases valid with rfl | rfl <;> simp [hasWidth]
-  have extended : ((initial.readOperand64 source).setWidth width.bits).setWidth 64 = initial.readOperand64 source := by
-    rcases valid with rfl | rfl <;> cases source <;> simp_all [MachineState.readOperand64]
-  simp [stepOp, encoded, readable, next, MachineState.writeRegister, MachineState.readOperand, extended]
+  simp only [stepOp, encoded, readable, Bool.and_self, ite_true]
+  rw [hasWidth]
+  rfl
 
 theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
     (width : Width := source.width.getD .qword)
@@ -159,10 +133,8 @@ theorem Contract.movsx (address : BitVec 64) (destination source : Operand)
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ readable => ?_
   simp only [stepOp, valid, readable, Bool.and_self, ite_true]
-  rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand]
-  have narrow : target.bits ≤ 64 := by cases target <;> decide
-  rw [← Internal.setWidth_signExtend _ narrow, MachineState.writeOperand64_setWidth initial destination _ hasTarget]
+  rw [hasWidth, hasTarget]
+  rfl
 
 theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destination source : Operand)
     (width : Width := destination.width.getD .qword)
@@ -209,7 +181,7 @@ theorem Contract.binary (address : BitVec 64) (operation : BinaryOp) (destinatio
   simp only [stepOp, MachineState.binary, valid, leftReadable, rightReadable, permitted, Bool.true_and, ite_true]
   rw [hasWidth]
   cases operation <;>
-    simp [MachineState.readOperand, MachineState.writeOperand, BinaryOp.writes, BinaryOp.result, BinaryOp.carry,
+    simp [BinaryOp.writes, BinaryOp.result, BinaryOp.carry,
       BinaryOp.overflow, next, Bool.beq_eq_decide_eq, BitVec.sub_eq_iff_eq_add] <;> rfl
 
 theorem Contract.imul (address : BitVec 64) (destination source : Operand) (immediate : Option Int)
@@ -234,8 +206,7 @@ theorem Contract.imul (address : BitVec 64) (destination source : Operand) (imme
   refine ⟨choice.signFlag, choice.zeroFlag, ?_⟩
   simp only [stepOp, valid, readable, Bool.true_and, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand,
-    MachineState.writeOperand]
+  simp only [Option.getD_some, next]
   cases immediate <;> rfl
 
 private theorem toNat_beq_zero (value : BitVec w) : (value.toNat == 0) = (value == 0) := by
@@ -291,11 +262,10 @@ theorem Contract.div (address : BitVec 64) (source : Operand)
   refine ⟨choice.carryFlag, choice.overflowFlag, choice.signFlag, choice.zeroFlag, ?_⟩
   have encoded : (some width == some .dword || some width == some .qword) = true := by
     rcases valid with rfl | rfl <;> rfl
-  rw [MachineState.readOperand, BitVec.lt_def] at fits
+  rw [BitVec.lt_def] at fits
   simp only [stepOp]
   rw [hasWidth]
-  simp only [Option.getD_some, encoded, readable, fits, decide_true, Bool.and_self, ↓reduceIte, next,
-    MachineState.readOperand]
+  simp only [Option.getD_some, encoded, readable, fits, decide_true, Bool.and_self, ↓reduceIte, next]
 
 theorem Contract.idiv (address : BitVec 64) (source : Operand)
     (width : Width := source.width.getD .qword)
@@ -323,7 +293,6 @@ theorem Contract.idiv (address : BitVec 64) (source : Operand)
   have encoded : (some width == some .dword || some width == some .qword) = true := by
     rcases valid with rfl | rfl <;> rfl
   simp only [stepOp]
-  unfold MachineState.readOperand at fits nonzero ⊢
   rw [hasWidth, ite_eq_left]
   · rfl
   simp only [Option.getD_some, encoded, readable, Bool.and_eq_true, true_and, bne_iff_ne, beq_iff_eq]
@@ -347,8 +316,7 @@ theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
   refine ⟨choice.signFlag, choice.overflowFlag, ?_⟩
   simp only [stepOp, valid, readable, Bool.true_and, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand,
-    MachineState.writeOperand, toNat_beq_zero]
+  simp only [Option.getD_some, next, toNat_beq_zero]
   rfl
 
 theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
@@ -372,8 +340,8 @@ theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
   refine ⟨choice.carryFlag, choice.signFlag, choice.overflowFlag, ?_⟩
   simp only [stepOp, valid, readable, Bool.true_and, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand, toNat_beq_zero]
-  by_cases zero : (initial.readOperand64 source).setWidth width.bits = 0#width.bits <;> simp [zero]
+  simp only [Option.getD_some, next, toNat_beq_zero]
+  by_cases zero : initial.readOperand width source = 0#width.bits <;> simp [zero]
 
 theorem Contract.bt (address : BitVec 64) (base index : Operand)
     (width : Width := base.width.getD .qword)
@@ -389,7 +357,7 @@ theorem Contract.bt (address : BitVec 64) (base index : Operand)
   refine ⟨choice.signFlag, choice.overflowFlag, ?_⟩
   simp only [stepOp, valid, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand]
+  simp only [Option.getD_some, next]
 
 theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
     (width : Width := destination.width.getD .qword)
@@ -413,10 +381,9 @@ theorem Contract.cmpxchg (address : BitVec 64) (destination source : Operand)
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
   simp only [stepOp, valid, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand]
-  by_cases equal : (initial.readOperand64 width.accumulator).setWidth width.bits =
-      (initial.readOperand64 destination).setWidth width.bits
-  · simp [equal, MachineState.writeOperand64_setWidth initial destination _ hasWidth, BitVec.ssubOverflow_eq]
+  simp only [Option.getD_some, next]
+  by_cases equal : initial.readOperand width width.accumulator = initial.readOperand width destination
+  · simp [equal, BitVec.ssubOverflow_eq]
   · simp [equal]
 
 theorem Contract.shift (address : BitVec 64) (operation : ShiftOp) (destination count : Operand)
@@ -447,10 +414,10 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp) (destination 
   refine ⟨choice.carryFlag, choice.overflowFlag, ?_⟩
   simp only [stepOp, valid, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, MachineState.readOperand, MachineState.writeOperand, beq_iff_eq]
-  generalize ((initial.readOperand64 count).setWidth 8).toNat % (if width = .qword then 64 else 32) = amount
+  simp only [Option.getD_some, beq_iff_eq]
+  generalize (initial.readOperand .byte count).toNat % (if width = .qword then 64 else 32) = amount
   by_cases zero : amount = 0
-  · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
+  · cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
   · cases operation <;> simp only [toNat_beq_zero] <;> simp [zero, next]
 
 theorem Contract.rotate (address : BitVec 64) (operation : RotateOp) (destination count : Operand)
@@ -476,11 +443,11 @@ theorem Contract.rotate (address : BitVec 64) (operation : RotateOp) (destinatio
   refine ⟨choice.overflowFlag, ?_⟩
   simp only [stepOp, valid, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, MachineState.readOperand, MachineState.writeOperand, beq_iff_eq]
-  generalize ((initial.readOperand64 count).setWidth 8).toNat % (if width = .qword then 64 else 32) = amount
+  simp only [Option.getD_some, beq_iff_eq]
+  generalize (initial.readOperand .byte count).toNat % (if width = .qword then 64 else 32) = amount
   by_cases zero : amount = 0
-  · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
-  · cases operation <;> simp [zero, next, MachineState.writeOperand64_flags]
+  · cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
+  · cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
 
 theorem Contract.not (address : BitVec 64) (destination : Operand)
     (width : Width := destination.width.getD .qword)
@@ -492,9 +459,9 @@ theorem Contract.not (address : BitVec 64) (destination : Operand)
         t = { s.writeOperand width destination (~~~s.readOperand width destination) with
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
-  have narrow : width.bits ≤ 64 := by cases width <;> decide
-  simp [stepOp, readable, writable, next, MachineState.readOperand, MachineState.writeOperand,
-    ← BitVec.setWidth_not narrow, MachineState.writeOperand64_setWidth initial destination _ hasWidth]
+  simp only [stepOp, readable, writable, Bool.and_self, ite_true]
+  rw [hasWidth]
+  rfl
 
 theorem Contract.neg (address : BitVec 64) (destination : Operand)
     (width : Width := destination.width.getD .qword)
@@ -512,7 +479,7 @@ theorem Contract.neg (address : BitVec 64) (destination : Operand)
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
   simp only [stepOp, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand, MachineState.writeOperand]
+  simp only [Option.getD_some, next]
 
 theorem Contract.setcc (address : BitVec 64) (condition : Condition) (destination : Operand)
     (valid : destination.width = some .byte) : Block (Op.at (.setcc condition destination) address length) {
@@ -522,11 +489,7 @@ theorem Contract.setcc (address : BitVec 64) (condition : Condition) (destinatio
         t = { s.writeOperand .byte destination (if condition.holds s then 1#8 else 0#8) with
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ writable => ?_
-  have narrowed : ((if condition.holds initial then 1 else 0 : BitVec 64).setWidth 8) =
-      if condition.holds initial then 1#8 else 0#8 := by split <;> rfl
-  simp only [stepOp, valid, writable, MachineState.writeOperand, ← narrowed,
-    MachineState.writeOperand64_setWidth initial destination _ valid]
-  simp [next]
+  simp [stepOp, next, valid, writable]
 
 theorem Contract.cmovcc (address : BitVec 64) (condition : Condition) (destination source : Operand)
     (width : Width := destination.width.getD .qword)
@@ -540,10 +503,9 @@ theorem Contract.cmovcc (address : BitVec 64) (condition : Condition) (destinati
         t = { s.writeOperand width destination value with
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ readable => ?_
-  simp only [stepOp, valid, readable, Bool.and_self, ite_true, MachineState.readOperand,
-    MachineState.writeOperand, ← apply_ite (BitVec.setWidth width.bits),
-    MachineState.writeOperand64_setWidth initial destination _ hasWidth]
-  simp [next]
+  simp only [stepOp, valid, readable, Bool.and_self, ite_true]
+  rw [hasWidth]
+  rfl
 
 theorem Contract.inc (address : BitVec 64) (destination : Operand)
     (width : Width := destination.width.getD .qword)
@@ -560,8 +522,7 @@ theorem Contract.inc (address : BitVec 64) (destination : Operand)
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
   simp only [stepOp, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand,
-    MachineState.writeOperand, toNat_beq_zero]
+  simp only [Option.getD_some, next, toNat_beq_zero]
   rfl
 
 theorem Contract.dec (address : BitVec 64) (destination : Operand)
@@ -579,8 +540,7 @@ theorem Contract.dec (address : BitVec 64) (destination : Operand)
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
   simp only [stepOp, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, MachineState.readOperand,
-    MachineState.writeOperand, toNat_beq_zero]
+  simp only [Option.getD_some, next, toNat_beq_zero]
   rfl
 
 theorem Contract.nop (address : BitVec 64) : Block (Op.at .nop address length) {
@@ -597,7 +557,7 @@ theorem Contract.jmp (address : BitVec 64) (target : Operand) (valid : target.wi
       changes _ _ := .all
       ensures s t := t = { s with status := .running (s.readOperand .qword target) } } := by
   refine Block.of_step fun initial choice _ readable => ?_
-  simp [stepOp, valid, readable, MachineState.readOperand]
+  simp [stepOp, valid, readable]
 
 theorem Contract.jcc (address : BitVec 64) (condition : Condition) (target : BitVec 64) :
     Block (Op.at (.jcc condition target) address length) {
@@ -619,7 +579,7 @@ theorem Contract.push (address : BitVec 64) (source : Operand) (valid : source.w
             .rsp (s.registers .rsp - 8#64) with status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
   simp only [stepOp, valid, readable, writable, beq_self_eq_true, Bool.and_self, ite_true]
-  simp [next, MachineState.writeRegister, MachineState.writeMemory, MachineState.readOperand]
+  simp [next, MachineState.writeRegister, MachineState.writeMemory]
 
 theorem Contract.pop (address : BitVec 64) (destination : Reg) : Block (Op.at (.pop destination) address length) {
       requires s := permits s.kernel Access.readable (s.registers .rsp) 8 = true
@@ -643,7 +603,7 @@ theorem Contract.call (address : BitVec 64) (target : Operand) (valid : target.w
             (address + BitVec.ofNat 64 length)).writeRegister .rsp (s.registers .rsp - 8#64) with
           status := .running (s.readOperand .qword target) } } := by
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
-  simp [stepOp, valid, readable, writable, MachineState.readOperand]
+  simp [stepOp, valid, readable, writable]
 
 theorem Contract.ret (address : BitVec 64) : Block (Op.at .ret address length) {
       requires s := permits s.kernel Access.readable (s.registers .rsp) 8 = true
@@ -1085,8 +1045,9 @@ theorem Contract.mov (address : BitVec 64) (destination source : Operand)
         t = { s.writeOperand width destination (s.readOperand width source) with
           status := .running (address + BitVec.ofNat 64 length) } } := by
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
-  simp [stepOp, next, valid, readable, writable, MachineState.readOperand, MachineState.writeOperand,
-    MachineState.writeOperand64_setWidth initial destination _ hasWidth]
+  simp only [stepOp, valid, readable, writable, Bool.and_self, ite_true]
+  rw [hasWidth]
+  rfl
 
 theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 19#64)

@@ -121,33 +121,25 @@ def MachineState.writeMemory (state : MachineState) (address : BitVec 64) (width
     (value : BitVec n) : MachineState :=
   { state with memory := state.memory.storeBytes address width.bytes (littleEndianAt value address) }
 
-@[irreducible] private def MachineState.readOperand64 (state : MachineState) : Operand → BitVec 64
-  | .reg8 register => ((state.registers register.parent >>> register.offset).setWidth 8).setWidth 64
-  | .reg16 register => ((state.registers register.parent).setWidth 16).setWidth 64
-  | .reg32 register => ((state.registers register.parent).setWidth 32).setWidth 64
-  | .reg64 register => state.registers register
-  | .memory width address => (readLittleEndian state.memory (address.evaluate state.registers) width.bytes).setWidth 64
-  | .immediate value => BitVec.ofInt 64 value
-
-@[irreducible] private def MachineState.writeOperand64 (state : MachineState) (operand : Operand) (value : BitVec 64) : MachineState :=
-  match operand with
-  | .reg8 register => state.writeRegister register.parent
-      ((state.registers register.parent &&& ~~~(255#64 <<< register.offset)) |||
-        ((value.setWidth 8).setWidth 64 <<< register.offset))
-  | .reg16 register => state.writeRegister register.parent
-      ((state.registers register.parent &&& ~~~(65535#64)) ||| ((value.setWidth 16).setWidth 64))
-  | .reg32 register => state.writeRegister register.parent ((value.setWidth 32).setWidth 64)
-  | .reg64 register => state.writeRegister register value
-  | .memory width address => state.writeMemory (address.evaluate state.registers) width value
-  | .immediate _ => state
-
-@[no_expose, irreducible] def MachineState.readOperand (state : MachineState) (width : Width) (operand : Operand) :
-    BitVec width.bits :=
-  (state.readOperand64 operand).setWidth width.bits
+@[no_expose, irreducible] def MachineState.readOperand (state : MachineState) (width : Width) : Operand → BitVec width.bits
+  | .reg8 register => (state.registers register.parent >>> register.offset).setWidth width.bits
+  | .reg16 register => (state.registers register.parent).setWidth width.bits
+  | .reg32 register => (state.registers register.parent).setWidth width.bits
+  | .reg64 register => (state.registers register).setWidth width.bits
+  | .memory size address => (readLittleEndian state.memory (address.evaluate state.registers) size.bytes).setWidth width.bits
+  | .immediate value => BitVec.ofInt width.bits value
 
 @[no_expose, irreducible] def MachineState.writeOperand (state : MachineState) (width : Width) (operand : Operand)
     (value : BitVec width.bits) : MachineState :=
-  state.writeOperand64 operand (value.setWidth 64)
+  match operand with
+  | .reg8 register => state.writeRegister register.parent
+      ((state.registers register.parent &&& ~~~(255#64 <<< register.offset)) ||| value.setWidth 64 <<< register.offset)
+  | .reg16 register => state.writeRegister register.parent
+      ((state.registers register.parent &&& ~~~(65535#64)) ||| value.setWidth 64)
+  | .reg32 register => state.writeRegister register.parent (value.setWidth 64)
+  | .reg64 register => state.writeRegister register (value.setWidth 64)
+  | .memory size address => state.writeMemory (address.evaluate state.registers) size value
+  | .immediate _ => state
 
 @[irreducible] def MachineState.canRead (state : MachineState) : Operand → Bool
   | .memory width address => permits state.kernel Access.readable (address.evaluate state.registers) width.bytes
@@ -192,10 +184,10 @@ private def MachineState.binary (state : MachineState) (operation : BinaryOp) (d
   if validBinary operation destination source && state.canRead destination && state.canRead source &&
       (!operation.writes || state.canWrite destination) then
     let width := destination.width.getD .qword
-    let left := (state.readOperand64 destination).setWidth width.bits
-    let right := (state.readOperand64 source).setWidth width.bits
+    let left := state.readOperand width destination
+    let right := state.readOperand width source
     let result := operation.result left right state.carryFlag
-    let updated := if operation.writes then state.writeOperand64 destination (result.setWidth 64) else state
+    let updated := if operation.writes then state.writeOperand width destination result else state
     next nextAddress { updated with
       zeroFlag := result == 0
       signFlag := result.msb
@@ -263,14 +255,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   | .shift operation destination count =>
     if validShift destination count then
       let width := destination.width.getD .qword
-      let count := ((state.readOperand64 count).setWidth 8).toNat % if width == .qword then 64 else 32
-      let value := (state.readOperand64 destination).setWidth width.bits
+      let count := (state.readOperand .byte count).toNat % if width == .qword then 64 else 32
+      let value := state.readOperand width destination
       let result : BitVec width.bits := match operation with
         | .shl => BitVec.shiftLeft value count
         | .shr => BitVec.ushiftRight value count
         | .sar => value.sshiftRight count
       -- Even a zero-count r32 shift clears the upper half of its parent register.
-      let updated := state.writeOperand64 destination (result.setWidth 64)
+      let updated := state.writeOperand width destination result
       if count == 0 then next nextAddress updated else
         next nextAddress { updated with
           -- For counts at least as large as the width, only SAR has a defined carry.
@@ -287,12 +279,12 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   | .rotate operation destination count =>
     if validShift destination count then
       let width := destination.width.getD .qword
-      let count := ((state.readOperand64 count).setWidth 8).toNat % if width == .qword then 64 else 32
-      let value := (state.readOperand64 destination).setWidth width.bits
+      let count := (state.readOperand .byte count).toNat % if width == .qword then 64 else 32
+      let value := state.readOperand width destination
       let result : BitVec width.bits := match operation with
         | .rol => value.rotateLeft count
         | .ror => value.rotateRight count
-      let updated := state.writeOperand64 destination (result.setWidth 64)
+      let updated := state.writeOperand width destination result
       if count == 0 then next nextAddress updated else
         let carry := match operation with | .rol => result.getLsbD 0 | .ror => result.msb
         next nextAddress { updated with
@@ -303,14 +295,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else { state with status := .fault }
   | .imul destination source immediate =>
     if validImul destination source immediate && state.canRead source then
-      let width := (destination.width.getD .qword).bits
-      let sourceValue := (state.readOperand64 source).setWidth width
+      let width := destination.width.getD .qword
+      let sourceValue := state.readOperand width source
       let multiplier := match immediate with
-        | none => (state.readOperand64 destination).setWidth width
-        | some value => BitVec.ofInt width value
+        | none => state.readOperand width destination
+        | some value => BitVec.ofInt width.bits value
       let product := sourceValue.toInt * multiplier.toInt
       let result := sourceValue * multiplier
-      next nextAddress { state.writeOperand64 destination (result.setWidth 64) with
+      next nextAddress { state.writeOperand width destination result with
         carryFlag := result.toInt != product
         overflowFlag := result.toInt != product
         signFlag := choice.signFlag
@@ -330,12 +322,12 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   | .cqo => next nextAddress (state.writeRegister .rdx ((state.registers .rax).sshiftRight 63))
   -- The quotient fits exactly when the high half is below the divisor. This also rules out division by zero.
   | .div source =>
-    let width := (source.width.getD .qword).bits
-    let high := ((state.registers .rdx).setWidth width).toNat
-    let divisor := ((state.readOperand64 source).setWidth width).toNat
+    let width := source.width.getD .qword
+    let high := ((state.registers .rdx).setWidth width.bits).toNat
+    let divisor := (state.readOperand width source).toNat
     if (source.width == some .dword || source.width == some .qword) && state.canRead source &&
         high < divisor then
-      let dividend := high * 2^width + ((state.registers .rax).setWidth width).toNat
+      let dividend := high * 2^width.bits + ((state.registers .rax).setWidth width.bits).toNat
       next nextAddress { (state.writeRegister .rax (BitVec.ofNat 64 (dividend / divisor))).writeRegister .rdx
           (BitVec.ofNat 64 (dividend % divisor)) with
         carryFlag := choice.carryFlag
@@ -344,16 +336,16 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         zeroFlag := choice.zeroFlag }
     else { state with status := .fault }
   | .idiv source =>
-    let width := (source.width.getD .qword).bits
-    let high := (state.registers .rdx).setWidth width
-    let low := (state.registers .rax).setWidth width
+    let width := source.width.getD .qword
+    let high := (state.registers .rdx).setWidth width.bits
+    let low := (state.registers .rax).setWidth width.bits
     let dividend := (high.append low).toInt
-    let divisor := ((state.readOperand64 source).setWidth width).toInt
+    let divisor := (state.readOperand width source).toInt
     let quotient := dividend.tdiv divisor
-    let result := BitVec.ofInt width quotient
+    let result := BitVec.ofInt width.bits quotient
     if (source.width == some .dword || source.width == some .qword) && state.canRead source &&
         divisor != 0 && result.toInt == quotient then
-      let remainder := BitVec.ofInt width (dividend.tmod divisor)
+      let remainder := BitVec.ofInt width.bits (dividend.tmod divisor)
       next nextAddress { (state.writeRegister .rax (result.setWidth 64)).writeRegister .rdx
           (remainder.setWidth 64) with
         carryFlag := choice.carryFlag
@@ -363,10 +355,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else { state with status := .fault }
   | .tzcnt destination source =>
     if validConditionalMove destination source && state.canRead source then
-      let width := (destination.width.getD .qword).bits
-      let value := (state.readOperand64 source).setWidth width
+      let width := destination.width.getD .qword
+      let value := state.readOperand width source
       let result := value.ctz
-      next nextAddress { state.writeOperand64 destination (result.setWidth 64) with
+      next nextAddress { state.writeOperand width destination result with
         carryFlag := value.toNat == 0
         zeroFlag := result.toNat == 0
         signFlag := choice.signFlag
@@ -375,10 +367,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   -- Follow AMD for BSR on zero. Even a 32-bit destination keeps all 64 bits.
   | .bsr destination source =>
     if validConditionalMove destination source && state.canRead source then
-      let width := (destination.width.getD .qword).bits
-      let value := (state.readOperand64 source).setWidth width
+      let width := destination.width.getD .qword
+      let value := state.readOperand width source
       let updated := if value.toNat == 0 then state
-        else state.writeOperand64 destination ((BitVec.ofNat width (width - 1 - value.clz.toNat)).setWidth 64)
+        else state.writeOperand width destination (BitVec.ofNat width.bits (width.bits - 1 - value.clz.toNat))
       next nextAddress { updated with
         zeroFlag := value.toNat == 0
         carryFlag := choice.carryFlag
@@ -387,10 +379,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else { state with status := .fault }
   | .bt base index =>
     if validBt base index then
-      let width := (base.width.getD .qword).bits
-      let value := (state.readOperand64 base).setWidth width
+      let width := base.width.getD .qword
+      let value := state.readOperand width base
       next nextAddress { state with
-        carryFlag := value.getLsbD (((state.readOperand64 index).setWidth width).toNat % width)
+        carryFlag := value.getLsbD ((state.readOperand width index).toNat % width.bits)
         signFlag := choice.signFlag
         overflowFlag := choice.overflowFlag }
     else { state with status := .fault }
@@ -398,10 +390,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
   | .cmpxchg destination source =>
     if validCmpxchg destination source && state.canRead destination && state.canWrite destination then
       let width := destination.width.getD .qword
-      let accumulator := (state.readOperand64 width.accumulator).setWidth width.bits
-      let value := (state.readOperand64 destination).setWidth width.bits
-      let updated := if accumulator == value then state.writeOperand64 destination (state.readOperand64 source)
-        else state.writeOperand64 width.accumulator (value.setWidth 64)
+      let accumulator := state.readOperand width width.accumulator
+      let value := state.readOperand width destination
+      let updated := if accumulator == value then state.writeOperand width destination (state.readOperand width source)
+        else state.writeOperand width width.accumulator value
       next nextAddress { updated with
         zeroFlag := accumulator == value
         carryFlag := accumulator < value
@@ -409,73 +401,79 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         signFlag := (accumulator - value).msb }
     else { state with status := .fault }
   | .lea destination address =>
-    if validLea destination then next nextAddress (state.writeOperand64 destination (address.evaluate state.registers))
+    if validLea destination then
+      let width := destination.width.getD .qword
+      next nextAddress (state.writeOperand width destination ((address.evaluate state.registers).setWidth width.bits))
     else { state with status := .fault }
   | .movzx destination source =>
     if (source.width == some .byte || source.width == some .word) && state.canRead source then
-      next nextAddress (state.writeRegister destination.parent (state.readOperand64 source))
+      next nextAddress (state.writeRegister destination.parent ((state.readOperand (source.width.getD .qword) source).setWidth 64))
     else { state with status := .fault }
   | .movsx destination source =>
     if validMovsx destination source && state.canRead source then
-      let width := (source.width.getD .qword).bits
-      next nextAddress (state.writeOperand64 destination (((state.readOperand64 source).setWidth width).signExtend 64))
+      let width := source.width.getD .qword
+      let target := destination.width.getD .qword
+      next nextAddress (state.writeOperand target destination ((state.readOperand width source).signExtend target.bits))
     else { state with status := .fault }
   | .mov destination source =>
     if validMove destination source && state.canRead source && state.canWrite destination then
-      next nextAddress (state.writeOperand64 destination (state.readOperand64 source))
+      let width := destination.width.getD .qword
+      next nextAddress (state.writeOperand width destination (state.readOperand width source))
     else { state with status := .fault }
   | .not destination =>
     if state.canRead destination && state.canWrite destination then
-      next nextAddress (state.writeOperand64 destination (~~~(state.readOperand64 destination)))
+      let width := destination.width.getD .qword
+      next nextAddress (state.writeOperand width destination (~~~state.readOperand width destination))
     else { state with status := .fault }
   | .neg destination =>
     if state.canRead destination && state.canWrite destination then
       let width := destination.width.getD .qword
-      let value := (state.readOperand64 destination).setWidth width.bits
+      let value := state.readOperand width destination
       let result := 0#width.bits - value
-      next nextAddress { state.writeOperand64 destination (result.setWidth 64) with
+      next nextAddress { state.writeOperand width destination result with
         zeroFlag := result == 0#width.bits, signFlag := result.msb, carryFlag := 0#width.bits < value,
         overflowFlag := (0#width.bits).ssubOverflow value }
     else { state with status := .fault }
   | .inc destination =>
     if state.canRead destination && state.canWrite destination then
-      let width := (destination.width.getD .qword).bits
-      let value := (state.readOperand64 destination).setWidth width
-      let result := value + 1#width
-      next nextAddress { state.writeOperand64 destination (result.setWidth 64) with
-        zeroFlag := result.toNat == 0, signFlag := result.msb, overflowFlag := value.saddOverflow 1#width }
+      let width := destination.width.getD .qword
+      let value := state.readOperand width destination
+      let result := value + 1#width.bits
+      next nextAddress { state.writeOperand width destination result with
+        zeroFlag := result.toNat == 0, signFlag := result.msb, overflowFlag := value.saddOverflow 1#width.bits }
     else { state with status := .fault }
   | .dec destination =>
     if state.canRead destination && state.canWrite destination then
-      let width := (destination.width.getD .qword).bits
-      let value := (state.readOperand64 destination).setWidth width
-      let result := value - 1#width
-      next nextAddress { state.writeOperand64 destination (result.setWidth 64) with
-        zeroFlag := result.toNat == 0, signFlag := result.msb, overflowFlag := value.ssubOverflow 1#width }
+      let width := destination.width.getD .qword
+      let value := state.readOperand width destination
+      let result := value - 1#width.bits
+      next nextAddress { state.writeOperand width destination result with
+        zeroFlag := result.toNat == 0, signFlag := result.msb, overflowFlag := value.ssubOverflow 1#width.bits }
     else { state with status := .fault }
   | .jmp target =>
     if target.width.getD .qword == .qword && state.canRead target then
-      { state with status := .running (state.readOperand64 target) }
+      { state with status := .running (state.readOperand .qword target) }
     else { state with status := .fault }
   | .jcc condition target =>
     if condition.holds state then { state with status := .running target } else next nextAddress state
   | .setcc condition destination =>
     if destination.width == some .byte && state.canWrite destination then
-      next nextAddress (state.writeOperand64 destination (if condition.holds state then 1 else 0))
+      next nextAddress (state.writeOperand .byte destination (if condition.holds state then 1 else 0))
     else { state with status := .fault }
   | .cmovcc condition destination source =>
     -- Memory sources are read even when the condition is false. Writing the old
     -- destination through its operand also clears the upper half of r32.
     if validConditionalMove destination source && state.canRead source then
-      let value := if condition.holds state then state.readOperand64 source else state.readOperand64 destination
-      next nextAddress (state.writeOperand64 destination value)
+      let width := destination.width.getD .qword
+      let value := if condition.holds state then state.readOperand width source else state.readOperand width destination
+      next nextAddress (state.writeOperand width destination value)
     else { state with status := .fault }
   | .push source =>
     let pointer := state.registers .rsp - 8#64
     if source.width.getD .qword == .qword && state.canRead source &&
         permits state.kernel Access.writable pointer 8 then
       -- PUSH RSP stores the original pointer.
-      next nextAddress ((state.writeMemory pointer .qword (state.readOperand64 source)).writeRegister .rsp pointer)
+      next nextAddress ((state.writeMemory pointer .qword (state.readOperand .qword source)).writeRegister .rsp pointer)
     else { state with status := .fault }
   | .pop destination =>
     let address := state.registers .rsp
@@ -491,7 +489,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       if permits state.kernel Access.writable pointer 8 then
         -- CALL [rsp-8] reads the target before the push overwrites it.
         { (state.writeMemory pointer .qword nextAddress).writeRegister .rsp pointer with
-          status := .running (state.readOperand64 target) }
+          status := .running (state.readOperand .qword target) }
       else { state with status := .fault }
     else { state with status := .fault }
   | .ret =>
