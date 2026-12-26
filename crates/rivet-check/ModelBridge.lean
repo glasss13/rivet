@@ -264,7 +264,7 @@ def evaluate (request : Request) (input : IO.FS.Stream) : IO Outcome := do
       if fd < 3#32 then
         let mode : AccessMode := if fd = 0#32 then .readOnly
           else if fd = 1#32 && request.inputs.pipeStdout then .writeOnly else .readWrite
-        some ⟨fd.toNat, 0, mode⟩
+        some ⟨fd.toNat, 0, mode, false⟩
       else none
     name_lt := by
       intro path id h

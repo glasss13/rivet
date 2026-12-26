@@ -55,7 +55,8 @@ def openForOutput (flags : BitVec 32) : Bool :=
   let O_CREAT := 0x40#32
   let O_TRUNC := 0x200#32
   let O_LARGEFILE := 0x8000#32
-  (flags &&& ~~~O_LARGEFILE) == (O_WRONLY ||| O_CREAT ||| O_TRUNC)
+  let mode := flags &&& ~~~O_LARGEFILE
+  mode == (O_WRONLY ||| O_CREAT ||| O_TRUNC) || mode == (O_WRONLY ||| O_CREAT ||| appendFlag)
 
 def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 64) (bytes : Memory) : Bool :=
   match fs.descriptors fd with
@@ -730,7 +731,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
               choice.returned < 0x80000000#64 ∧ state.files.descriptors fd = none ∧
               ∀ i < fd.toNat, state.files.descriptors (BitVec.ofNat 32 i) ≠ none then
             { finish choice.returned with
-              files := if openForOutput flags then state.files.openOutput fd path else state.files.openFile fd path }
+              files := if openForOutput flags then
+                state.files.openOutput fd path ((flags &&& appendFlag) != 0#32)
+                else state.files.openFile fd path }
           else finish choice.error
       else { state with status := .fault }
     else if state.registers .rax == 5#64 then
@@ -769,7 +772,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           (count == 0 || state.files.isPipe descriptor || state.files.isPipe target) ∧
           state.files.readReady descriptor count ∧ state.files.writeReady target count (splice := true) then
         let unread := state.files.unread descriptor
-        if (count == 0 || (state.files.readable descriptor && state.files.writable target)) &&
+        if count != 0 && state.files.readable descriptor && state.files.writable target && state.files.appending target then
+          finish (-22#64)
+        else if (count == 0 || (state.files.readable descriptor && state.files.writable target)) &&
             readCount unread.length count choice.returned then
           let n := choice.returned.toNat
           { finish choice.returned with files := (state.files.consume descriptor n).put target (unread.take n) }
@@ -781,7 +786,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       if state.registers .rsi = 0#64 ∧ state.registers .r10 = 0#64 ∧ (state.registers .r9).setWidth 32 = 0#32 ∧
           state.files.distinctRegular descriptor target then
         let unread := state.files.unread descriptor
-        if state.files.readable descriptor && state.files.writable target &&
+        if state.files.appending target then finish ebadf
+        else if state.files.readable descriptor && state.files.writable target &&
             readCount unread.length count choice.returned 0x7fffffffffffffff#64 then
           let n := choice.returned.toNat
           { finish choice.returned with files := (state.files.consume descriptor n).put target (unread.take n) }

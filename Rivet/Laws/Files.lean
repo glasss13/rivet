@@ -23,8 +23,8 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
 
 attribute [rivet] syscallError List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
-  FileSystem.isPipe FileSystem.isRegular File.isRegular File.truncate FileSystem.openId openForOutput
-  FileSystem.readable FileSystem.writable FileSystem.seeks FileSystem.matchesFcntl FileSystem.matchesStat
+  FileSystem.isPipe FileSystem.isRegular File.isRegular File.truncate FileSystem.openId openForOutput appendFlag
+  FileSystem.readable FileSystem.writable FileSystem.appending FileSystem.seeks FileSystem.matchesFcntl FileSystem.matchesStat
   Option.getD_some Option.getD_none Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 
@@ -69,6 +69,10 @@ attribute [rivet low] FileSystem.distinctRegular.eq_def FileSystem.readReady.eq_
       congr 1 <;> funext i <;> split <;> simp_all
 
 @[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := rfl
+
+@[rivet] theorem Internal.put_end (bytes out : List (Fin 256)) :
+    (File.regular bytes).put bytes.length out = .regular (bytes ++ out) := by
+  cases out <;> simp [File.put, List.drop_eq_nil_of_le]
 
 @[rivet] theorem File.put_put (f : File) (p : Nat) (a b : List (Fin 256)) :
     (f.put p a).put (p + a.length) b = f.put p (a ++ b) := by
@@ -120,7 +124,7 @@ theorem fields {a b : FileSystem} (h : a = b) :
   fields (FileSystem.setDescriptor.eq_def fs fd entry ok)
 @[rivet] abbrev close := fields (FileSystem.close.eq_def fs fd)
 @[rivet] abbrev openFile := fields (FileSystem.openFile.eq_def fs fd bytes)
-@[rivet] abbrev openOutput := fields (FileSystem.openOutput.eq_def fs fd bytes)
+@[rivet] abbrev openOutput (append : Bool) := fields (FileSystem.openOutput.eq_def fs fd bytes append)
 @[rivet] abbrev setPosition := fields (FileSystem.setPosition.eq_def fs fd n)
 @[rivet] abbrev setFile (id : FileId) (file : File) := fields (FileSystem.setFile.eq_def fs id file)
 @[rivet] abbrev newPipe (r w : BitVec 32) := fields (FileSystem.newPipe.eq_def fs r w)
