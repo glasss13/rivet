@@ -1,6 +1,6 @@
 use crate::{
     Request, evaluate,
-    native::{self, Access, Action, Mapping, Status, TracedChild},
+    native::{self, Access, Action, Mapping, Snapshot, Status, TracedChild},
 };
 use anyhow::{Context, Result, ensure};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
@@ -467,7 +467,7 @@ pub fn check(
     };
     let mut stopped_syscall: Option<(usize, u64, u64)> = None;
     let mut step_index = 0usize;
-    let (native, maps) = child.trace(&mappings, max_steps, |snapshot| {
+    let next = |snapshot: &Snapshot| {
         step_index += 1;
         let Status::Running { address } = snapshot.status else {
             return Ok(Action::Stop);
@@ -508,21 +508,17 @@ pub fn check(
             }
         }
         Ok(Action::Step)
+    };
+    let request = Request {
+        mappings: &mappings,
+        start_break,
+        tid: child.pid.as_raw() as u64,
+        inputs,
+    };
+    let (steps, status, outcome) = evaluate(model, &request, |output| {
+        child.trace(&mappings, max_steps, output, next)
     })?;
-    let tid = child.pid.as_raw() as u64;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(
-        model,
-        &Request {
-            mappings: &mappings,
-            start_break,
-            tid,
-            start: &native[0],
-            steps: &native[1..],
-            maps: &maps,
-            inputs,
-        },
-    )?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
@@ -564,8 +560,7 @@ pub fn check(
                 }
             }
         }
-        let steps = native.len() - 1;
-        return Ok(match native[steps].status {
+        return Ok(match status {
             Status::Running { .. } => Err(format!(
                 "INCOMPLETE: Starts holds; {steps} steps agree (--max-steps {max_steps})"
             )),
@@ -576,15 +571,15 @@ pub fn check(
     };
 
     let step = mismatch.step;
-    let [rax, ..] = native[step - 1].registers;
-    let Status::Running { address } = native[step - 1].status else {
+    let [rax, ..] = mismatch.before.registers;
+    let Status::Running { address } = mismatch.before.status else {
         unreachable!("tracing stops at the first state that is not running")
     };
     let instruction = exec_bytes(address)
         .map(|bytes| Decoder::with_ip(64, bytes, address, DecoderOptions::NONE).decode());
-    let alone = mismatch.model.status == Status::Fault && native[step].status != Status::Fault;
+    let alone = mismatch.model.status == Status::Fault && mismatch.observed.status != Status::Fault;
     let (linux, model) = (
-        serde_json::to_value(&native[step])?,
+        serde_json::to_value(&mismatch.observed)?,
         serde_json::to_value(&mismatch.model)?,
     );
     let mut differences: String = linux

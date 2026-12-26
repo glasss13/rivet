@@ -1,5 +1,6 @@
 module
 public import Rivet
+import all Rivet.Interpreter.Machine
 public import Lean.Data.Json
 meta import Lean.Elab.Deriving.FromToJson
 
@@ -80,14 +81,13 @@ structure Request where
   mappings : Array Mapping
   startBreak : BitVec 64
   tid : BitVec 64
-  start : Snapshot
-  steps : Array Snapshot
-  maps : Array (Nat × Array Mapping)
   inputs : Inputs
   deriving FromJson
 
 structure Mismatch where
   step : Nat
+  before : Snapshot
+  observed : Snapshot
   model : Snapshot
   decoded : Bool
   memory : Option Nat := none
@@ -136,21 +136,69 @@ def machine (mappings : Array Mapping) (breakStart programBreak tid : BitVec 64)
   files
   status := observed.status.toExecution
 
--- Materialize writable bytes after each step to catch stray writes and bound the chain of memory updates.
-def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array (Nat × Nat) := Id.run do
-  let mut settled := #[]
+def destination (s : MachineState) (w : Width) : Operand → Nat × Nat
+  | .memory addr => ((addr.evaluate s.registers).toNat, w.bytes)
+  | _ => (0, 0)
+
+def writeRange (s : MachineState) : Op → Nat × Nat
+  | .storeXmm _ addr _ => ((addr.evaluate s.registers).toNat, Internal.xmmBytes)
+  | .binary _ w d _ | .shift _ w d _ | .rotate _ w d _ | .cmpxchg w d _ | .mov w d _
+  | .not w d | .neg w d | .inc w d | .dec w d => destination s w d
+  | .setcc _ d => destination s .byte d
+  | .push _ | .call _ => ((s.registers .rsp - 8#64).toNat, 8)
+  | .movs w _ | .stos w _ => ((s.registers .rdi).toNat, w.bytes)
+  | .syscall => (0, 2^64)
+  | _ => (0, 0)
+
+private theorem outsideOperand {s : MachineState} {w : Width} {d : Operand} {a : BitVec 64}
+    (v : BitVec w.bits)
+    (h : ¬((destination s w d).1 ≤ a.toNat ∧ a.toNat < (destination s w d).1 + (destination s w d).2)) :
+    (s.writeOperand w d v).memory a = s.memory a := by
+  unfold MachineState.writeOperand
+  cases d <;> first | rfl | skip
+  simp only [destination] at h
+  simp only [MachineState.writeMemory, Memory.storeBytes]
+  exact ite_eq_right h
+
+private theorem iteMem {p : Prop} [Decidable p] {t u s : MachineState} {a : BitVec 64}
+    (ht : t.memory a = s.memory a) (hu : u.memory a = s.memory a) :
+    (if p then t else u).memory a = s.memory a := by split <;> assumption
+
+private theorem outsideRange (s : MachineState) (op : Op) (pc a : BitVec 64) (c : ArbitraryValues)
+    (h : ¬((writeRange s op).1 ≤ a.toNat ∧ a.toNat < (writeRange s op).1 + (writeRange s op).2)) :
+    (stepOp op pc s c).memory a = s.memory a := by
+  cases op
+  case syscall =>
+    simp only [writeRange, Nat.zero_add] at h
+    exact (h ⟨Nat.zero_le _, a.isLt⟩).elim
+  all_goals dsimp only [writeRange] at h
+  all_goals simp only [stepOp, MachineState.binary, next, MachineState.writeRegister, MachineState.writeMemory]
+  all_goals repeat' first
+    | apply iteMem
+    | with_reducible rfl
+    | exact outsideOperand _ h
+    | exact ite_eq_right h
+    | exact outsideOperand (d := .register _) _ (by simp [destination])
+    | split
+
+def changedBytes (mappings : Array Mapping) (memory : Memory) (range : Nat × Nat) :
+    Array (Nat × Nat) := Id.run do
+  let (base, length) := range
+  if length == 0 then return #[]
   let mut writes := #[]
-  for mapping in mappings do
-    let mut bytes := mapping.bytes
-    if mapping.access == .readWrite then
-      for offset in [:bytes.size] do
-        -- `BitVec.ofNat 64` would compute `2^64` afresh for each byte.
-        let byte := (memory (UInt64.ofNat (mapping.base + offset)).toBitVec).val.toUInt8
-        if byte != bytes[offset]! then
-          writes := writes.push (mapping.base + offset, byte.toNat)
-          bytes := bytes.set! offset byte
-    settled := settled.push { mapping with bytes }
-  return (settled, writes)
+  for m in mappings do
+    if m.access == .readWrite then
+      for addr in [max base m.base : min (base + length) (m.base + m.bytes.size)] do
+        let byte := (memory (UInt64.ofNat addr).toBitVec).val.toUInt8
+        if byte != m.bytes[addr - m.base]! then writes := writes.push (addr, byte.toNat)
+  return writes
+
+def applyWrites (mappings : Array Mapping) (writes : Array (Nat × Nat)) : Array Mapping := Id.run do
+  let mut result := mappings
+  for (addr, byte) in writes do
+    if let some i := result.findIdx? (fun m => m.holds (UInt64.ofNat addr).toBitVec) then
+      result := result.modify i fun m => { m with bytes := m.bytes.set! (addr - m.base) byte.toUInt8 }
+  return result
 
 def differs (before after : Array Mapping) (state : MachineState) : Option Nat := Id.run do
   for m in after do
@@ -172,7 +220,36 @@ def differs (before after : Array Mapping) (state : MachineState) : Option Nat :
         return some address
   return none
 
-def evaluate (request : Request) : Outcome := Id.run do
+def checkStep (current : MachineState) (mappings : Array Mapping) (observed : Snapshot)
+    (remap : Option (Array Mapping)) (before : Snapshot) (index : Nat) : Except Mismatch (BitVec 64 × FileSystem) := do
+  -- A jump outside executable memory is a real fault, but an instruction Rivet cannot decode is not.
+  let (decoded, range) := match current.status with
+    | .running address => match current.code.fetch address with
+      | some (_, op) => (true, writeRange current op)
+      | none => ((current.code address).isNone, (0, 0))
+    | _ => (true, (0, 0))
+  -- Linux's values stand in for what the instruction leaves undefined.
+  let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
+  let bytes (address : BitVec 64) := match observed.writes.find? (·.1 == address.toNat) with
+    | some (_, byte) => Fin.ofNat 256 byte
+    | none => current.memory address
+  let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.carryFlag,
+    observed.overflowFlag, linux .rcx, linux .r11, linux .rax,
+    if failed : syscallError (linux .rax) = true then ⟨linux .rax, failed⟩ else ⟨-5#64, by decide⟩, bytes, false⟩
+  let (writes, memory) := match remap with
+    | some after => (#[], differs mappings after next)
+    | none => (changedBytes mappings next.memory range, none)
+  let model := snapshot next writes
+  if !decoded || model != observed || memory.isSome then
+    throw { step := index, before, observed, model, decoded, memory }
+  return (next.kernel.programBreak, next.files)
+
+def readJson [FromJson α] (line : String) : IO α := do
+  match Json.parse line >>= fromJson? with
+  | .ok value => return value
+  | .error message => throw (IO.userError s!"invalid model request: {message}")
+
+def evaluate (request : Request) (input : IO.FS.Stream) : IO Outcome := do
   let mut mappings := request.mappings
   let bytes (data : ByteArray) := data.toList.map fun byte => Fin.ofNat 256 byte.toNat
   let named := request.inputs.named.filterMap fun (name, data) => data.map fun d => (bytes name, bytes d)
@@ -202,40 +279,35 @@ def evaluate (request : Request) : Outcome := Id.run do
         rw [Array.size_append]
         exact Nat.lt_of_lt_of_le (show fd.toNat < 3 from lt) (Nat.le_add_right stdio.size _)
       · contradiction }
-  let mut current := machine mappings request.startBreak request.startBreak request.tid request.start files
+  let mut previous : Snapshot ← readJson (← input.getLine)
+  let mut programBreak := request.startBreak
+  let mut files := files
   let mut mismatch := none
-  for observed in request.steps, index in [1:request.steps.size + 1] do
-    -- A jump outside executable memory is a real fault, but an instruction Rivet cannot decode is not.
-    let decoded := match current.status with
-      | .running address => (current.code address).isNone || (current.code.fetch address).isSome
-      | _ => true
-    -- Linux's values stand in for what the instruction leaves undefined.
-    let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
-    let bytes (address : BitVec 64) := match observed.writes.find? (·.1 == address.toNat) with
-      | some (_, byte) => Fin.ofNat 256 byte
-      | none => current.memory address
-    let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.carryFlag,
-      observed.overflowFlag, linux .rcx, linux .r11, linux .rax,
-      if failed : syscallError (linux .rax) = true then ⟨linux .rax, failed⟩ else ⟨-5#64, by decide⟩, bytes, false⟩
-    let (settled, writes, memory) := match request.maps.find? (·.1 == index) with
-      | some (_, after) => (after, #[], differs mappings after next)
-      | none =>
-        let (settled, writes) := settle mappings next.memory
-        (settled, writes, none)
-    let model := snapshot next writes
-    if !decoded || model != observed || memory.isSome then
-      mismatch := some { step := index, model, decoded, memory }
-      break
-    mappings := settled
-    current := machine mappings next.kernel.breakStart next.kernel.programBreak next.kernel.tid model next.files
+  let mut index := 0
+  repeat
+    let line ← input.getLine
+    if line.isEmpty then break
+    if mismatch.isSome then continue
+    index := index + 1
+    let (observed, remap) : Snapshot × Option (Array Mapping) ← readJson line
+    let current := machine mappings request.startBreak programBreak request.tid previous files
+    match checkStep current mappings observed remap previous index with
+    | .error reason => mismatch := some reason
+    | .ok (brk, updated) =>
+      programBreak := brk
+      files := updated
+      previous := observed
+      mappings := match remap with
+        | some after => after
+        | none => applyWrites mappings observed.writes
   let contents : File → List Nat
     | .pipe .. => []
     | .regular bytes | .stream _ bytes => bytes.map (·.val)
   return { mismatch
-           stdout := contents (current.files.contents 1)
-           stderr := contents (current.files.contents 2)
+           stdout := contents (files.contents 1)
+           stderr := contents (files.contents 2)
            named := request.inputs.named.map fun (path, _) =>
-             (current.files.names (bytes path)).map fun id => contents (current.files.contents id) }
+             (files.names (bytes path)).map fun id => contents (files.contents id) }
 
 def layout (file : ByteArray) : Option Layout :=
   Exe.layout {
@@ -246,6 +318,5 @@ def layout (file : ByteArray) : Option Layout :=
 def main : List String → IO Unit
   | [path] => do IO.println (toJson (layout (← IO.FS.readBinFile path))).compress
   | _ => do
-    match Json.parse (← (← IO.getStdin).getLine) >>= fromJson? with
-    | .ok request => IO.println (toJson (evaluate request)).compress
-    | .error message => throw (IO.userError s!"invalid model request: {message}")
+    let input ← IO.getStdin
+    IO.println (toJson (← evaluate (← readJson (← input.getLine)) input)).compress

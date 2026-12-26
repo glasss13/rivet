@@ -10,7 +10,7 @@ use native::{Mapping, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
-    io::{IsTerminal, Read, Write},
+    io::{BufWriter, IsTerminal, Read, Write},
     path::Path,
     process::{Command, ExitCode, Stdio},
 };
@@ -47,15 +47,14 @@ struct Request<'a> {
     mappings: &'a [Mapping],
     start_break: u64,
     tid: u64,
-    start: &'a Snapshot,
-    steps: &'a [Snapshot],
-    maps: &'a [(usize, Vec<Mapping>)],
     inputs: &'a process::Inputs,
 }
 
 #[derive(Deserialize)]
 struct Mismatch {
     step: usize,
+    before: Snapshot,
+    observed: Snapshot,
     model: Snapshot,
     decoded: bool,
     memory: Option<u64>,
@@ -69,24 +68,32 @@ struct Outcome {
     named: Vec<Option<Vec<u8>>>,
 }
 
-fn evaluate(model: &Path, request: &Request) -> Result<Outcome> {
+fn evaluate(
+    model: &Path,
+    request: &Request,
+    trace: impl FnOnce(&mut dyn Write) -> Result<(usize, native::Status)>,
+) -> Result<(usize, native::Status, Outcome)> {
     let mut process = Command::new(model)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .with_context(|| format!("starting Lean model {}", model.display()))?;
-    let mut stdin = process.stdin.take().unwrap();
-    stdin
-        .write_all(&serde_json::to_vec(request)?)
-        .context("sending the run to the Lean model")?;
-    drop(stdin);
+    let mut input = BufWriter::new(process.stdin.take().unwrap());
+    serde_json::to_writer(&mut input, request)?;
+    writeln!(input)?;
+    let run = trace(&mut input);
+    let sent = input.flush();
+    drop(input);
     let output = process.wait_with_output()?;
+    let (steps, status) = run?;
     ensure!(
         output.status.success(),
         "model exited with {}",
         output.status
     );
-    serde_json::from_slice(&output.stdout).context("invalid model response")
+    sent.context("sending the trace to the Lean model")?;
+    let outcome = serde_json::from_slice(&output.stdout).context("invalid model response")?;
+    Ok((steps, status, outcome))
 }
 
 fn run(args: Arguments) -> Result<u8> {
