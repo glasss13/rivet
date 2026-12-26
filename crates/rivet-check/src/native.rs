@@ -39,7 +39,7 @@ pub struct Mapping {
     #[serde(serialize_with = "hex")]
     pub bytes: Vec<u8>,
 }
-pub type StepMaps = Vec<(usize, Vec<Mapping>)>;
+
 pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     let mut text = String::with_capacity(2 * bytes.len());
     for byte in bytes {
@@ -48,7 +48,7 @@ pub(crate) fn hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S
     serializer.serialize_str(&text)
 }
 
-pub const MAX_OBSERVED_BYTES: u64 = 1024 * 1024;
+pub const MAX_OBSERVED_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn maps(pid: Pid) -> Result<Vec<(Range<u64>, String)>> {
     let raw = fs::read(format!("/proc/{pid}/maps"))?;
@@ -320,65 +320,95 @@ impl TracedChild {
         &mut self,
         mappings: &[Mapping],
         steps: usize,
+        output: &mut dyn io::Write,
         mut next: impl FnMut(&Snapshot) -> Result<Action>,
-    ) -> Result<(Vec<Snapshot>, StepMaps)> {
+    ) -> Result<(usize, Status)> {
         let memory = File::open(format!("/proc/{}/mem", self.pid))?;
         let mut writable: Vec<_> = mappings
             .iter()
             .filter(|mapping| mapping.access == Access::ReadWrite)
             .map(|mapping| (mapping.base, mapping.bytes.clone()))
             .collect();
-        let mut snapshots = vec![self.snapshot(Signal::SIGTRAP, true, vec![])?];
-        let mut remaps = vec![];
+        let pagemap = File::open(format!("/proc/{}/pagemap", self.pid))?;
+        let clear = File::options()
+            .write(true)
+            .open(format!("/proc/{}/clear_refs", self.pid))?;
+        const PAGE: usize = 4096;
+        const SOFT_DIRTY: u64 = 1 << 55;
+        let mut entries = Vec::new();
+        let mut clear_dirty = true;
+        let mut last = self.snapshot(Signal::SIGTRAP, true, vec![])?;
+        serde_json::to_writer(&mut *output, &last)?;
+        writeln!(output)?;
+        let mut count = 0;
         for _ in 0..steps {
-            let last = snapshots.last().unwrap();
             if !matches!(last.status, Status::Running { .. }) {
                 break;
             }
-            let action = next(last)?;
+            let action = next(&last)?;
             if action == Action::Stop {
                 break;
             }
+            if clear_dirty {
+                // Writing 4 clears Linux's soft-dirty bits. Clean steps leave them clear.
+                clear.write_all_at(b"4", 0)?;
+                clear_dirty = false;
+            }
             ptrace::step(self.pid, None)?;
-            let next = match self.wait()? {
+            let mut remap = None;
+            last = match self.wait()? {
                 // `exit_group` ends the child inside the step, leaving no state to read.
                 WaitStatus::Exited(_, code) => Snapshot {
                     status: Status::Exited { code: code as u8 },
                     writes: vec![],
-                    ..last.clone()
+                    ..last
                 },
                 WaitStatus::Stopped(_, Signal::SIGTRAP) if action == Action::Remap => {
+                    clear_dirty = true;
                     let current = self.mapped(&memory)?;
                     writable = current
                         .iter()
                         .filter(|mapping| mapping.access == Access::ReadWrite)
                         .map(|mapping| (mapping.base, mapping.bytes.clone()))
                         .collect();
-                    remaps.push((snapshots.len(), current));
+                    remap = Some(current);
                     self.snapshot(Signal::SIGTRAP, false, vec![])?
                 }
                 WaitStatus::Stopped(_, signal) => {
                     let mut writes = vec![];
                     for (base, bytes) in &mut writable {
-                        let mut read = vec![0; bytes.len()];
-                        memory.read_exact_at(&mut read, *base)?;
-                        if *bytes == read {
-                            continue;
+                        let size = bytes.len() / PAGE * 8;
+                        if entries.len() < size {
+                            entries.resize(size, 0);
                         }
-                        for (offset, (old, new)) in bytes.iter().zip(&read).enumerate() {
-                            if old != new {
-                                writes.push((*base + offset as u64, *new));
+                        pagemap.read_exact_at(&mut entries[..size], *base / PAGE as u64 * 8)?;
+                        for (index, entry) in entries[..size].as_chunks::<8>().0.iter().enumerate()
+                        {
+                            if u64::from_ne_bytes(*entry) & SOFT_DIRTY == 0 {
+                                continue;
                             }
+                            clear_dirty = true;
+                            let address = *base + (index * PAGE) as u64;
+                            let old = &mut bytes[index * PAGE..][..PAGE];
+                            let mut read = [0; PAGE];
+                            memory.read_exact_at(&mut read, address)?;
+                            for (offset, (before, after)) in old.iter().zip(&read).enumerate() {
+                                if before != after {
+                                    writes.push((address + offset as u64, *after));
+                                }
+                            }
+                            old.copy_from_slice(&read);
                         }
-                        *bytes = read;
                     }
                     self.snapshot(signal, false, writes)?
                 }
                 status => bail!("unexpected wait status {status:?}"),
             };
-            snapshots.push(next);
+            serde_json::to_writer(&mut *output, &(&last, remap))?;
+            writeln!(output)?;
+            count += 1;
         }
-        Ok((snapshots, remaps))
+        Ok((count, last.status))
     }
 
     /// Stop the child if needed and return (stdout, stderr).
