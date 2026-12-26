@@ -211,9 +211,12 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
   all_goals omega
 @[rivet] theorem ssubOverflow_self (x : BitVec w) : x.ssubOverflow x = false := by
   simp [BitVec.ssubOverflow, Int.pow_pos, Int.le_of_lt]
-@[rivet] theorem msb_eq_ssubOverflow_zero_iff (x : BitVec w) :
-    (x.msb = x.ssubOverflow 0#w) ↔ 0 ≤ x.toInt := by
-  simpa using msb_sub_eq_ssubOverflow_iff x 0
+@[rivet] theorem ssubOverflow_zero (x : BitVec w) : x.ssubOverflow 0#w = false := by
+  have := x.toInt_lt; have := x.le_toInt; simp [BitVec.ssubOverflow, *]
+@[rivet] theorem msb_eq_true_iff (x : BitVec w) : x.msb = true ↔ x.toInt < 0 := by
+  simp [BitVec.msb_eq_toInt]
+@[rivet] theorem msb_eq_false_iff (x : BitVec w) : x.msb = false ↔ 0 ≤ x.toInt := by
+  simp [BitVec.msb_eq_toInt]
 
 @[rivet] theorem toInt_lt_or_eq_iff_le {x y : BitVec w} {a b : Int} (left : x.toInt = a) (right : y.toInt = b) :
     (a < b ∨ x = y) ↔ a ≤ b := by
