@@ -112,10 +112,10 @@ def MachineState.writeRegister (state : MachineState) (register : Reg) (value : 
 
 private def next (nextAddress : BitVec 64) (state : MachineState) : MachineState :=
   { state with status := .running nextAddress }
-@[no_expose, irreducible] def Address.evaluate (address : Address) (registers : Reg → BitVec 64) : BitVec 64 :=
-  (if address.fs then registers .fsBase else 0) + (address.base.map registers).getD 0 +
-    (address.index.map registers).getD 0 * BitVec.ofNat 64 address.scale.value +
-    BitVec.ofInt 64 address.displacement
+@[irreducible] def Address.evaluate : Address → (Reg → BitVec 64) → BitVec 64
+  | { base, index, scale, displacement, fs }, registers =>
+    (if fs then registers .fsBase else 0) + (base.elim 0 registers +
+      index.elim 0 (registers · * BitVec.ofNat 64 scale.value) + BitVec.ofInt 64 displacement)
 
 def MachineState.writeMemory (state : MachineState) (address : BitVec 64) (width : Width)
     (value : BitVec n) : MachineState :=
@@ -149,14 +149,14 @@ def MachineState.writeMemory (state : MachineState) (address : BitVec 64) (width
     (value : BitVec width.bits) : MachineState :=
   state.writeOperand64 operand (value.setWidth 64)
 
-@[no_expose, irreducible] def MachineState.canRead (state : MachineState) : Operand → Bool
+@[irreducible] def MachineState.canRead (state : MachineState) : Operand → Bool
   | .memory width address => permits state.kernel Access.readable (address.evaluate state.registers) width.bytes
-  | _ => true
+  | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ | .immediate _ => true
 
-@[no_expose, irreducible] def MachineState.canWrite (state : MachineState) : Operand → Bool
+@[irreducible] def MachineState.canWrite (state : MachineState) : Operand → Bool
   | .memory width address => permits state.kernel Access.writable (address.evaluate state.registers) width.bytes
+  | .reg8 _ | .reg16 _ | .reg32 _ | .reg64 _ => true
   | .immediate _ => false
-  | _ => true
 
 private def BinaryOp.writes : BinaryOp → Bool
   | .cmp | .test => false

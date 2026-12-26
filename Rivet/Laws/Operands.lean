@@ -7,35 +7,7 @@ import all Rivet.Interpreter.Memory
 namespace Rivet.Internal
 open MachineState Address
 
-@[rivet] theorem MachineState.canRead_reg8 (state : MachineState) (register : Reg8) :
-    state.canRead (.reg8 register) = true := by simp [canRead]
-@[rivet] theorem MachineState.canRead_reg16 (state : MachineState) (register : Reg16) :
-    state.canRead (.reg16 register) = true := by simp [canRead]
-@[rivet] theorem MachineState.canRead_reg32 (state : MachineState) (register : Reg32) :
-    state.canRead (.reg32 register) = true := by simp [canRead]
-@[rivet] theorem MachineState.canRead_reg64 (state : MachineState) (register : Reg) :
-    state.canRead (.reg64 register) = true := by simp [canRead]
-@[rivet] theorem MachineState.canRead_immediate (state : MachineState) (value : Int) :
-    state.canRead (.immediate value) = true := by simp [canRead]
-@[rivet] theorem MachineState.canRead_memory (state : MachineState) (width : Width)
-    (address : Address) :
-    state.canRead (.memory width address) = permits state.kernel Access.readable (address.evaluate state.registers)
-      width.bytes := by simp [canRead]
-
-@[rivet] theorem MachineState.canWrite_reg8 (state : MachineState) (register : Reg8) :
-    state.canWrite (.reg8 register) = true := by simp [canWrite]
-@[rivet] theorem MachineState.canWrite_reg16 (state : MachineState) (register : Reg16) :
-    state.canWrite (.reg16 register) = true := by simp [canWrite]
-@[rivet] theorem MachineState.canWrite_reg32 (state : MachineState) (register : Reg32) :
-    state.canWrite (.reg32 register) = true := by simp [canWrite]
-@[rivet] theorem MachineState.canWrite_reg64 (state : MachineState) (register : Reg) :
-    state.canWrite (.reg64 register) = true := by simp [canWrite]
-@[rivet] theorem MachineState.canWrite_immediate (state : MachineState) (value : Int) :
-    state.canWrite (.immediate value) = false := by simp [canWrite]
-@[rivet] theorem MachineState.canWrite_memory (state : MachineState) (width : Width)
-    (address : Address) :
-    state.canWrite (.memory width address) = permits state.kernel Access.writable (address.evaluate state.registers)
-      width.bytes := by simp [canWrite]
+attribute [rivet] MachineState.canRead MachineState.canWrite
 
 @[rivet] theorem MachineState.readOperand_reg8 (state : MachineState) (register : Reg8) :
     state.readOperand .byte (.reg8 register) = (state.registers register.parent >>> register.offset).setWidth 8 := by
@@ -100,71 +72,7 @@ attribute [rivet] Reg8.parent Reg8.offset Reg16.parent Reg32.parent
 
 attribute [rivet] Width.accumulator
 
-@[rivet] theorem Address.evaluate_base (base : Reg) (scale : Scale) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := some base, index := none, scale, displacement } registers =
-      registers base + BitVec.ofInt 64 displacement := by
-  simp [evaluate]
-
-@[rivet] theorem Address.evaluate_base_index_one (base index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := some base, index := some index, scale := .one, displacement } registers =
-      registers base + registers index + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_base_index_two (base index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := some base, index := some index, scale := .two, displacement } registers =
-      registers base + registers index * 2#64 + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_base_index_four (base index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := some base, index := some index, scale := .four, displacement } registers =
-      registers base + registers index * 4#64 + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_base_index_eight (base index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := some base, index := some index, scale := .eight, displacement } registers =
-      registers base + registers index * 8#64 + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_index_one (index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := none, index := some index, scale := .one, displacement } registers =
-      registers index + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_index_two (index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := none, index := some index, scale := .two, displacement } registers =
-      registers index * 2#64 + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_index_four (index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := none, index := some index, scale := .four, displacement } registers =
-      registers index * 4#64 + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_index_eight (index : Reg) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := none, index := some index, scale := .eight, displacement } registers =
-      registers index * 8#64 + BitVec.ofInt 64 displacement := by
-  simp [evaluate, Scale.value]
-
-@[rivet] theorem Address.evaluate_absolute (scale : Scale) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base := none, index := none, scale, displacement } registers =
-      BitVec.ofInt 64 displacement := by
-  simp [evaluate]
-
-@[rivet] theorem Address.evaluate_fs (base index : Option Reg) (scale : Scale) (displacement : Int)
-    (registers : Reg → BitVec 64) :
-    Address.evaluate { base, index, scale, displacement, fs := true } registers =
-      registers .fsBase + Address.evaluate { base, index, scale, displacement } registers := by
-  simp [evaluate, BitVec.add_assoc]
+attribute [rivet] Address.evaluate Scale.value Option.elim_some Option.elim_none
 
 attribute [rivet] Width.bytes Width.bits
 
