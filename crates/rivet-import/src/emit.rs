@@ -15,8 +15,9 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
         .map(|part| format!("«{part}»"))
         .collect::<Vec<_>>()
         .join(".");
-    let mut source =
-        format!("module\npublic import Rivet\n@[expose] public section\nnamespace {namespace}\n");
+    let mut source = format!(
+        "module\npublic import Rivet\n@[expose] public noncomputable section\nnamespace {namespace}\n"
+    );
     let mut pages = Vec::new();
     for (i, page) in bytes.chunks(4096).enumerate() {
         let name = format!("page_{i}");
@@ -68,7 +69,7 @@ pub fn module(bytes: &[u8], layout: &Layout, namespace: &str) -> Result<String> 
     )?;
     writeln!(
         source,
-        "def code : Rivet.Code := file.code layout\n\nend {namespace}"
+        "def code : Rivet.Code := Rivet.Exe.code file layout\n\nend {namespace}"
     )?;
     Ok(source)
 }

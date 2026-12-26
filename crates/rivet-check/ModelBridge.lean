@@ -136,25 +136,6 @@ def machine (mappings : Array Mapping) (breakStart programBreak tid : BitVec 64)
   files
   status := observed.status.toExecution
 
-inductive DecodeOutcome where
-  | ok
-  | noExec
-  | rejected
-  deriving BEq
-
-def decodeOutcome (code : Code) (address : BitVec 64) : DecodeOutcome :=
-  let rec read : Nat → Nat → DecodeState → DecodeOutcome
-    | 0, _, _ => .rejected
-    | fuel+1, offset, state =>
-      match code (address + BitVec.ofNat 64 offset) with
-      | none => .noExec
-      | some byte =>
-        match feed state byte with
-        | .reject => .rejected
-        | .done _ => .ok
-        | .more next => read fuel (offset + 1) next
-  read 15 0 (.opcode {})
-
 -- Materialize writable bytes after each step to catch stray writes and bound the chain of memory updates.
 def settle (mappings : Array Mapping) (memory : Memory) : Array Mapping × Array (Nat × Nat) := Id.run do
   let mut settled := #[]
@@ -224,9 +205,10 @@ def evaluate (request : Request) : Outcome := Id.run do
   let mut current := machine mappings request.startBreak request.startBreak request.tid request.start files
   let mut mismatch := none
   for observed in request.steps, index in [1:request.steps.size + 1] do
-    let outcome := match current.status with
-      | .running address => decodeOutcome current.code address
-      | _ => .ok
+    -- A jump outside executable memory is a real fault, but an instruction Rivet cannot decode is not.
+    let decoded := match current.status with
+      | .running address => (current.code address).isNone || (current.code.fetch address).isSome
+      | _ => true
     -- Linux's values stand in for what the instruction leaves undefined.
     let linux (register : Reg) := BitVec.ofNat 64 observed.registers[registerOrder.toList.idxOf register]!
     let bytes (address : BitVec 64) := match observed.writes.find? (·.1 == address.toNat) with
@@ -240,8 +222,8 @@ def evaluate (request : Request) : Outcome := Id.run do
         let (settled, writes) := settle mappings next.memory
         (settled, writes, none)
     let model := snapshot next writes
-    if outcome == .rejected || model != observed || memory.isSome then
-      mismatch := some { step := index, model, decoded := outcome != .rejected, memory }
+    if !decoded || model != observed || memory.isSome then
+      mismatch := some { step := index, model, decoded, memory }
       break
     mappings := settled
     current := machine mappings next.kernel.breakStart next.kernel.programBreak next.kernel.tid model next.files

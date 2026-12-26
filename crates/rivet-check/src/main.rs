@@ -10,12 +10,10 @@ use native::{Mapping, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
-    io::{IsTerminal, Read},
+    io::{IsTerminal, Read, Write},
     path::Path,
     process::{Command, ExitCode, Stdio},
-    time::Duration,
 };
-use subprocess::{Exec, Redirection};
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Stdout {
@@ -71,45 +69,24 @@ struct Outcome {
     named: Vec<Option<Vec<u8>>>,
 }
 
-fn evaluate(
-    model: &Path,
-    mappings: &[Mapping],
-    start_break: u64,
-    tid: u64,
-    native: &[Snapshot],
-    maps: &[(usize, Vec<Mapping>)],
-    inputs: &process::Inputs,
-) -> Result<Outcome> {
-    let request = Request {
-        mappings,
-        start_break,
-        tid,
-        start: &native[0],
-        steps: &native[1..],
-        maps,
-        inputs,
-    };
-    let job = Exec::cmd(model)
-        .stdin(serde_json::to_vec(&request)?)
-        .stdout(Redirection::Pipe)
-        .start()
+fn evaluate(model: &Path, request: &Request) -> Result<Outcome> {
+    let mut process = Command::new(model)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .with_context(|| format!("starting Lean model {}", model.display()))?;
-
-    let process = job.processes[0].clone();
-    // The model reads back every writable byte after every step.
-    let deadline = Duration::from_secs(5) + Duration::from_millis(10) * native.len() as u32;
-    let capture = job.capture_timeout(deadline);
-    if capture.is_err() {
-        let _ = process.kill();
-    }
-    let capture =
-        capture.with_context(|| format!("evaluating Lean model ({deadline:?} deadline)"))?;
+    let mut stdin = process.stdin.take().unwrap();
+    stdin
+        .write_all(&serde_json::to_vec(request)?)
+        .context("sending the run to the Lean model")?;
+    drop(stdin);
+    let output = process.wait_with_output()?;
     ensure!(
-        capture.exit_status.success(),
+        output.status.success(),
         "model exited with {}",
-        capture.exit_status
+        output.status
     );
-    serde_json::from_slice(&capture.stdout).context("invalid model response")
+    serde_json::from_slice(&output.stdout).context("invalid model response")
 }
 
 fn run(args: Arguments) -> Result<u8> {

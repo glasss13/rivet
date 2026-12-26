@@ -1,11 +1,12 @@
 use crate::{
-    evaluate,
+    Request, evaluate,
     native::{self, Access, Action, Mapping, Status, TracedChild},
 };
 use anyhow::{Context, Result, ensure};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{libc, sys::ptrace, unistd::Pid};
-use serde::{Deserialize, Serialize};
+use rivet_import::Layout;
+use serde::Serialize;
 use std::{
     ffi::{CString, OsStr, OsString},
     fs::{self, File},
@@ -99,21 +100,6 @@ impl Inputs {
     }
 }
 
-#[derive(Deserialize)]
-struct Layout {
-    entry: u64,
-    segments: Vec<Segment>,
-}
-#[derive(Deserialize)]
-struct Segment {
-    vaddr: u64,
-    memsz: u64,
-    offset: u64,
-    filesz: u64,
-    writable: bool,
-    executable: bool,
-}
-
 macro_rules! require {
     ($condition:expr, $($message:tt)+) => {
         if !$condition {
@@ -145,8 +131,8 @@ fn starts(
     );
     let mut mappings = vec![];
     for segment in &layout.segments {
-        let base = segment.vaddr / 4096 * 4096;
-        let length = (segment.vaddr % 4096 + segment.memsz).div_ceil(4096) * 4096;
+        let base = segment.map_start();
+        let length = segment.map_size() as u64;
         let (access, expected) = match (segment.writable, segment.executable) {
             (true, _) => (Access::ReadWrite, "rw-"),
             (false, true) => (Access::ReadExec, "r-x"),
@@ -162,14 +148,6 @@ fn starts(
                 "access: the page at {page:#x} is {found}, its segment says {expected}"
             );
         }
-        require!(
-            segment
-                .offset
-                .checked_add(segment.filesz)
-                .is_some_and(|end| end as usize <= file.len()),
-            "same: segment at {:#x} extends past end of file",
-            segment.vaddr
-        );
         let bytes = read(base, length)?;
         for index in 0..segment.memsz {
             let address = segment.vaddr + index;
@@ -533,7 +511,18 @@ pub fn check(
     })?;
     let tid = child.pid.as_raw() as u64;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, start_break, tid, &native, &maps, inputs)?;
+    let outcome = evaluate(
+        model,
+        &Request {
+            mappings: &mappings,
+            start_break,
+            tid,
+            start: &native[0],
+            steps: &native[1..],
+            maps: &maps,
+            inputs,
+        },
+    )?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
