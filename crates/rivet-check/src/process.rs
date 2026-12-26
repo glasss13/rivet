@@ -1,5 +1,5 @@
 use crate::{
-    evaluate,
+    Request, evaluate,
     native::{self, Access, Action, Mapping, Status, TracedChild},
 };
 use anyhow::{Context, Result, ensure};
@@ -533,7 +533,18 @@ pub fn check(
     })?;
     let tid = child.pid.as_raw() as u64;
     let (stdout, stderr) = child.finish()?;
-    let outcome = evaluate(model, &mappings, start_break, tid, &native, &maps, inputs)?;
+    let outcome = evaluate(
+        model,
+        &Request {
+            mappings: &mappings,
+            start_break,
+            tid,
+            start: &native[0],
+            steps: &native[1..],
+            maps: &maps,
+            inputs,
+        },
+    )?;
     let Some(mismatch) = outcome.mismatch else {
         for (descriptor, linux, model) in [
             ("1 (stdout)", stdout, outcome.stdout),
