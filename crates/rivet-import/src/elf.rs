@@ -1,5 +1,7 @@
 use anyhow::{Result, ensure};
+use serde::Deserialize;
 
+#[derive(Deserialize)]
 pub struct Segment {
     pub vaddr: u64,
     pub memsz: u64,
@@ -14,15 +16,12 @@ impl Segment {
         self.vaddr - (self.vaddr % 4096)
     }
 
-    pub fn page_offset(&self) -> u64 {
-        self.vaddr % 4096
-    }
-
     pub fn map_size(&self) -> u128 {
-        (u128::from(self.page_offset()) + u128::from(self.memsz)).next_multiple_of(4096)
+        (u128::from(self.vaddr % 4096) + u128::from(self.memsz)).next_multiple_of(4096)
     }
 }
 
+#[derive(Deserialize)]
 pub struct Layout {
     pub entry: u64,
     pub segments: Vec<Segment>,
@@ -94,9 +93,15 @@ pub fn layout(bytes: &[u8]) -> Result<Layout> {
                 let vaddr = u64_at(i + 16);
                 let filesz = u64_at(i + 32);
                 let memsz = u64_at(i + 40);
-                let page_offset = vaddr % 4096;
-                let map_start = vaddr - page_offset;
-                let map_size = (u128::from(page_offset) + u128::from(memsz)).next_multiple_of(4096);
+                let segment = Segment {
+                    vaddr,
+                    memsz,
+                    offset,
+                    filesz,
+                    writable,
+                    executable,
+                };
+                let map_start = segment.map_start();
                 ensure!(
                     flags & 4 != 0 && !(writable && executable),
                     "program header {index}, PT_LOAD at {vaddr:#x} has flags {flags:#x}. Require readable pages without simultaneous write and execute permissions"
@@ -111,27 +116,20 @@ pub fn layout(bytes: &[u8]) -> Result<Layout> {
                     bytes.len()
                 );
                 ensure!(
-                    offset % 4096 == page_offset,
+                    offset % 4096 == vaddr % 4096,
                     "program header {index}, PT_LOAD at {vaddr:#x} and file offset {offset:#x} differ modulo 4096"
                 );
                 ensure!(
                     floor <= u128::from(map_start),
                     "program header {index}, PT_LOAD starts at page {map_start:#x}, below the first available page {floor:#x}"
                 );
-                floor = u128::from(map_start) + map_size;
+                floor = u128::from(map_start) + segment.map_size();
                 ensure!(
                     floor <= 1u128 << 64,
                     "program header {index}, PT_LOAD ending at {floor:#x} overflows the address space"
                 );
                 entry_mapped |= executable && entry.checked_sub(vaddr).is_some_and(|n| n < filesz);
-                segments.push(Segment {
-                    vaddr,
-                    memsz,
-                    offset,
-                    filesz,
-                    writable,
-                    executable,
-                });
+                segments.push(segment);
             }
             _ => {}
         }

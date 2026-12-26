@@ -5,7 +5,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use nix::{libc, sys::ptrace, unistd::Pid};
-use serde::{Deserialize, Serialize};
+use rivet_import::Layout;
+use serde::Serialize;
 use std::{
     ffi::{CString, OsStr, OsString},
     fs::{self, File},
@@ -99,21 +100,6 @@ impl Inputs {
     }
 }
 
-#[derive(Deserialize)]
-struct Layout {
-    entry: u64,
-    segments: Vec<Segment>,
-}
-#[derive(Deserialize)]
-struct Segment {
-    vaddr: u64,
-    memsz: u64,
-    offset: u64,
-    filesz: u64,
-    writable: bool,
-    executable: bool,
-}
-
 macro_rules! require {
     ($condition:expr, $($message:tt)+) => {
         if !$condition {
@@ -145,8 +131,8 @@ fn starts(
     );
     let mut mappings = vec![];
     for segment in &layout.segments {
-        let base = segment.vaddr / 4096 * 4096;
-        let length = (segment.vaddr % 4096 + segment.memsz).div_ceil(4096) * 4096;
+        let base = segment.map_start();
+        let length = segment.map_size() as u64;
         let (access, expected) = match (segment.writable, segment.executable) {
             (true, _) => (Access::ReadWrite, "rw-"),
             (false, true) => (Access::ReadExec, "r-x"),
