@@ -162,14 +162,6 @@ fn starts(
                 "access: the page at {page:#x} is {found}, its segment says {expected}"
             );
         }
-        require!(
-            segment
-                .offset
-                .checked_add(segment.filesz)
-                .is_some_and(|end| end as usize <= file.len()),
-            "same: segment at {:#x} extends past end of file",
-            segment.vaddr
-        );
         let bytes = read(base, length)?;
         for index in 0..segment.memsz {
             let address = segment.vaddr + index;

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use nix::{
     errno::Errno,
     libc,
@@ -53,27 +53,18 @@ pub const MAX_OBSERVED_BYTES: u64 = 1024 * 1024;
 pub fn maps(pid: Pid) -> Result<Vec<(Range<u64>, String)>> {
     let raw = fs::read(format!("/proc/{pid}/maps"))?;
     let mut entries = vec![];
-    for line in raw
-        .split(|&byte| byte == b'\n')
-        .filter(|line| !line.is_empty())
-    {
-        let mut fields = std::str::from_utf8(line)
-            .context("unreadable /proc maps")?
-            .split_whitespace();
-        let (Some(range), Some(permissions)) = (fields.next(), fields.next()) else {
-            bail!("unreadable /proc maps");
-        };
+    // Each line is `start-end permissions offset device inode [path]`.
+    for line in String::from_utf8_lossy(&raw).lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
         if matches!(
-            fields.nth(3),
-            Some("[vdso]" | "[vvar]" | "[vvar_vclock]" | "[vsyscall]")
+            fields.get(5),
+            Some(&("[vdso]" | "[vvar]" | "[vvar_vclock]" | "[vsyscall]"))
         ) {
             continue;
         }
-        let (Some((start, end)), true) = (range.split_once('-'), permissions.len() >= 3) else {
-            bail!("unreadable /proc maps");
-        };
-        let address = |text| u64::from_str_radix(text, 16).context("unreadable /proc maps");
-        entries.push((address(start)?..address(end)?, permissions[..3].to_owned()));
+        let (start, end) = fields[0].split_once('-').unwrap();
+        let address = |text| u64::from_str_radix(text, 16).unwrap();
+        entries.push((address(start)..address(end), fields[1][..3].to_owned()));
     }
     Ok(entries)
 }
@@ -400,9 +391,7 @@ impl TracedChild {
     pub fn finish(mut self) -> Result<(Vec<u8>, Vec<u8>)> {
         self.end();
         if let Some(drain) = self.drain.take() {
-            drain
-                .join()
-                .map_err(|_| anyhow::anyhow!("stdout reader panicked"))??;
+            drain.join().unwrap()?;
         }
         let read = |file: &mut File| -> io::Result<Vec<u8>> {
             file.rewind()?;
