@@ -398,13 +398,8 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
   if let some why ← elsewhere type then return some why
   rest.withContext do
     let shown ← instantiateMVars (← rest.getType)
-    for (source, part) in facts do
-      unless part.getAppFn == shown.getAppFn || part.isForall do continue
-      let result ← scope.walk part
-      unless ← Places.same result.expr shown do continue
-      rest.assign (← match result.proof? with
-        | some equal => mkEqMP equal source
-        | none => mkExpectedTypeHint source shown)
+    if let some proof ← scope.fact? shown then
+      rest.assign proof
       return none
     if shown.isForall then return ← closeAll (← rest.intro1P).2
     if let some (left, right) := shown.app2? ``Or then

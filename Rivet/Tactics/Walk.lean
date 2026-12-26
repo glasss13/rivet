@@ -423,10 +423,7 @@ meta partial def Walk.places (w : Walk) : MetaM (Array (Expr × Expr)) := do
       let (proof, type) := known[2*i+1]!
       let result ← snapshot.walk type
       if result.expr != type then
-        let fact ← match result.proof? with
-          | some equal => mkEqMP equal proof
-          | none => mkExpectedTypeHint proof result.expr
-        known := known.set! (2*i+1) (fact, result.expr)
+        known := known.set! (2*i+1) (← mkEqMP (← result.getProof' type) proof, result.expr)
         progress := true
       if (result.expr.find? fun e => (e.app3? ``readLittleEndian).any fun (m, _, _) => moves w.history m).isSome then
         retry := retry.push i
@@ -441,6 +438,12 @@ meta partial def Walk.places (w : Walk) : MetaM (Array (Expr × Expr)) := do
   return distinct
 
 end
+
+meta def Walk.fact? (w : Walk) (shown : Expr) : MetaM (Option Expr) := do
+  for (source, part) in w.fields do
+    let result ← w.walk part
+    if ← Places.same result.expr shown then return some (← mkEqMP (← result.getProof' part) source)
+  return none
 
 meta def Walk.readBack (w : Walk) (goal : MVarId) (hypotheses : Array FVarId := #[]) (target := true) :
     MetaM (Option MVarId) := do

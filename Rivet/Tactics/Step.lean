@@ -437,16 +437,9 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
   named.setTag tag
   if ← plain named then return none
   let shown ← named.withContext do instantiateMVars (← named.getType)
-  let found ← named.withContext do
-    for (source, part) in scope.fields do
-      let result ← scope.walk part
-      unless ← Places.same result.expr shown do continue
-      named.assign (← match result.proof? with
-        | some equal => mkEqMP equal source
-        | none => mkExpectedTypeHint source shown)
-      return true
-    return false
-  if found then return none
+  if let some proof ← named.withContext (scope.fact? shown) then
+    named.assign proof
+    return none
   if let some proof ← named.withContext (permitAll scope pc shown) then
     named.assign proof
     return none
