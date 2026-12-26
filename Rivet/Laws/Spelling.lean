@@ -215,22 +215,12 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
     (x.msb = x.ssubOverflow 0#w) ↔ 0 ≤ x.toInt := by
   simpa using msb_sub_eq_ssubOverflow_iff x 0
 
-@[rivet] theorem toInt_lt_or_eq_iff_le {x y : BitVec w} : (x.toInt < y.toInt ∨ x = y) ↔ x.toInt ≤ y.toInt := by
+@[rivet] theorem toInt_lt_or_eq_iff_le {x y : BitVec w} {a b : Int} (left : x.toInt = a) (right : y.toInt = b) :
+    (a < b ∨ x = y) ↔ a ≤ b := by
   rw [← BitVec.toInt_inj]; omega
-@[rivet] theorem toInt_le_and_ne_iff_lt {x y : BitVec w} : (y.toInt ≤ x.toInt ∧ ¬x = y) ↔ y.toInt < x.toInt := by
+@[rivet] theorem toInt_le_and_ne_iff_lt {x y : BitVec w} {a b : Int} (left : x.toInt = a) (right : y.toInt = b) :
+    (b ≤ a ∧ ¬x = y) ↔ b < a := by
   rw [← BitVec.toInt_inj]; omega
-@[rivet] theorem toInt_lt_or_eq_iff_le_right {x y : BitVec w} {c : Int} (value : y.toInt = c) :
-    (x.toInt < c ∨ x = y) ↔ x.toInt ≤ c := by
-  subst value; exact toInt_lt_or_eq_iff_le
-@[rivet] theorem toInt_lt_or_eq_iff_le_left {x y : BitVec w} {c : Int} (value : x.toInt = c) :
-    (c < y.toInt ∨ x = y) ↔ c ≤ y.toInt := by
-  subst value; exact toInt_lt_or_eq_iff_le
-@[rivet] theorem toInt_le_and_ne_iff_lt_right {x y : BitVec w} {c : Int} (value : y.toInt = c) :
-    (c ≤ x.toInt ∧ ¬x = y) ↔ c < x.toInt := by
-  subst value; exact toInt_le_and_ne_iff_lt
-@[rivet] theorem toInt_le_and_ne_iff_lt_left {x y : BitVec w} {c : Int} (value : x.toInt = c) :
-    (y.toInt ≤ c ∧ ¬x = y) ↔ y.toInt < c := by
-  subst value; exact toInt_le_and_ne_iff_lt
 
 end Comparisons
 
