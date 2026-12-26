@@ -221,7 +221,7 @@ private meta def stepLemma (name : Name) (operands : Array Expr) (operation : Ex
   let key := mkAppN (mkConst name) operands
   if let some known := (stepLemmas.getState (← getEnv))[key]? then return known
   let { ctx, simprocs, .. } ← mkSimpContext
-    (← `(tactic| simp only [rivet, MachineState.writeRegister, MachineState.writeMemory])) (eraseLocal := false)
+    (← `(tactic| simp only [rivet, MachineState.writeMemory])) (eraseLocal := false)
   let ctx := ctx.setFailIfUnchanged false
   forallBoundedTelescope (← inferType (mkConst ``Internal.Walks)) (some 5) fun outer _ => do
   forallBoundedTelescope (← inferType (mkConst ``MachineState.mk)) (some 9) fun fields _ => do
@@ -525,18 +525,22 @@ private meta def Step.run (scope : ReadBack.Walk) (goal : MVarId) (named? condit
   let mut possible := #[]
   for outcome in outcomes do
     let (locals, goal) ← outcome.introNP (getIntrosSize (← instantiateMVars (← outcome.getType)))
-    let some fact ← locals.back?.filterM fun last => goal.withContext do isProp (← last.getType)
-      | possible := possible.push (goal, mkConst ``True)
-    let type ← goal.withContext do instantiateMVars (← fact.getType)
-    let result ← goal.withContext <| scope.walk type
-    let holds ← goal.withContext do mkEqMP (← result.getProof' type) (.fvar fact)
+    let facts ← goal.withContext <| locals.filterM fun id => do isProp (← id.getType)
+    if facts.isEmpty then
+      possible := possible.push (goal, mkConst ``True)
+      continue
+    let (result, holds) ← goal.withContext do
+      let proof ← mkAndIntroN (facts.toList.map mkFVar)
+      let type ← instantiateMVars (← inferType proof)
+      let result ← scope.walk type
+      pure (result, ← mkEqMP (← result.getProof' type) proof)
     if condition?.isNone && result.expr.isFalse then
       goal.withContext do goal.assign (← mkFalseElim (← goal.getType) holds)
     else if condition?.isNone && result.expr.isTrue then
-      possible := possible.push (← goal.clear fact, result.expr)
+      possible := possible.push (← goal.tryClearMany facts, result.expr)
     else
       let goal ← goal.assert (← condition?.getDM (mkFreshUserName `h)) result.expr holds
-      possible := possible.push (← (← goal.intro1P).2.clear fact, result.expr)
+      possible := possible.push (← (← goal.intro1P).2.tryClearMany facts, result.expr)
   if let (some (_, what, yes, no), none, #[(_, test), _]) := (branch?, condition?, possible) then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
       decided:{indentExpr test}\n{splitHint yes no}"

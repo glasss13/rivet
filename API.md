@@ -67,12 +67,19 @@ with the same change list using `last.trans first`.
 `Block (world := blockingStdout) entry effect` to state extra assumptions explicitly.
 
 ```lean
-abbrev blockingStdout : World where
-  writeError _ fd result := fd = 1#32 → result ≠ -11#64
+@[rivet] abbrev blockingStdout : World where
+  allows fs call result :=
+    (call.number = 1#64 ∨ call.number = 20#64) →
+      call.arg1.setWidth 32 = 1#32 → fs.writable 1 = true → result ≠ -11#64
 ```
 
-This excludes EAGAIN on writable stdout for `write` and `writev`.
+`World.allows` receives the filesystem before the call, the Linux syscall number and
+six raw arguments (`call.arg1` through `call.arg6`), and the value returned in RAX.
+It applies to successes and errors. Faults and process exits have no return value.
+
+This example excludes EAGAIN on writable stdout for `write` and `writev`.
 Short writes, other errors, bad descriptors and faults remain possible.
+With `@[rivet]`, `rivet_step if h` unfolds the policy alongside the other facts in `h`.
 `rivet_call` and `Block.then` accept blocks proved in the same world or without
 assumptions.
 

@@ -17,7 +17,7 @@ structure Internal.Reaches (start : MachineState) (changes : Changes) (post : Ma
 
 theorem Internal.Reaches.unconditional {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
     (h : Internal.Reaches s c Q .any t) (world : World) : Internal.Reaches s c Q world t :=
-  ⟨fun choices _ => h.allChoices choices (by intro n; unfold World.Allows; intros; trivial)⟩
+  ⟨fun choices _ => h.allChoices choices fun _ _ _ _ _ _ _ => trivial⟩
 
 variable {world : World}
 
