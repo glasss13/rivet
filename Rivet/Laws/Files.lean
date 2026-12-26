@@ -23,8 +23,8 @@ theorem readPath_eq_iff {memory : Memory} {pointer : BitVec 64} {path : Path} :
 
 attribute [rivet] syscallError List.length_nil List.length_cons
 attribute [rivet] File.unread.eq_1 File.unread.eq_2 File.unread.eq_3
-  FileSystem.isPipe FileSystem.isRegular File.isRegular FileSystem.openId openForOutput
-  FileSystem.readable FileSystem.writable FileSystem.seek FileSystem.matchesFcntl FileSystem.matchesStat
+  FileSystem.isPipe FileSystem.isRegular File.isRegular File.truncate FileSystem.openId openForOutput
+  FileSystem.readable FileSystem.writable FileSystem.seeks FileSystem.matchesFcntl FileSystem.matchesStat
   Option.getD_some Option.getD_none Option.map_some Option.map_none List.isEmpty_nil List.isEmpty_cons List.nil_append
   List.drop_zero List.drop_drop Option.some.injEq Option.isSome_some Option.isSome_none iovecs readSlices storeSlices
 

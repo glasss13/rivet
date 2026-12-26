@@ -19,26 +19,6 @@ theorem Internal.Reaches.unconditional {s t : MachineState} {c : Changes} {Q : M
     (h : Internal.Reaches s c Q .any t) (world : World) : Internal.Reaches s c Q world t :=
   ⟨fun choices _ => h.allChoices choices (by intro n; unfold World.Allows; intros; trivial)⟩
 
--- Block.of_step supplies code preservation once for all instructions.
-private abbrev MachineState.SameExceptCode (t s : MachineState) (c : Changes) : Prop :=
-  t.code = s.code → t.SameExcept s c
-
-private theorem Block.of_stepIn {world : World} {c : Changes} {post : MachineState → Prop}
-    (kept : ∀ final, post final → final.SameExceptCode initial c)
-    (transition : ∀ choice, world.Allows initial (step initial choice) → post (step initial choice)) :
-    Internal.Reaches initial c post world := by
-  constructor
-  intro choices h
-  have result := transition (choices 0) (by simpa only [execute_zero] using h 0)
-  exact ⟨_, ⟨1, by rw [execute_succ, execute_zero]⟩,
-    kept _ result (Internal.MachineState.code_step initial _), result⟩
-
-private theorem Block.of_step {c : Changes} {post : MachineState → Prop}
-    (kept : ∀ final, post final → final.SameExceptCode initial c)
-    (transition : ∀ choice, post (step initial choice)) :
-    Internal.Reaches initial c post :=
-  Block.of_stepIn kept fun choice _ => transition choice
-
 variable {world : World}
 
 theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
@@ -63,13 +43,6 @@ theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineSt
   obtain ⟨final, ⟨later, reached⟩, result⟩ :=
     (rest _ kept holds).allChoices (choices.drop earlier) (admitted.drop earlier)
   exact ⟨final, ⟨earlier + later, by simpa [execute_add] using reached⟩, result⟩
-
--- A step describes the whole successor, so the walk needs only code equality from its frame.
-theorem Internal.Block.thenStep {s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}
-    (step : Internal.Reaches t c₁ P world)
-    (rest : ∀ next, next.code = t.code → P next → Internal.Reaches s c Q world next) :
-    Internal.Reaches s c Q world t :=
-  Block.then step fun next kept => rest next kept.sameCode
 
 -- Tactics write the current state out field by field, so a step computes the next one instead of introducing it.
 def Internal.Walks (code : Code) (s : MachineState) (c : Changes) (Q : MachineState → Prop) (world : World)
@@ -122,6 +95,10 @@ structure Effect where
 abbrev Code.at (code : Code) (pc : BitVec 64) (s : MachineState) : Prop :=
   s.Holds code ∧ s.status = .running pc
 
+/-- The starting point of a single instruction, `length` bytes long. -/
+abbrev Op.at (operation : Op) (address : BitVec 64) (length : Nat) (s : MachineState) : Prop :=
+  s.status = .running address ∧ InstructionAt s.code address length operation
+
 abbrev Effect.endingAt (e : Effect) (pc : BitVec 64) : Effect :=
   { e with ensures := fun s t => t.status = .running pc ∧ e.ensures s t }
 
@@ -129,5 +106,12 @@ abbrev Effect.endingAt (e : Effect) (pc : BitVec 64) : Effect :=
 def Block (entry : MachineState → Prop) (e : Effect) (world : World := .any) : Prop :=
   ∀ s, (entry : entry s) → (pre : e.requires s) →
     Internal.Reaches s (e.changes s pre) (e.ensures s) world
+
+theorem Internal.Block.step {code : Code} {s : MachineState} {c : Changes} {Q : MachineState → Prop} {world : World}
+    {t : MachineState} {operation : Op} {address : BitVec 64} {length : Nat} {e : Effect} {w : World}
+    (block : Block (operation.at address length) e w) (valid : w = world ∨ w = .any) (running : t.status = .running address)
+    (fetched : InstructionAt code address length operation) (pre : e.requires t)
+    (rest : ∀ next, e.ensures t next → Walks code s c Q world next) : Walks code s c Q world t := fun same =>
+  Block.then (block t ⟨running, same ▸ fetched⟩ pre) (fun next kept post => rest next post (kept.sameCode.trans same)) valid
 
 end Rivet

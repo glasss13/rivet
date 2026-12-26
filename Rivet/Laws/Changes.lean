@@ -25,18 +25,6 @@ def Changes.Untouched (c : Changes) (start : Kernel) (address : BitVec 64) : Pro
 
 abbrev Changes.all : Changes := { unrestricted := true }
 
--- Clip the frame at the address limit. Permissions still cover the full requested length.
-def Internal.Region.written (p : BitVec 64) (n : Nat) : Region :=
-  Internal.Region.root p (min n (2^64 - p.toNat)) (by have := p.isLt; omega)
-
-def Operand.changes (operand : Operand) (state : MachineState) : Changes :=
-  match operand with
-  | .reg8 register | .reg16 register | .reg32 register => { registers := [register.parent] }
-  | .reg64 register => { registers := [register] }
-  | .memory width address =>
-    { memory := [Internal.Region.written (address.evaluate state.registers) width.bytes] }
-  | .immediate _ => {}
-
 syntax (name := Internal.rivetKnown) "rivet_known" : tactic
 
 -- Even Changes.all preserves code. Flags and status are outside the frame.
