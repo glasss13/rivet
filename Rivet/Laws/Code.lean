@@ -78,8 +78,9 @@ private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
     ((s.kernel.access address).executable = true → t.memory address = s.memory address)
 
 private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec width.bits)
-    (allowed : s.canWrite dest = true) : Kept (s.writeOperand width dest value) s address := by
-  cases dest <;> simp [Kept, MachineState.writeOperand, MachineState.writeRegister, MachineState.writeMemory]
+    (allowed : s.canWrite width dest = true) : Kept (s.writeOperand width dest value) s address := by
+  unfold MachineState.writeOperand
+  cases dest <;> simp [Kept, MachineState.writeRegister, MachineState.writeMemory]
   exact keptByte (by simpa [MachineState.canWrite] using allowed)
 
 private theorem Kept.ite {c : Prop} [Decidable c] {t u s : MachineState} (yes : c → Kept t s address)
@@ -163,9 +164,7 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
     | exact ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
     | apply operandKept
     | split
-  all_goals try simp only [validImul, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at *
-  all_goals grind [cases Operand, validLea, validShift, validConditionalMove, validMovsx, Width.accumulator,
-    MachineState.canWrite]
+  all_goals grind [MachineState.canWrite]
 
 private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   funext address

@@ -138,9 +138,7 @@ private meta def instantiate (rule : Expr) (explicit : Array Expr) : MetaM (Expr
   let mut remaining := explicit.toList
   let mut sides := #[]
   while let .forallE name domain body info := spine do
-    let argument ← if let some value := domain.getOptParamDefault? then
-        whnfD (value.instantiateRev args)
-      else if info.isExplicit then
+    let argument ← if info.isExplicit then
         match remaining with
         | next :: tail =>
           remaining := tail
