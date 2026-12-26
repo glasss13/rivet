@@ -82,13 +82,15 @@ impl Inputs {
 
     fn allows_open(&self, memory: &File, pointer: u64, flags: u32) -> bool {
         const KERNEL_O_LARGEFILE: u32 = 0x8000;
-        const OUTPUT: u32 = (libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC) as u32;
+        const CREATE: u32 = (libc::O_WRONLY | libc::O_CREAT) as u32;
+        const TRUNCATE: u32 = CREATE | libc::O_TRUNC as u32;
+        const APPEND: u32 = CREATE | libc::O_APPEND as u32;
         let mut buffer = [0; 4096];
         self.named.iter().any(|(Bytes(name), _)| {
             let n = name.len();
             let allowed = match flags & !KERNEL_O_LARGEFILE {
                 0 => true,
-                OUTPUT => self.directory.is_some() && !name.starts_with(b"/"),
+                TRUNCATE | APPEND => self.directory.is_some() && !name.starts_with(b"/"),
                 _ => false,
             };
             allowed
@@ -530,7 +532,7 @@ pub fn check(
         }
         if let Some((step, rax, address)) = stopped_syscall {
             let hint = if rax == 2 {
-                " (open needs an exact --file path and O_RDONLY or, for relative paths, O_WRONLY|O_CREAT|O_TRUNC)"
+                " (open needs an exact --file path and O_RDONLY or, for relative paths, O_WRONLY|O_CREAT with O_TRUNC or O_APPEND)"
             } else {
                 ""
             };

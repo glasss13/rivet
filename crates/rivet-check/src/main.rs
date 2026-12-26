@@ -32,8 +32,8 @@ struct Arguments {
     /// Capture the program's stdout in a regular file or through a pipe.
     #[arg(long, value_enum, default_value = "file")]
     stdout: Stdout,
-    /// Snapshot one path per --file. Relative paths allow creation and truncation
-    /// in a private directory. Absolute paths are read-only.
+    /// Snapshot one path per --file. Relative paths allow creation, truncation,
+    /// and appending in a private directory. Absolute paths are read-only.
     #[arg(long, value_name = "PATH")]
     file: Vec<OsString>,
     /// Static x86-64 ELF executable to check, followed by any arguments for it.

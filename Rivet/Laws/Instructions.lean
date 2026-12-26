@@ -1082,7 +1082,8 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (flags : BitVec 32)
             s.files.descriptors (returned.setWidth 32) = none ∧
             ∀ i < (returned.setWidth 32).toNat, s.files.descriptors (BitVec.ofNat 32 i) ≠ none) ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
-            files := if openForOutput flags then s.files.openOutput (returned.setWidth 32) path
+            files := if openForOutput flags then
+              s.files.openOutput (returned.setWidth 32) path ((flags &&& appendFlag) != 0#32)
               else s.files.openFile (returned.setWidth 32) path
             status := .running (address + BitVec.ofNat 64 length) }) ∨
         (∃ rcx r11 returned, syscallError returned = true ∧
@@ -1192,23 +1193,32 @@ theorem Contract.sysSplice (address : BitVec 64) (source target : BitVec 32) : B
         let count := s.registers .r8
         let unread := s.files.unread source
         (∃ rcx r11 returned,
-          ((count = 0#64 ∨ s.files.readable source = true ∧ s.files.writable target = true) ∧
+          ((count = 0#64 ∨ s.files.readable source = true ∧ s.files.writable target = true ∧
+            s.files.appending target = false) ∧
             returned ≤ count ∧ returned ≤ 0x7ffff000#64 ∧ returned.toNat ≤ unread.length ∧
             (count = 0#64 ∨ unread = [] ∨ returned ≠ 0#64)) ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
             files := (s.files.consume source returned.toNat).put target (unread.take returned.toNat)
             status := .running (address + BitVec.ofNat 64 length) }) ∨
-        (∃ rcx r11 returned, syscallError returned = true ∧
+        (∃ rcx r11 returned, (syscallError returned = true ∧
+          (count ≠ 0#64 → s.files.readable source = true → s.files.writable target = true →
+            s.files.appending target = true → returned = -22#64)) ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
             status := .running (address + BitVec.ofNat 64 length) }) } := by
   refine Block.of_step fun initial choice _ ⟨number, input, output, mode, pipe, readable, writable, _⟩ => ?_
   simp only [stepOp, number, input, output, mode, pipe, readable, writable, true_and, next,
     BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
   split
+  · exact .inr ⟨choice.rcx, choice.r11, -22#64, ⟨by decide, by intros; rfl⟩, rfl⟩
+  rename_i allowed
+  simp at allowed
+  split
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
-    simpa [readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
-  · exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, rfl⟩
+    simp [readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] at ok ⊢
+    grind
+  · refine .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, ?_⟩, rfl⟩
+    grind
 
 theorem Contract.sysCopyFileRange (address : BitVec 64) (source target : BitVec 32) :
     Block (Op.at .syscall address length) {
@@ -1223,23 +1233,27 @@ theorem Contract.sysCopyFileRange (address : BitVec 64) (source target : BitVec 
         let count := s.registers .r8
         let unread := s.files.unread source
         (∃ rcx r11 returned,
-          (s.files.readable source = true ∧ s.files.writable target = true ∧
+          (s.files.readable source = true ∧ s.files.writable target = true ∧ s.files.appending target = false ∧
             returned ≤ count ∧ returned ≤ 0x7fffffffffffffff#64 ∧ returned.toNat ≤ unread.length ∧
             (count = 0#64 ∨ unread = [] ∨ returned ≠ 0#64)) ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
             files := (s.files.consume source returned.toNat).put target (unread.take returned.toNat)
             status := .running (address + BitVec.ofNat 64 length) }) ∨
-        (∃ rcx r11 returned, syscallError returned = true ∧
+        (∃ rcx r11 returned, (syscallError returned = true ∧
+          (s.files.appending target = true → returned = 0xfffffffffffffff7#64)) ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
             status := .running (address + BitVec.ofNat 64 length) }) } := by
   refine Block.of_step fun initial choice _ ⟨number, input, output, mode, files, _⟩ => ?_
   simp only [stepOp, number, input, output, mode, files, true_and, next,
     BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
   split
+  · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff7#64, ⟨by decide, by intros; rfl⟩, rfl⟩
+  rename_i allowed
+  split
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
-    simpa [readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
-  · exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, rfl⟩
+    simpa [allowed, readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
+  · exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, by simp [allowed]⟩, rfl⟩
 
 theorem Contract.sysFadvise64 (address : BitVec 64) (descriptor : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 221#64),
