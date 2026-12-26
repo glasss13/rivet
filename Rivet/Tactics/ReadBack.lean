@@ -166,9 +166,8 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
     if (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.true then
       goal.assign (← mkAppOptM ``MachineState.SameExcept.all #[t, s, c, code, ← mkEqRefl (mkConst ``Bool.true)])
       return #[(code.mvarId!, none)]
-    let statement ← inferType (← mkAppOptM ``MachineState.SameExcept.mk #[t, s, c])
-    let .forallE _ registersType (.forallE _ xmmType _ _) _ := statement
-      | throwError "rivet_known: unexpected statement{indentExpr statement}"
+    let .forallE _ registersType (.forallE _ xmmType _ _) _ ← inferType (← mkAppOptM ``MachineState.SameExcept.mk #[t, s, c])
+      | unreachable!
     let (registers, found) ← unlisted c ``Changes.registers registersType.bindingBody!
     let (xmm, found) ← match ← sameXmm scope.history c t s with
       | some same => pure (same, found)
