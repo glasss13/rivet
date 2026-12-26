@@ -41,10 +41,10 @@ private theorem outside {s : MachineState} {test : Access → Bool}
     ¬(base.toNat ≤ address.toNat ∧ address.toNat < base.toNat + size) := fun inside => by
   simp [plain _ ((Internal.permits_iff.mp allowed).2 address inside.1 inside.2)] at exec
 
-private theorem storeKept {s : MachineState} {test : Access → Bool}
+private theorem storeKept {s : MachineState} {memory : Memory} {test : Access → Bool}
     (plain : ∀ access, test access = true → access.executable = false)
     (allowed : permits s.kernel test base size = true) (exec : (s.kernel.access address).executable = true) :
-    s.memory.storeBytes base size bytes address = s.memory address := by
+    memory.storeBytes base size bytes address = memory address := by
   simp [Memory.storeBytes, outside plain allowed exec]
 
 private theorem accessKept {s : MachineState} {test : Access → Bool}
@@ -56,9 +56,10 @@ private theorem accessKept {s : MachineState} {test : Access → Bool}
   · simp only [Kernel.setAccess] at *
     split <;> simp_all
 
-private theorem keptByte {s : MachineState} (allowed : permits s.kernel Access.writable base size = true)
+private theorem keptByte {s : MachineState} {memory : Memory}
+    (allowed : permits s.kernel Access.writable base size = true)
     (exec : (s.kernel.access address).executable = true) :
-    s.memory.storeBytes base size bytes address = s.memory address :=
+    memory.storeBytes base size bytes address = memory address :=
   storeKept (fun access writable => by cases access <;> simp_all [Access.writable, Access.executable]) allowed exec
 
 private theorem slicesKept {s : MachineState} {memory : Memory} {bytes : List (Fin 256)}
@@ -70,10 +71,7 @@ private theorem slicesKept {s : MachineState} {memory : Memory} {bytes : List (F
   | nil => rfl
   | cons slice rest ih =>
     simp only [List.all_cons, Bool.and_eq_true] at allowed
-    rw [storeSlices, ih allowed.2]
-    have plain (access : Access) (writable : access.writable = true) : access.executable = false := by
-      cases access <;> simp_all [Access.writable, Access.executable]
-    simp [Memory.storeBytes, outside plain allowed.1 exec]
+    rw [storeSlices, ih allowed.2, keptByte allowed.1 exec]
 
 private abbrev Kept (t s : MachineState) (address : BitVec 64) : Prop :=
   (t.kernel.access address).executable = (s.kernel.access address).executable ∧
@@ -83,21 +81,6 @@ private theorem operandKept (s : MachineState) (dest : Operand) (value : BitVec 
     (allowed : s.canWrite dest = true) : Kept (s.writeOperand width dest value) s address := by
   cases dest <;> simp [Kept, MachineState.writeOperand, MachineState.writeRegister, MachineState.writeMemory]
   exact keptByte (by simpa [MachineState.canWrite] using allowed)
-
-private theorem canWrite_lea {s : MachineState} {d : Operand} (h : validLea d = true) : s.canWrite d = true := by
-  cases d <;> simp_all [validLea, MachineState.canWrite]
-
-private theorem canWrite_shift {s : MachineState} {d n : Operand} (h : validShift d n = true) : s.canWrite d = true := by
-  cases d <;> simp_all [validShift, MachineState.canWrite]
-
-private theorem canWrite_cmov {s : MachineState} {d src : Operand} (h : validConditionalMove d src = true) : s.canWrite d = true := by
-  cases d <;> simp_all [validConditionalMove, MachineState.canWrite]
-
-private theorem canWrite_movsx {s : MachineState} {d src : Operand} (h : validMovsx d src = true) : s.canWrite d = true := by
-  cases d <;> simp_all [validMovsx, MachineState.canWrite]
-
-private theorem canWrite_accumulator {s : MachineState} {w : Width} : s.canWrite w.accumulator = true := by
-  cases w <;> simp [Width.accumulator, MachineState.canWrite]
 
 private theorem Kept.ite {c : Prop} [Decidable c] {t u s : MachineState} (yes : c → Kept t s address)
     (no : ¬c → Kept u s address) : Kept (if c then t else u) s address := by
@@ -131,7 +114,7 @@ private theorem mmapFresh
 
 private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
   cases op
-  case syscall =>
+  case' syscall =>
     simp only [stepOp]
     refine Kept.ite (fun _ => ?_) fun _ => Kept.ite (fun _ => ?_) fun _ => Kept.ite (fun _ => ?_) fun _ =>
       Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
@@ -171,22 +154,18 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
         have moves := (Bool.and_eq_true _ _ |>.mp moves).2
         exact ⟨accessKept plainKept moves (by simp [shrinks, Access.executable]),
           storeKept (bytes := fun _ => 0) plainKept moves⟩
-    all_goals repeat' first
-      | (apply Kept.ite <;> intro)
-      | exact ⟨rfl, fun _ => rfl⟩
-      | exact ⟨rfl, keptByte (by assumption)⟩
-      | exact ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
-      | exact ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
-      | split
-  all_goals simp only [stepOp, MachineState.binary, next, MachineState.writeRegister, MachineState.writeMemory]
+  all_goals try simp only [stepOp, MachineState.binary, next, MachineState.writeRegister, MachineState.writeMemory]
   all_goals repeat' first
+    | (apply Kept.ite <;> intro)
     | exact ⟨rfl, fun _ => rfl⟩
     | exact ⟨rfl, keptByte (by assumption)⟩
     | exact ⟨rfl, keptByte (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
+    | exact ⟨rfl, slicesKept (Bool.and_eq_true _ _ |>.mp (by assumption)).2⟩
     | apply operandKept
     | split
   all_goals try simp only [validImul, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at *
-  all_goals grind [canWrite_lea, canWrite_shift, canWrite_cmov, canWrite_movsx, canWrite_accumulator]
+  all_goals grind [cases Operand, validLea, validShift, validConditionalMove, validMovsx, Width.accumulator,
+    MachineState.canWrite]
 
 private theorem stepOp_code : (stepOp op pc s flags).code = s.code := by
   funext address
