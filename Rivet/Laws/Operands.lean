@@ -7,6 +7,7 @@ import all Rivet.Interpreter.Memory
 namespace Rivet.Internal
 open MachineState Address
 
+attribute [rivet] MachineState.writeRegister
 attribute [rivet] MachineState.canRead MachineState.canWrite MachineState.readOperand MachineState.writeOperand
 
 attribute [rivet] Address.evaluate Scale.value Option.elim_some Option.elim_none

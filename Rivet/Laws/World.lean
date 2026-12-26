@@ -14,21 +14,31 @@ private theorem execute_add (firstSteps secondSteps : Nat) (state : MachineState
   | succ firstSteps inductionHypothesis =>
     rw [Nat.succ_add, execute, execute, inductionHypothesis]; rfl
 
+structure Syscall where
+  number : BitVec 64
+  arg1 : BitVec 64
+  arg2 : BitVec 64
+  arg3 : BitVec 64
+  arg4 : BitVec 64
+  arg5 : BitVec 64
+  arg6 : BitVec 64
+
+@[rivet] def MachineState.syscall (s : MachineState) : Syscall :=
+  ⟨s.registers .rax, s.registers .rdi, s.registers .rsi, s.registers .rdx,
+   s.registers .r10, s.registers .r8, s.registers .r9⟩
+
 structure World where
-  writeError : FileSystem → BitVec 32 → BitVec 64 → Prop := fun _ _ _ => True
+  allows : FileSystem → Syscall → BitVec 64 → Prop := fun _ _ _ => True
 
 @[rivet] abbrev World.any : World := {}
 
-def World.Allows (world : World) (s t : MachineState) : Prop :=
+def World.AllowsStep (world : World) (s t : MachineState) : Prop :=
   ∀ address length, s.status = .running address → InstructionAt s.code address length .syscall →
-    (s.registers .rax = 1#64 ∨ s.registers .rax = 20#64) →
-    t.status ≠ .fault → syscallError (t.registers .rax) = true →
-    s.files.writable ((s.registers .rdi).setWidth 32) = true →
-    world.writeError s.files ((s.registers .rdi).setWidth 32) (t.registers .rax)
+    ∀ pc, t.status = .running pc → world.allows s.files s.syscall (t.registers .rax)
 
 def World.Admits (world : World) (s : MachineState) (choices : ArbitraryChoices) : Prop :=
   ∀ n, let current := execute n s choices
-       world.Allows current (step current (choices n))
+       world.AllowsStep current (step current (choices n))
 
 private theorem World.Admits.drop {world : World} {s : MachineState} {choices : ArbitraryChoices}
     (h : world.Admits s choices) (n : Nat) :
