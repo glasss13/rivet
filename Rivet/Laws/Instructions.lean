@@ -21,6 +21,13 @@ private theorem MachineState.writeOperand_flags (state : MachineState) (operand 
       (state.writeOperand width operand value).overflowFlag = state.overflowFlag := by
   cases operand <;> simp [MachineState.writeOperand, MachineState.writeRegister, MachineState.writeMemory]
 
+private theorem ArbitraryValues.errorExceptEBADF_isError (choice : ArbitraryValues) :
+    syscallError choice.errorExceptEBADF = true ∧ choice.errorExceptEBADF ≠ 0xfffffffffffffff7#64 := by
+  unfold errorExceptEBADF
+  split
+  · decide
+  · simp_all [choice.error.property]
+
 private theorem one {initial : MachineState} (fetched : InstructionAt initial.code address length instruction)
     (location : initial.status = .running address) (choice : ArbitraryValues) :
     step initial choice = stepOp instruction (address + BitVec.ofNat 64 length) initial choice := by
@@ -728,9 +735,7 @@ theorem Contract.sysWrite (address : BitVec 64) (descriptor : BitVec 32) {world 
     simpa [access, and_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
   · next no =>
     simp only [ite_eq_right no] at allowed
-    let returned := if syscallError choice.returned then choice.returned else 0xfffffffffffffffb#64
-    have failed : syscallError returned = true := by unfold returned; split <;> first | assumption | decide
-    exact .inr ⟨choice.rcx, choice.r11, returned, ⟨failed, allowed (by simp) failed, by simp⟩, rfl⟩
+    exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, allowed (by simp) choice.error.property, by simp⟩, rfl⟩
 
 theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 0#64)
@@ -769,10 +774,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) : Block 
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
     simpa [access, readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [access] using failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, by simp⟩, rfl⟩
 
 theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (fixed : Bool) :
     Block (Op.at .syscall address length) {
@@ -805,27 +807,21 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
       !permits initial.kernel (fun access => !access.executable) (initial.registers .rdi) size) = false := by
     cases fixed <;> simp_all
   simp only [stepOp, number, r10, protection, sized, kept, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-  by_cases allowed :
-      mmapReturns initial.kernel fixed (initial.registers .rdi) size (initial.registers .r9) choice.returned
-  · by_cases failed : 0xfffffffffffff001#64 ≤ choice.returned
-    · refine .inr ⟨choice.rcx, choice.r11, choice.returned, _, ?_, by simp only [allowed, failed, ↓reduceIte]; rfl⟩
-      simp [mmapReturns, mmapFits] at allowed
-      rcases allowed with err | h
-      · exact err
-      · have := h.1.2; bv_omega
-    · simp only [allowed, failed, ↓reduceIte]
-      simp [mmapReturns, syscallError, mmapFits, failed] at allowed
-      obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, landed⟩ := allowed
-      refine .inl ⟨choice.rcx, choice.r11, choice.returned, ⟨?_, offsetAligned⟩, rfl⟩
-      cases fixed
-      · obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp (by simpa using landed)
-        have fits : choice.returned.toNat + size ≤ 2^64 := by omega
-        exact ⟨Internal.Region.root choice.returned size fits, positive, low, aligned, below,
-          Internal.Region.root_has .., Internal.Region.root_length .., fun other inside => by
-          simpa [Internal.Region.root_base, Internal.Region.root_length] using unmapped other inside.1 inside.2⟩
-      · exact ⟨by simpa using landed, positive, low, aligned, below⟩
-  · cases fixed <;> simp only [allowed, Bool.false_eq_true, ↓reduceIte] <;>
-      split <;> simp only [BitVec.reduceLE, ↓reduceIte] <;> exact .inr ⟨_, _, _, _, by decide, rfl⟩
+  by_cases placed : (mmapFits size (initial.registers .r9) choice.returned &&
+      if fixed then choice.returned == initial.registers .rdi
+      else permits initial.kernel (· == .unmapped) choice.returned size) = true
+  · simp only [placed, ↓reduceIte]
+    simp only [mmapFits, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at placed
+    obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, landed⟩ := placed
+    refine .inl ⟨choice.rcx, choice.r11, choice.returned, ⟨?_, offsetAligned⟩, rfl⟩
+    cases fixed
+    · obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp (by simpa using landed)
+      have fits : choice.returned.toNat + size ≤ 2^64 := by omega
+      exact ⟨Internal.Region.root choice.returned size fits, positive, low, aligned, below,
+        Internal.Region.root_has .., Internal.Region.root_length .., fun other inside => by
+        simpa [Internal.Region.root_base, Internal.Region.root_length] using unmapped other inside.1 inside.2⟩
+    · exact ⟨by simpa using landed, positive, low, aligned, below⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, _, choice.error.property, by simp only [placed]; rfl⟩
 
 theorem Contract.sysMprotect (address : BitVec 64) (access : Access) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 10#64)
@@ -849,9 +845,7 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) : Block (Op
     Nat.reduceBEq, Bool.false_eq_true, Bool.and_self, ↓reduceIte]
   by_cases zero : choice.returned = 0#64
   · exact .inl ⟨choice.rcx, choice.r11, by simp [zero]⟩
-  by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
-  · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
+  exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, by simp [zero]⟩
 
 theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (nonempty : 0 < size) :
     Block (Op.at .syscall address length) {
@@ -877,9 +871,7 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (nonempty : 0 < si
     Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   by_cases zero : choice.returned = 0#64
   · exact .inl ⟨choice.rcx, choice.r11, by simp [zero]⟩
-  by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [zero, failed]⟩
-  · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffff4#64, by decide, by simp [zero, failed]⟩
+  exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, by simp [zero]⟩
 
 theorem Contract.sysBrk (address : BitVec 64) : Block (Op.at .syscall address length) {
       requires s := s.registers .rax = 12#64
@@ -964,9 +956,7 @@ theorem Contract.sysIoctl (address : BitVec 64) : Block (Op.at .syscall address 
   simp only [access, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   by_cases zero : choice.returned = 0#64
   · exact .inl ⟨choice.rcx, choice.r11, choice.bytes, trivial, by simp [zero]⟩
-  by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [zero, failed]⟩
-  · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffe7#64, by simp <;> decide, by simp [zero, failed]⟩
+  exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, by simp⟩, by simp [zero]⟩
 
 theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) {world : World} :
     Block (Op.at .syscall address length) {
@@ -1016,9 +1006,7 @@ theorem Contract.sysWritev (address : BitVec 64) (descriptor : BitVec 32) {world
     simpa [and_assoc] using ok
   · next no =>
     simp only [ite_eq_right no] at allowed
-    let returned := if syscallError choice.returned then choice.returned else 0xfffffffffffffffb#64
-    have failed : syscallError returned = true := by unfold returned; split <;> first | assumption | decide
-    exact .inr ⟨choice.rcx, choice.r11, returned, ⟨failed, allowed (by simp) failed, by simp⟩, rfl⟩
+    exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, allowed (by simp) choice.error.property, by simp⟩, rfl⟩
 
 theorem Contract.mov (address : BitVec 64) (destination source : Operand)
     (width : Width := destination.width.getD .qword)
@@ -1075,10 +1063,7 @@ theorem Contract.sysReadv (address : BitVec 64) (descriptor : BitVec 32) : Block
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
     simpa [readCount, and_assoc, or_assoc] using ok
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa [access] using failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, by simp⟩, rfl⟩
 
 theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 8#64)
@@ -1103,9 +1088,7 @@ theorem Contract.sysLseek (address : BitVec 64) (descriptor : BitVec 32) : Block
   simp only [access, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
   next sought => exact .inl ⟨choice.rcx, choice.r11, choice.returned.toNat, sought, by simp⟩
-  by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, by simpa [access] using failed, by simp [failed]⟩
-  · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, by simp [failed]⟩
+  exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, by simp⟩, by simp⟩
 
 theorem Contract.sysSchedGetaffinity (address : BitVec 64) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 204#64)
@@ -1136,9 +1119,7 @@ theorem Contract.sysSchedGetaffinity (address : BitVec 64) : Block (Op.at .sysca
     simp only [success, ↓reduceIte]
     simp [readSlice, written.1]
   simp only [success, Bool.false_eq_true, ↓reduceIte]
-  by_cases failed : syscallError choice.returned = true
-  · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [failed]⟩
-  · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffea#64, by decide, by simp [failed]⟩
+  exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, by simp⟩
 
 theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 3#64),
@@ -1161,12 +1142,7 @@ theorem Contract.sysClose (address : BitVec 64) (descriptor : BitVec 32) : Block
   | some d =>
     by_cases zero : choice.returned = 0#64
     · exact .inl ⟨choice.rcx, choice.r11, rfl, by simp [zero]⟩
-    by_cases failed : (syscallError choice.returned && choice.returned != 0xfffffffffffffff7#64) = true
-    · exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa using failed, by simp only [failed, Option.isNone_some,
-          Bool.false_eq_true, ↓reduceIte, Bool.or_true]⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide,
-        by simp [zero, Bool.eq_false_iff.mpr failed]⟩
+    exact .inr ⟨choice.rcx, choice.r11, choice.errorExceptEBADF, by simp [choice.errorExceptEBADF_isError], by simp [zero]⟩
 
 theorem Contract.sysOpen (address : BitVec 64) (path : Path) (flags : BitVec 32)
     (supported : flags = 0#32 ∨ flags = 0x8000#32 ∨ openForOutput flags = true) :
@@ -1197,10 +1173,7 @@ theorem Contract.sysOpen (address : BitVec 64) (path : Path) (flags : BitVec 32)
   case' h_2 id found =>
     split
     next ok => exact .inl ⟨choice.rcx, choice.r11, choice.returned, id, ⟨found, ok⟩, rfl⟩
-  all_goals
-    by_cases failed : syscallError choice.returned = true
-    · exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, by simp [failed]⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffe#64, by decide, by simp [failed]⟩
+  all_goals exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, rfl⟩
 
 theorem Contract.sysPipe (address : BitVec 64) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 22#64),
@@ -1225,9 +1198,7 @@ theorem Contract.sysPipe (address : BitVec 64) : Block (Op.at .syscall address l
     refine .inl ⟨choice.rcx, choice.r11, _, _, ?_, rfl⟩
     simp [and_assoc] at ok
     exact ok.2
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, rfl⟩
 
 theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 5#64)
@@ -1252,10 +1223,7 @@ theorem Contract.sysFstat (address : BitVec 64) (descriptor : BitVec 32) : Block
   simp only [present, iff_false]
   split
   · next ok => exact .inl ⟨choice.rcx, choice.r11, choice.bytes, (Bool.and_eq_true _ _ |>.mp ok).2, rfl⟩
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa using failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, choice.errorExceptEBADF_isError, rfl⟩
 
 theorem Contract.sysFcntl (address : BitVec 64) (descriptor command : BitVec 32)
     (supported : command = 1#32 ∨ command = 3#32 ∨ command = 1031#32 ∨ command = 1032#32) :
@@ -1283,10 +1251,10 @@ theorem Contract.sysFcntl (address : BitVec 64) (descriptor command : BitVec 32)
   simp only [present, false_implies, true_and, false_or]
   split
   · next ok => exact .inl ⟨choice.rcx, choice.r11, choice.returned, ok, rfl⟩
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa only [Bool.and_eq_true, decide_eq_true_eq] using failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by simp <;> decide, rfl⟩
+  · refine .inr ⟨choice.rcx, choice.r11, _, ?_, rfl⟩
+    split
+    · exact ⟨choice.error.property, fun _ => ‹_›⟩
+    · simp [choice.errorExceptEBADF_isError]
 
 theorem Contract.sysSplice (address : BitVec 64) (source target : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 275#64)
@@ -1318,9 +1286,7 @@ theorem Contract.sysSplice (address : BitVec 64) (source target : BitVec 32) : B
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
     simpa [readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, rfl⟩
 
 theorem Contract.sysCopyFileRange (address : BitVec 64) (source target : BitVec 32) :
     Block (Op.at .syscall address length) {
@@ -1351,9 +1317,7 @@ theorem Contract.sysCopyFileRange (address : BitVec 64) (source target : BitVec 
   · next ok =>
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ?_, rfl⟩
     simpa [readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned, failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xfffffffffffffffb#64, by decide, rfl⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, rfl⟩
 
 theorem Contract.sysFadvise64 (address : BitVec 64) (descriptor : BitVec 32) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 221#64),
@@ -1376,10 +1340,7 @@ theorem Contract.sysFadvise64 (address : BitVec 64) (descriptor : BitVec 32) : B
   simp only [present, iff_false]
   split
   · next ok => exact .inl ⟨choice.rcx, choice.r11, ⟨present, ok.2⟩, rfl⟩
-  · split
-    · next failed => exact .inr ⟨choice.rcx, choice.r11, choice.returned,
-        by simpa using failed, rfl⟩
-    · exact .inr ⟨choice.rcx, choice.r11, 0xffffffffffffffea#64, by decide, rfl⟩
+  · exact .inr ⟨choice.rcx, choice.r11, _, choice.errorExceptEBADF_isError, rfl⟩
 
 theorem Contract.sysClockGettime (address : BitVec 64) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 228#64)

@@ -23,6 +23,10 @@ structure MachineState where
   files : FileSystem
   status : ExecutionStatus
 
+-- Implemented syscalls exclude ENOSYS (−38) and run without signal interruptions (EINTR, −4).
+def syscallError (returned : BitVec 64) : Bool :=
+  0xfffffffffffff001#64 ≤ returned && (returned != 0xffffffffffffffda#64 && returned != 0xfffffffffffffffc#64)
+
 -- Each step supplies the undefined flags and external syscall results.
 structure ArbitraryValues where
   signFlag : Bool
@@ -32,6 +36,8 @@ structure ArbitraryValues where
   rcx : BitVec 64
   r11 : BitVec 64
   returned : BitVec 64
+  -- Used when `returned` is not a possible result of a successful call.
+  error : { code : BitVec 64 // syscallError code = true }
   bytes : Memory
   -- Linux can remove the old mapping before a MAP_FIXED call fails.
   lost : Bool
@@ -41,9 +47,8 @@ abbrev ArbitraryChoices := Nat → ArbitraryValues
 def ArbitraryChoices.drop (choices : ArbitraryChoices) (count : Nat) : ArbitraryChoices :=
   fun index => choices (count + index)
 
--- Implemented syscalls exclude ENOSYS (−38) and run without signal interruptions (EINTR, −4).
-def syscallError (returned : BitVec 64) : Bool :=
-  0xfffffffffffff001#64 ≤ returned && (returned != 0xffffffffffffffda#64 && returned != 0xfffffffffffffffc#64)
+private def ArbitraryValues.errorExceptEBADF (choice : ArbitraryValues) : BitVec 64 :=
+  if choice.error.val == 0xfffffffffffffff7#64 then 0xfffffffffffffffb#64 else choice.error
 
 def openForOutput (flags : BitVec 32) : Bool :=
   let O_WRONLY := 1#32
@@ -99,12 +104,6 @@ private def readCount (available count : Nat) (returned : BitVec 64) (limit := 0
 def mmapFits (size : Nat) (offset base : BitVec 64) : Bool :=
   0 < size && (offset &&& 4095#64) == 0#64 && 4096 ≤ base.toNat && base.toNat % 4096 == 0 &&
     base.toNat + size ≤ 2^63
-
-def mmapReturns (kernel : Kernel) (fixed : Bool) (base : BitVec 64) (size : Nat) (offset returned : BitVec 64) :
-    Bool :=
-  syscallError returned ||
-    (mmapFits size offset returned &&
-      if fixed then returned == base else permits kernel (· == .unmapped) returned size)
 
 def MachineState.writeRegister (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
@@ -535,10 +534,6 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       (((state.writeRegister .rax value).writeRegister .rcx choice.rcx).writeRegister .r11 choice.r11)
     let descriptor := (state.registers .rdi).setWidth 32
     let ebadf := 0xfffffffffffffff7#64
-    let ioError := finish (if syscallError choice.returned then choice.returned else 0xfffffffffffffffb#64)
-    let queryError (fallback : BitVec 64) :=
-      finish (if syscallError choice.returned && choice.returned != ebadf then choice.returned else fallback)
-    let invalidArgument := if syscallError choice.returned then choice.returned else 0xffffffffffffffea#64
     -- exit_group
     if state.registers .rax == 231#64 then { state with status := .exited ((state.registers .rdi).setWidth 8) }
     -- write faults on inaccessible buffers, even when Linux could return a short count.
@@ -552,7 +547,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         if writeCount state.files descriptor count.toNat choice.returned then
           { finish choice.returned with
             files := state.files.put descriptor (readSlice state.memory buffer choice.returned.toNat) }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     -- read
     else if state.registers .rax == 0#64 then
@@ -568,7 +563,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           { finish choice.returned with
             memory := state.memory.storeBytes buffer count.toNat (Internal.arrayAt bytes.toArray buffer state.memory)
             files := state.files.consume descriptor choice.returned.toNat }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     -- mmap accepts private anonymous mappings (0x22) with optional MAP_FIXED (0x32).
     else if state.registers .rax == 9#64 then
@@ -583,21 +578,17 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
               !permits state.kernel (fun access => !access.executable) base size then
             { state with status := .fault }
           else
-            let returned :=
-              if mmapReturns state.kernel fixed base size offset choice.returned then
-                choice.returned
-              else if size == 0 || (offset &&& 4095#64) != 0#64 || fixed && !mmapFits size offset base then
-                0xffffffffffffffea#64
-              else 0xfffffffffffffff4#64
-            if 0xfffffffffffff001#64 ≤ returned then
-              { finish returned with
-                kernel := if fixed && (mmapFits size offset base && choice.lost) then
-                    state.kernel.setAccess base size .unmapped
-                  else state.kernel }
-            else
+            let returned := choice.returned
+            if mmapFits size offset returned &&
+                if fixed then returned == base else permits state.kernel (· == .unmapped) returned size then
               { finish returned with
                 memory := state.memory.storeBytes returned size (fun _ => 0)
                 kernel := state.kernel.setAccess returned size access }
+            else
+              { finish choice.error with
+                kernel := if fixed && (mmapFits size offset base && choice.lost) then
+                    state.kernel.setAccess base size .unmapped
+                  else state.kernel }
         else { state with status := .fault }
       | none => { state with status := .fault }
     -- Restrict mprotect to one page. Linux can partially apply it before reporting an error.
@@ -607,18 +598,15 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         let base := state.registers .rdi
         let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
         if base.toNat % 4096 != 0 then
-          finish invalidArgument
+          finish choice.error
         else if size == 0 then
           finish 0#64
         else if size == 4096 &&
             permits state.kernel (fun access => access.mapped && !access.executable) base 4096 then
-          let returned := if choice.returned == 0#64 || syscallError choice.returned then
-              choice.returned
-            else 0xfffffffffffffff4#64
-          if returned == 0#64 then
+          if choice.returned == 0#64 then
             { finish 0#64 with
               kernel := state.kernel.setAccess base 4096 access }
-          else finish returned
+          else finish choice.error
         else { state with status := .fault }
       | none => { state with status := .fault }
     -- munmap
@@ -626,15 +614,12 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let base := state.registers .rdi
       let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
       if base.toNat % 4096 != 0 || size == 0 || base.toNat + size > 2^63 then
-        finish invalidArgument
+        finish choice.error
       else if permits state.kernel (fun access => !access.executable) base size then
-        let returned := if choice.returned == 0#64 || syscallError choice.returned then
-            choice.returned
-          else 0xfffffffffffffff4#64
-        if returned == 0#64 then
+        if choice.returned == 0#64 then
           { finish 0#64 with
             kernel := state.kernel.setAccess base size .unmapped }
-        else finish returned
+        else finish choice.error
       else { state with status := .fault }
     -- brk can zero released pages because they remain inaccessible until remapped.
     else if state.registers .rax == 12#64 then
@@ -666,13 +651,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         finish ebadf
       else if (state.registers .rsi).setWidth 32 == 0x5413#32 &&
           permits state.kernel Access.writable (state.registers .rdx) 8 then
-        let returned := if choice.returned == 0#64 || syscallError choice.returned then
-            choice.returned
-          else 0xffffffffffffffe7#64
-        if returned == 0#64 then
+        if choice.returned == 0#64 then
           { finish 0#64 with
             memory := state.memory.storeBytes (state.registers .rdx) 8 choice.bytes }
-        else finish returned
+        else finish choice.error
       else { state with status := .fault }
     -- writev and readv can fail while importing the vector, before the access mode check.
     else if state.registers .rax == 20#64 then
@@ -688,7 +670,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         else if state.files.writable descriptor && writeCount state.files descriptor total choice.returned then
           { finish choice.returned with
             files := state.files.put descriptor (readSlices state.memory slices choice.returned.toNat) }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     -- readv
     else if state.registers .rax == 19#64 then
@@ -707,7 +689,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           { finish choice.returned with
             memory := storeSlices state.memory bytes slices
             files := state.files.consume descriptor choice.returned.toNat }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     -- lseek
     else if state.registers .rax == 8#64 then
@@ -719,7 +701,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
         if state.files.seeks descriptor (state.registers .rsi).toInt whence position then
           { finish choice.returned with
             files := if state.files.isRegular descriptor then state.files.setPosition descriptor position else state.files }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     -- sched_getaffinity must allow at least one CPU for the running thread.
     else if state.registers .rax == 204#64 then
@@ -731,13 +713,12 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           { finish choice.returned with
             memory := state.memory.storeBytes mask size (bytesAt written mask state.memory) }
         else
-          finish invalidArgument
+          finish choice.error
       else { state with status := .fault }
     -- close releases the descriptor even on a late I/O error.
     else if state.registers .rax == 3#64 then
       let returned := if (state.files.descriptors descriptor).isNone then ebadf
-        else if choice.returned == 0#64 || (syscallError choice.returned && choice.returned != ebadf)
-          then choice.returned else 0xfffffffffffffffb#64
+        else if choice.returned == 0#64 then 0#64 else choice.errorExceptEBADF
       { finish returned with files := state.files.close descriptor }
     else if state.registers .rax == 2#64 then
       let pointer := state.registers .rdi
@@ -745,9 +726,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let path := readPath state.memory pointer
       if (flags = 0#32 ∨ flags = 0x8000#32 ∨ openForOutput flags = true) ∧
           permits state.kernel Access.readable pointer (min (path.length + 1) 4096) = true then
-        let failed := finish (if syscallError choice.returned then choice.returned else 0xfffffffffffffffe#64)
         match state.files.openId path (openForOutput flags) with
-        | none => failed
+        | none => finish choice.error
         | some _ =>
           let fd := choice.returned.setWidth 32
           if path ≠ [] ∧ path.length < 4096 ∧
@@ -755,7 +735,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
               ∀ i < fd.toNat, state.files.descriptors (BitVec.ofNat 32 i) ≠ none then
             { finish choice.returned with
               files := if openForOutput flags then state.files.openOutput fd path else state.files.openFile fd path }
-          else failed
+          else finish choice.error
       else { state with status := .fault }
     else if state.registers .rax == 5#64 then
       let buffer := state.registers .rsi
@@ -764,7 +744,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       else if permits state.kernel Access.writable buffer 144 then
         if choice.returned == 0#64 && state.files.matchesStat descriptor buffer choice.bytes then
           { finish 0#64 with memory := state.memory.storeBytes buffer 144 choice.bytes }
-        else queryError 0xfffffffffffffffb#64
+        else finish choice.errorExceptEBADF
       else { state with status := .fault }
     else if state.registers .rax == 22#64 then
       let buffer := state.registers .rdi
@@ -776,7 +756,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
           { finish 0#64 with
             memory := state.memory.storeBytes buffer 8 (littleEndianAt (writer ++ reader) buffer)
             files := state.files.newPipe reader writer }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     else if state.registers .rax == 72#64 then
       let command := (state.registers .rsi).setWidth 32
@@ -784,9 +764,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       if command = 1#32 ∨ command = 3#32 ∨ command = 1031#32 ∨ command = 1032#32 then
         if state.files.descriptors descriptor = none then finish ebadf
         else if state.files.matchesFcntl descriptor command arg choice.returned then finish choice.returned
-        else if syscallError choice.returned &&
-            decide (choice.returned = ebadf → command = 1031#32 ∨ command = 1032#32) then finish choice.returned
-        else finish 0xfffffffffffffffb#64
+        else finish (if command = 1031#32 ∨ command = 1032#32 then choice.error else choice.errorExceptEBADF)
       else { state with status := .fault }
     else if state.registers .rax == 275#64 then
       let target := (state.registers .rdx).setWidth 32
@@ -799,7 +777,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             readCount unread.length count choice.returned then
           let n := choice.returned.toNat
           { finish choice.returned with files := (state.files.consume descriptor n).put target (unread.take n) }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     else if state.registers .rax == 326#64 then
       let target := (state.registers .rdx).setWidth 32
@@ -811,14 +789,14 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             readCount unread.length count choice.returned 0x7fffffffffffffff#64 then
           let n := choice.returned.toNat
           { finish choice.returned with files := (state.files.consume descriptor n).put target (unread.take n) }
-        else ioError
+        else finish choice.error
       else { state with status := .fault }
     -- fadvise64
     else if state.registers .rax == 221#64 then
       if state.files.descriptors descriptor = none then finish ebadf
       else if choice.returned = 0#64 ∧ 0 ≤ (state.registers .rdx).toInt ∧
           (state.registers .r10).setWidth 32 ≤ 5#32 then finish 0#64
-      else queryError 0xffffffffffffffea#64
+      else finish choice.errorExceptEBADF
     -- clock_gettime supports CLOCK_REALTIME through CLOCK_BOOTTIME.
     else if state.registers .rax == 228#64 then
       let time := state.registers .rsi
