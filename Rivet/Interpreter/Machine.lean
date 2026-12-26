@@ -270,7 +270,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             | .shl => if count < width.bits then value.getLsbD (width.bits - count) else choice.carryFlag
             | .shr => if count < width.bits then value.getLsbD (count - 1) else choice.carryFlag
             | .sar => value.getLsbD (min (count - 1) (width.bits - 1))
-          zeroFlag := result.toNat == 0
+          zeroFlag := result == 0#width.bits
           signFlag := result.msb
           overflowFlag := if count == 1 then
               match operation with | .shl => result.msb != value.msb | .shr => value.msb | .sar => false
@@ -359,8 +359,8 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let value := state.readOperand width source
       let result := value.ctz
       next nextAddress { state.writeOperand width destination result with
-        carryFlag := value.toNat == 0
-        zeroFlag := result.toNat == 0
+        carryFlag := value == 0#width.bits
+        zeroFlag := result == 0#width.bits
         signFlag := choice.signFlag
         overflowFlag := choice.overflowFlag }
     else { state with status := .fault }
@@ -369,10 +369,10 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     if validConditionalMove destination source && state.canRead source then
       let width := destination.width.getD .qword
       let value := state.readOperand width source
-      let updated := if value.toNat == 0 then state
+      let updated := if value == 0#width.bits then state
         else state.writeOperand width destination (BitVec.ofNat width.bits (width.bits - 1 - value.clz.toNat))
       next nextAddress { updated with
-        zeroFlag := value.toNat == 0
+        zeroFlag := value == 0#width.bits
         carryFlag := choice.carryFlag
         signFlag := choice.signFlag
         overflowFlag := choice.overflowFlag }
@@ -440,7 +440,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let value := state.readOperand width destination
       let result := value + 1#width.bits
       next nextAddress { state.writeOperand width destination result with
-        zeroFlag := result.toNat == 0, signFlag := result.msb, overflowFlag := value.saddOverflow 1#width.bits }
+        zeroFlag := result == 0#width.bits, signFlag := result.msb, overflowFlag := value.saddOverflow 1#width.bits }
     else { state with status := .fault }
   | .dec destination =>
     if state.canRead destination && state.canWrite destination then
@@ -448,7 +448,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let value := state.readOperand width destination
       let result := value - 1#width.bits
       next nextAddress { state.writeOperand width destination result with
-        zeroFlag := result.toNat == 0, signFlag := result.msb, overflowFlag := value.ssubOverflow 1#width.bits }
+        zeroFlag := result == 0#width.bits, signFlag := result.msb, overflowFlag := value.ssubOverflow 1#width.bits }
     else { state with status := .fault }
   | .jmp target =>
     if target.width.getD .qword == .qword && state.canRead target then

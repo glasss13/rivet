@@ -209,13 +209,6 @@ theorem Contract.imul (address : BitVec 64) (destination source : Operand) (imme
   simp only [Option.getD_some, next]
   cases immediate <;> rfl
 
-private theorem toNat_beq_zero (value : BitVec w) : (value.toNat == 0) = (value == 0) := by
-  apply Bool.eq_iff_iff.mpr
-  simp only [beq_iff_eq]
-  constructor
-  · intro equal; exact BitVec.eq_of_toNat_eq equal
-  · intro equal; rw [equal]; rfl
-
 theorem Contract.mul (address : BitVec 64) (signed : Bool) (source : Reg) :
     Block (Op.at (.mul signed source) address length) {
       changes _ _ := .all
@@ -316,8 +309,7 @@ theorem Contract.tzcnt (address : BitVec 64) (destination source : Operand)
   refine ⟨choice.signFlag, choice.overflowFlag, ?_⟩
   simp only [stepOp, valid, readable, Bool.true_and, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, toNat_beq_zero]
-  rfl
+  simp only [Option.getD_some, next]
 
 theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
     (width : Width := destination.width.getD .qword)
@@ -340,7 +332,7 @@ theorem Contract.bsr (address : BitVec 64) (destination source : Operand)
   refine ⟨choice.carryFlag, choice.signFlag, choice.overflowFlag, ?_⟩
   simp only [stepOp, valid, readable, Bool.true_and, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, toNat_beq_zero]
+  simp only [Option.getD_some, next]
   by_cases zero : initial.readOperand width source = 0#width.bits <;> simp [zero]
 
 theorem Contract.bt (address : BitVec 64) (base index : Operand)
@@ -416,9 +408,7 @@ theorem Contract.shift (address : BitVec 64) (operation : ShiftOp) (destination 
   rw [hasWidth]
   simp only [Option.getD_some, beq_iff_eq]
   generalize (initial.readOperand .byte count).toNat % (if width = .qword then 64 else 32) = amount
-  by_cases zero : amount = 0
-  · cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
-  · cases operation <;> simp only [toNat_beq_zero] <;> simp [zero, next]
+  by_cases zero : amount = 0 <;> cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
 
 theorem Contract.rotate (address : BitVec 64) (operation : RotateOp) (destination count : Operand)
     (width : Width := destination.width.getD .qword)
@@ -445,9 +435,7 @@ theorem Contract.rotate (address : BitVec 64) (operation : RotateOp) (destinatio
   rw [hasWidth]
   simp only [Option.getD_some, beq_iff_eq]
   generalize (initial.readOperand .byte count).toNat % (if width = .qword then 64 else 32) = amount
-  by_cases zero : amount = 0
-  · cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
-  · cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
+  by_cases zero : amount = 0 <;> cases operation <;> simp [zero, next, MachineState.writeOperand_flags]
 
 theorem Contract.not (address : BitVec 64) (destination : Operand)
     (width : Width := destination.width.getD .qword)
@@ -522,8 +510,7 @@ theorem Contract.inc (address : BitVec 64) (destination : Operand)
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
   simp only [stepOp, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, toNat_beq_zero]
-  rfl
+  simp only [Option.getD_some, next]
 
 theorem Contract.dec (address : BitVec 64) (destination : Operand)
     (width : Width := destination.width.getD .qword)
@@ -540,8 +527,7 @@ theorem Contract.dec (address : BitVec 64) (destination : Operand)
   refine Block.of_step fun initial choice _ ⟨readable, writable⟩ => ?_
   simp only [stepOp, readable, writable, Bool.and_self, ite_true]
   rw [hasWidth]
-  simp only [Option.getD_some, next, toNat_beq_zero]
-  rfl
+  simp only [Option.getD_some, next]
 
 theorem Contract.nop (address : BitVec 64) : Block (Op.at .nop address length) {
       changes _ _ := .all
