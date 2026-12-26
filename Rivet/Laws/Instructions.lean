@@ -826,7 +826,6 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
 theorem Contract.sysMprotect (address : BitVec 64) (access : Access) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 10#64)
           (protection : Access.ofProtection (s.registers .rdx) = some access)
-          (aligned : (s.registers .rdi).toNat % 4096 = 0)
           (sized : ((s.registers .rsi).toNat + 4095) / 4096 * 4096 = 4096),
         permits s.kernel (fun access => access.mapped && !access.executable)
           (s.registers .rdi) 4096 = true
@@ -840,19 +839,18 @@ theorem Contract.sysMprotect (address : BitVec 64) (access : Access) : Block (Op
         (∃ rcx r11 returned, syscallError returned = true ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
             status := .running (address + BitVec.ofNat 64 length) }) } := by
-  refine Block.of_step fun initial choice _ ⟨number, protection, aligned, sized, plain⟩ => ?_
-  simp only [stepOp, number, protection, aligned, sized, plain, next, BitVec.reduceBEq, Nat.reduceBNe,
-    Nat.reduceBEq, Bool.false_eq_true, Bool.and_self, ↓reduceIte]
-  by_cases zero : choice.returned = 0#64
-  · exact .inl ⟨choice.rcx, choice.r11, by simp [zero]⟩
-  exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, by simp [zero]⟩
+  refine Block.of_step fun initial choice _ ⟨number, protection, sized, plain⟩ => ?_
+  simp only [stepOp, number, protection, sized, plain, next, BitVec.reduceBEq, Nat.reduceBEq,
+    Bool.false_eq_true, Bool.and_self, ↓reduceIte]
+  split
+  · exact .inr ⟨_, _, _, choice.error.property, rfl⟩
+  split
+  · exact .inl ⟨_, _, rfl⟩
+  · exact .inr ⟨_, _, _, choice.error.property, rfl⟩
 
-theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (nonempty : 0 < size) :
-    Block (Op.at .syscall address length) {
+theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) : Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 11#64)
-          (aligned : (s.registers .rdi).toNat % 4096 = 0)
-          (sized : ((s.registers .rsi).toNat + 4095) / 4096 * 4096 = size)
-          (below : (s.registers .rdi).toNat + size ≤ 2^63),
+          (sized : ((s.registers .rsi).toNat + 4095) / 4096 * 4096 = size),
         permits s.kernel (fun access => !access.executable) (s.registers .rdi) size = true
       changes _ _ := .all
       ensures s t :=
@@ -864,14 +862,13 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) (nonempty : 0 < si
         (∃ rcx r11 returned, syscallError returned = true ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
             status := .running (address + BitVec.ofNat 64 length) }) } := by
-  refine Block.of_step fun initial choice _ ⟨number, aligned, sized, below, plain⟩ => ?_
-  have empty : (size == 0) = false := by simp; omega
-  have wraps : decide ((initial.registers .rdi).toNat + size > 2^63) = false := by simp; omega
-  simp only [stepOp, number, aligned, sized, plain, empty, wraps, next, BitVec.reduceBEq, Nat.reduceBNe,
-    Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-  by_cases zero : choice.returned = 0#64
-  · exact .inl ⟨choice.rcx, choice.r11, by simp [zero]⟩
-  exact .inr ⟨choice.rcx, choice.r11, _, choice.error.property, by simp [zero]⟩
+  refine Block.of_step fun initial choice _ ⟨number, sized, plain⟩ => ?_
+  simp only [stepOp, number, sized, plain, next, BitVec.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+  split
+  · exact .inr ⟨_, _, _, choice.error.property, rfl⟩
+  split
+  · exact .inl ⟨_, _, rfl⟩
+  · exact .inr ⟨_, _, _, choice.error.property, rfl⟩
 
 theorem Contract.sysBrk (address : BitVec 64) : Block (Op.at .syscall address length) {
       requires s := s.registers .rax = 12#64
