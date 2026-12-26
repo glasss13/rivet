@@ -7,60 +7,7 @@ import all Rivet.Interpreter.Memory
 namespace Rivet.Internal
 open MachineState Address
 
-attribute [rivet] MachineState.canRead MachineState.canWrite
-
-@[rivet] theorem MachineState.readOperand_reg8 (state : MachineState) (register : Reg8) :
-    state.readOperand .byte (.reg8 register) = (state.registers register.parent >>> register.offset).setWidth 8 := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_reg16 (state : MachineState) (register : Reg16) :
-    state.readOperand .word (.reg16 register) = (state.registers register.parent).setWidth 16 := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_reg32 (state : MachineState) (register : Reg32) :
-    state.readOperand .dword (.reg32 register) = (state.registers register.parent).setWidth 32 := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_reg64 (state : MachineState) (register : Reg) :
-    state.readOperand .qword (.reg64 register) = state.registers register := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_byte (state : MachineState) (address : Address) :
-    state.readOperand .byte (.memory .byte address) = readLittleEndian state.memory (address.evaluate state.registers) 1 := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_word (state : MachineState) (address : Address) :
-    state.readOperand .word (.memory .word address) = readLittleEndian state.memory (address.evaluate state.registers) 2 := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_dword (state : MachineState) (address : Address) :
-    state.readOperand .dword (.memory .dword address) = readLittleEndian state.memory (address.evaluate state.registers) 4 := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_qword (state : MachineState) (address : Address) :
-    state.readOperand .qword (.memory .qword address) = readLittleEndian state.memory (address.evaluate state.registers) 8 := by
-  simp [readOperand]
-@[rivet] theorem MachineState.readOperand_immediate (state : MachineState) (width : Width) (value : Int) :
-    state.readOperand width (.immediate value) = BitVec.ofInt width.bits value := by
-  simp [readOperand]
-
-@[rivet] theorem MachineState.writeOperand_reg8 (state : MachineState) (register : Reg8) (value : BitVec 8) :
-    state.writeOperand .byte (.reg8 register) value = state.writeRegister register.parent
-      ((state.registers register.parent &&& ~~~(255#64 <<< register.offset)) |||
-        value.setWidth 64 <<< register.offset) := by
-  simp [writeOperand]
-@[rivet] theorem MachineState.writeOperand_reg16 (state : MachineState) (register : Reg16) (value : BitVec 16) :
-    state.writeOperand .word (.reg16 register) value = state.writeRegister register.parent
-      ((state.registers register.parent &&& ~~~(65535#64)) ||| value.setWidth 64) := by
-  simp [writeOperand]
-@[rivet] theorem MachineState.writeOperand_reg32 (state : MachineState) (register : Reg32) (value : BitVec 32) :
-    state.writeOperand .dword (.reg32 register) value = state.writeRegister register.parent (value.setWidth 64) := by
-  simp [writeOperand]
-@[rivet] theorem MachineState.writeOperand_reg64 (state : MachineState) (register : Reg) (value : BitVec 64) :
-    state.writeOperand .qword (.reg64 register) value = state.writeRegister register value := by
-  simp [writeOperand]
-@[rivet] theorem MachineState.writeOperand_memory (state : MachineState) (width : Width) (address : Address)
-    (value : BitVec width.bits) :
-    state.writeOperand width (.memory width address) value =
-      state.writeMemory (address.evaluate state.registers) width value := by
-  simp [writeOperand]
-@[rivet] theorem MachineState.writeOperand_immediate (state : MachineState) (width : Width) (operand : Int)
-    (value : BitVec width.bits) :
-    state.writeOperand width (.immediate operand) value = state := by
-  simp [writeOperand]
+attribute [rivet] MachineState.canRead MachineState.canWrite MachineState.readOperand MachineState.writeOperand
 
 attribute [rivet] Reg8.parent Reg8.offset Reg16.parent Reg32.parent
 

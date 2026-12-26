@@ -121,7 +121,7 @@ def MachineState.writeMemory (state : MachineState) (address : BitVec 64) (width
     (value : BitVec n) : MachineState :=
   { state with memory := state.memory.storeBytes address width.bytes (littleEndianAt value address) }
 
-@[no_expose, irreducible] def MachineState.readOperand (state : MachineState) (width : Width) : Operand → BitVec width.bits
+@[irreducible] def MachineState.readOperand (state : MachineState) (width : Width) : Operand → BitVec width.bits
   | .reg8 register => (state.registers register.parent >>> register.offset).setWidth width.bits
   | .reg16 register => (state.registers register.parent).setWidth width.bits
   | .reg32 register => (state.registers register.parent).setWidth width.bits
@@ -129,7 +129,7 @@ def MachineState.writeMemory (state : MachineState) (address : BitVec 64) (width
   | .memory size address => (readLittleEndian state.memory (address.evaluate state.registers) size.bytes).setWidth width.bits
   | .immediate value => BitVec.ofInt width.bits value
 
-@[no_expose, irreducible] def MachineState.writeOperand (state : MachineState) (width : Width) (operand : Operand)
+@[irreducible] def MachineState.writeOperand (state : MachineState) (width : Width) (operand : Operand)
     (value : BitVec width.bits) : MachineState :=
   match operand with
   | .reg8 register => state.writeRegister register.parent
