@@ -97,6 +97,23 @@ def storeSlices (memory : Memory) (bytes : List (Fin 256)) : List (BitVec 64 × 
 private def Internal.arrayAt (bytes : Array (Fin 256)) (base : BitVec 64) (rest : Memory) : Memory :=
   fun address => bytes[(address - base).toNat]?.getD (rest address)
 
+-- Build the readv buffers once. Compiling storeSlices directly rebuilds them on every byte lookup.
+@[macro_inline] private def storeArrays (memory : Memory) (bytes : List (Fin 256))
+    (slices : List (BitVec 64 × Nat)) : Memory :=
+  (slices.foldl (fun (mem, data) (buffer, length) =>
+    (mem.storeBytes buffer length (Internal.arrayAt (data.take length).toArray buffer mem), data.drop length))
+    (memory, bytes)).1
+
+@[local csimp] private theorem storeSlices_eq_storeArrays : storeSlices = storeArrays := by
+  have same (data : List (Fin 256)) (buffer : BitVec 64) (mem : Memory) :
+      bytesAt data buffer mem = Internal.arrayAt data.toArray buffer mem := by
+    funext address
+    simp [Internal.arrayAt, bytesAt]
+  funext memory bytes slices
+  induction slices generalizing memory bytes with
+  | nil => rfl
+  | cons slice rest ih => rw [storeSlices, ih, same]; rfl
+
 private def readCount (available count : Nat) (returned : BitVec 64) (limit := 0x7ffff000#64) : Bool :=
   (returned.toNat ≤ count && returned ≤ limit && returned.toNat ≤ available &&
     (count == 0 || available == 0 || returned != 0#64))
