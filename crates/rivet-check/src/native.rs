@@ -262,23 +262,17 @@ impl TracedChild {
         let registers = ptrace::getregs(self.pid)?;
         let floating_point = ptrace::getregset::<ptrace::regset::NT_PRFPREG>(self.pid)?;
         let status = match signal {
-            Signal::SIGTRAP => {
-                // Stepping over a real `syscall` stops with TRAP_BRKPT on this kernel; reject
-                // `int3` (SI_KERNEL) and delivered SIGTRAP (SI_USER).
-                let step_trap = initial
+            // Stepping over a real `syscall` stops with TRAP_BRKPT on this kernel; reject
+            // `int3` (SI_KERNEL) and delivered SIGTRAP (SI_USER).
+            Signal::SIGTRAP
+                if initial
                     || matches!(
                         ptrace::getsiginfo(self.pid)?.si_code,
                         libc::TRAP_TRACE | libc::TRAP_BRKPT
-                    );
-                if step_trap {
-                    Status::Running {
-                        address: registers.rip,
-                    }
-                } else {
-                    Status::Signal {
-                        number: signal as i32,
-                        address: registers.rip,
-                    }
+                    ) =>
+            {
+                Status::Running {
+                    address: registers.rip,
                 }
             }
             Signal::SIGSEGV | Signal::SIGBUS | Signal::SIGFPE => Status::Fault,
