@@ -66,13 +66,9 @@ def Kernel.setAccess (kernel : Kernel) (base : BitVec 64) (length : Nat) (access
 def Kernel.setBreak (kernel : Kernel) (target : BitVec 64) : Kernel :=
   { kernel with programBreak := target }
 
-private def allPermitted (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) : Nat → Nat → Bool
-  | _, 0 => true
-  | offset, remaining + 1 =>
-    test (kernel.access (base + BitVec.ofNat 64 offset)) && allPermitted kernel test base (offset + 1) remaining
-
 @[no_expose, irreducible] def permits (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) (length : Nat) : Bool :=
-  base.toNat + length ≤ 2^64 && allPermitted kernel test base 0 length
+  base.toNat + length ≤ 2^64 &&
+    decide (∀ offset < length, test (kernel.access (base + BitVec.ofNat 64 offset)) = true)
 
 structure Region where
   private mk ::

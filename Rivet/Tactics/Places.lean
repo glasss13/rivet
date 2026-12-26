@@ -16,12 +16,11 @@ meta def leProof (a b : Expr) : Expr := mkApp3 (mkConst ``Nat.le_of_ble_eq_true)
 -- Return the base, byte offset, and a proof that their sum is the pointer.
 meta partial def offset (pointer : Expr) : MetaM (Expr × Nat × Expr) := do
   let pointer ← instantiateMVars pointer
-  if let some ⟨width, value⟩ ← getBitVecValue? pointer then
-    if width == 64 then return (toExpr 0#64, value.toNat, mkApp (mkConst ``Offset.literal) pointer)
+  if let some ⟨_, value⟩ ← getBitVecValue? pointer then
+    return (toExpr 0#64, value.toNat, mkApp (mkConst ``Offset.literal) pointer)
   let folded (inner literal : Expr) (law : Name) (sum : Nat → Nat → Nat) :
       MetaM (Option (Expr × Nat × Expr)) := do
-    let some ⟨width, value⟩ ← getBitVecValue? literal | return none
-    unless width == 64 do return none
+    let some ⟨_, value⟩ ← getBitVecValue? literal | return none
     let (base, bytes, proof) ← offset inner
     let total := sum bytes value.toNat % 2^64
     return some (base, total, mkApp5 (mkConst law) inner base (mkRawNatLit bytes) proof literal)

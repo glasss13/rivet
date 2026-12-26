@@ -115,9 +115,7 @@ private meta def syscallOperands (scope : ReadBack.Walk) (state : Expr) (contrac
 
 private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (operation : Expr) :
     MetaM (Name × Array Expr) := do
-  let args := operation.getAppArgs
-  let some ctor := operation.getAppFn.constName?
-    | throwError "rivet_step: unrecognized operation {operation}"
+  let ctor := operation.getAppFn.constName!
   if ctor == ``Op.syscall then
     let at_ := m!"rivet_step: the instruction at 0x{Fetch.hex pc} is `syscall`"
     let modeled := MessageData.joinSep (syscalls.map fun (number, call, _) => m!"`{call}`, {number}") ", "
@@ -128,9 +126,7 @@ private meta def contractFor (scope : ReadBack.Walk) (state : Expr) (pc : Nat) (
     let some (_, _, contract, _) := syscalls.find? (·.1 == value.toNat)
       | throwError "{at_}, and `rax` is {value.toNat}: a system call Rivet does not model. It models only {modeled}."
     return (contract, ← syscallOperands scope state contract at_)
-  let name := Name.str `Rivet.Contract ctor.getString!
-  unless (← getEnv).contains name do throwError "rivet_step: unsupported operation {operation}"
-  return (name, args)
+  return (.str `Rivet.Contract ctor.getString!, operation.getAppArgs)
 
 private meta def instantiate (rule : Expr) (explicit : Array Expr) : MetaM (Expr × Array MVarId) := do
   let mut spine ← inferType rule
@@ -138,9 +134,7 @@ private meta def instantiate (rule : Expr) (explicit : Array Expr) : MetaM (Expr
   let mut remaining := explicit.toList
   let mut sides := #[]
   while let .forallE name domain body info := spine do
-    let argument ← if let some value := domain.getOptParamDefault? then
-        whnfD (value.instantiateRev args)
-      else if info.isExplicit then
+    let argument ← if info.isExplicit then
         match remaining with
         | next :: tail =>
           remaining := tail
@@ -180,8 +174,6 @@ private meta def continuations (proof result : Expr) (goals : Array MVarId) : Me
 private meta partial def outcomes (goal : MVarId) (fact : FVarId) : MetaM (Array MVarId) := goal.withContext do
   let type ← whnfR (← fact.getType)
   if type.isAppOf ``Eq then return #[(← substCore goal fact).2]
-  unless [``Exists, ``Or, ``And].contains (type.getAppFn.constName?.getD .anonymous) do
-    throwError "expected a state equation in the contract postcondition: {type}"
   let mut result := #[]
   for branch in ← goal.cases fact do
     if type.isAppOf ``And then
@@ -439,16 +431,9 @@ private meta def discharge (scope : ReadBack.Walk) (pc : Nat) (goal : MVarId) : 
   named.setTag tag
   if ← plain named then return none
   let shown ← named.withContext do instantiateMVars (← named.getType)
-  let found ← named.withContext do
-    for (source, part) in scope.fields do
-      let result ← scope.walk part
-      unless ← Places.same result.expr shown do continue
-      named.assign (← match result.proof? with
-        | some equal => mkEqMP equal source
-        | none => mkExpectedTypeHint source shown)
-      return true
-    return false
-  if found then return none
+  if let some proof ← named.withContext (scope.fact? shown) then
+    named.assign proof
+    return none
   if let some proof ← named.withContext (permitAll scope pc shown) then
     named.assign proof
     return none
@@ -617,7 +602,7 @@ open Step in
     if pc? == some target then break
     if pc?.isNone then
       let goal ← leave walk none
-      throwError ← goal.withContext do noAddress "rivet_step to" (← currentState goal)
+      goal.withContext do throwError ← noAddress "rivet_step to" (← currentState goal)
     scope ← ReadBack.Walk.make walk (prior? := some scope)
   let goals := #[← leave walk named?] ++ left
   closeStep goal goals

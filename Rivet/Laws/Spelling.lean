@@ -9,16 +9,18 @@ namespace Rivet.Internal
 
 section Identities
 
-attribute [rivet] Nat.add_zero
+attribute [rivet] Nat.add_zero Nat.mul_one
 attribute [rivet] BitVec.setWidth_setWidth_of_le BitVec.setWidth_eq BitVec.setWidth_zero
   BitVec.extractLsb'_eq_self BitVec.ushiftRight_zero BitVec.shiftLeft_zero
   BitVec.xor_self BitVec.and_self BitVec.sub_self BitVec.sub_zero
   BitVec.zero_add BitVec.add_zero BitVec.one_mul BitVec.mul_one
+  BitVec.zero_or
 
 attribute [rivet] and_self or_false false_or or_true true_or and_true true_and and_false false_and
   not_true_eq_false not_false_eq_true eq_self true_implies false_implies Classical.not_not
   Bool.false_eq_true Bool.true_eq_false Bool.not_true Bool.not_false
   Bool.not_eq_true' Bool.and_eq_true Bool.or_eq_true Bool.and_true
+  Bool.or_false Bool.false_or Bool.false_and decide_true decide_false
   decide_eq_true_eq decide_eq_false_iff_not beq_iff_eq beq_eq_false_iff_ne ne_eq
 
 attribute [rivet] List.all_nil List.all_cons List.map_nil List.map_cons List.sum_nil List.sum_cons
@@ -69,6 +71,7 @@ dsimproc [rivet] intToNat (Int.toNat _) := Int.reduceToNat
 simproc [rivet] intLe ((_ : Int) ≤ _) := Int.reduceLE
 simproc [rivet] intLt ((_ : Int) < _) := Int.reduceLT
 
+attribute [rivet] BitVec.ofNat_eq_ofNat
 dsimproc [rivet] wordOfNat (BitVec.ofNat _ _) := BitVec.reduceOfNat
 dsimproc [rivet] wordAdd ((_ + _ : BitVec _)) := BitVec.reduceAdd
 dsimproc [rivet] wordSub ((_ - _ : BitVec _)) := BitVec.reduceSub
@@ -184,6 +187,9 @@ attribute [rivet] BitVec.lt_irrefl BitVec.not_lt BitVec.not_le
 @[rivet] theorem lt_or_eq_iff_le {a b : BitVec w} : (a < b ∨ a = b) ↔ a ≤ b := by
   bv_omega
 
+@[rivet] theorem sub_eq_zero_iff (x y : BitVec w) : x - y = 0#w ↔ x = y := by
+  simp [BitVec.sub_eq_iff_eq_add]
+
 -- After CMP, SF = OF means signed y ≤ x.
 attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
 
@@ -203,33 +209,34 @@ attribute [rivet] bne_iff_ne Int.not_lt Int.not_le
   all_goals rw [Bool.eq_iff_iff]; simp only [decide_eq_true_eq, Bool.or_eq_true]
   · rw [inside low high]; omega
   all_goals omega
-@[rivet] theorem msb_eq_ssubOverflow_zero_iff (x : BitVec w) :
-    (x.msb = x.ssubOverflow 0#w) ↔ 0 ≤ x.toInt := by
-  simpa using msb_sub_eq_ssubOverflow_iff x 0
+@[rivet] theorem ssubOverflow_self (x : BitVec w) : x.ssubOverflow x = false := by
+  simp [BitVec.ssubOverflow, Int.pow_pos, Int.le_of_lt]
+@[rivet] theorem ssubOverflow_zero (x : BitVec w) : x.ssubOverflow 0#w = false := by
+  have := x.toInt_lt; have := x.le_toInt; simp [BitVec.ssubOverflow, *]
+@[rivet] theorem msb_eq_true_iff (x : BitVec w) : x.msb = true ↔ x.toInt < 0 := by
+  simp [BitVec.msb_eq_toInt]
+@[rivet] theorem msb_eq_false_iff (x : BitVec w) : x.msb = false ↔ 0 ≤ x.toInt := by
+  simp [BitVec.msb_eq_toInt]
 
-@[rivet] theorem toInt_lt_or_eq_iff_le {x y : BitVec w} : (x.toInt < y.toInt ∨ x = y) ↔ x.toInt ≤ y.toInt := by
+@[rivet] theorem toInt_lt_or_eq_iff_le {x y : BitVec w} {a b : Int} (left : x.toInt = a) (right : y.toInt = b) :
+    (a < b ∨ x = y) ↔ a ≤ b := by
   rw [← BitVec.toInt_inj]; omega
-@[rivet] theorem toInt_le_and_ne_iff_lt {x y : BitVec w} : (y.toInt ≤ x.toInt ∧ ¬x = y) ↔ y.toInt < x.toInt := by
+@[rivet] theorem toInt_le_and_ne_iff_lt {x y : BitVec w} {a b : Int} (left : x.toInt = a) (right : y.toInt = b) :
+    (b ≤ a ∧ ¬x = y) ↔ b < a := by
   rw [← BitVec.toInt_inj]; omega
-@[rivet] theorem toInt_lt_or_eq_iff_le_right {x y : BitVec w} {c : Int} (value : y.toInt = c) :
-    (x.toInt < c ∨ x = y) ↔ x.toInt ≤ c := by
-  subst value; exact toInt_lt_or_eq_iff_le
-@[rivet] theorem toInt_lt_or_eq_iff_le_left {x y : BitVec w} {c : Int} (value : x.toInt = c) :
-    (c < y.toInt ∨ x = y) ↔ c ≤ y.toInt := by
-  subst value; exact toInt_lt_or_eq_iff_le
-@[rivet] theorem toInt_le_and_ne_iff_lt_right {x y : BitVec w} {c : Int} (value : y.toInt = c) :
-    (c ≤ x.toInt ∧ ¬x = y) ↔ c < x.toInt := by
-  subst value; exact toInt_le_and_ne_iff_lt
-@[rivet] theorem toInt_le_and_ne_iff_lt_left {x y : BitVec w} {c : Int} (value : x.toInt = c) :
-    (y.toInt ≤ c ∧ ¬x = y) ↔ y.toInt < c := by
-  subst value; exact toInt_le_and_ne_iff_lt
 
 end Comparisons
 
 section PartialRegisters
 
-@[rivet] theorem read_low_byte (register : BitVec 64) (value : BitVec 8) :
-    (register &&& 0xffffffffffffff00#64 ||| value.setWidth 64).setWidth 8 = value := by
+attribute [rivet] BitVec.signExtend_eq_setWidth_of_le
+@[rivet] theorem setWidth_signExtend (value : BitVec w) (narrower : v ≤ u) :
+    (value.signExtend u).setWidth v = value.signExtend v := by
+  ext i inside
+  simp [BitVec.getElem_signExtend, BitVec.getElem_setWidth, show i < u by omega]
+
+@[rivet] theorem read_low_byte (register value : BitVec 64) :
+    (register &&& 0xffffffffffffff00#64 ||| value).setWidth 8 = value.setWidth 8 := by
   ext i; simp
 @[rivet] theorem write_low_byte_twice (register : BitVec 64) (first second : BitVec 8) :
     (register &&& 0xffffffffffffff00#64 ||| first.setWidth 64) &&& 0xffffffffffffff00#64 ||| second.setWidth 64 =
@@ -240,8 +247,8 @@ section PartialRegisters
     exact this i size
   simp only [BitVec.getElem_or, BitVec.getElem_and, mask, BitVec.getElem_setWidth]
   by_cases high : 8 ≤ i <;> simp [high, BitVec.getLsbD_of_ge]
-@[rivet] theorem read_low_word (register : BitVec 64) (value : BitVec 16) :
-    (register &&& 0xffffffffffff0000#64 ||| value.setWidth 64).setWidth 16 = value := by
+@[rivet] theorem read_low_word (register value : BitVec 64) :
+    (register &&& 0xffffffffffff0000#64 ||| value).setWidth 16 = value.setWidth 16 := by
   ext i; simp
 @[rivet] theorem write_low_word_twice (register : BitVec 64) (first second : BitVec 16) :
     (register &&& 0xffffffffffff0000#64 ||| first.setWidth 64) &&& 0xffffffffffff0000#64 ||| second.setWidth 64 =

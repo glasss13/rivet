@@ -57,6 +57,7 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
   let original ← getLCtx
   let mut listed := #[]
   let mut given := #[]
+  let mut sources := #[]
   for term in terms do
     let proof ← instantiateMVars (← withoutRecover <| Tactic.elabTerm term none)
     listed := listed.push proof
@@ -70,6 +71,7 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
     for (part, partType) in ← parts proof type do
       let (fact, next) ← (← goal.assert (← mkFreshUserName `fact) partType part).intro1P
       given := given.push fact
+      sources := sources.push part
       goal := next
   -- Check the arithmetic proof as a separate lemma under the same budget.
   let outer := goal
@@ -77,7 +79,7 @@ meta partial def arith (stx : Syntax) (fieldName : Name := .anonymous) : TacticM
   let close : TacticM Unit := outer.withContext do
     outer.assign (← mkAuxTheorem outerType (← instantiateMVars (mkMVar outer)) (zetaDelta := true))
   let simplifications ← `(Lean.Parser.Tactic.simpLemma| rivet_arith_simp)
-  let scope ← Walk.make goal (except := given) (extra := #[simplifications])
+  let scope ← Walk.make goal (except := sources ++ given.map mkFVar) (extra := #[simplifications])
   let some read ← scope.readBack goal given | close; setGoals others; return
   goal := read
   let readType ← goal.withContext do instantiateMVars (← goal.getType)

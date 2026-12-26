@@ -129,9 +129,5 @@ theorem fields {a b : FileSystem} (h : a = b) :
 @[rivet] abbrev descriptors_put := congrArg FileSystem.descriptors (FileSystem.put.eq_def fs fd bytes)
 @[rivet] abbrev contents_consume := congrArg FileSystem.contents (FileSystem.consume.eq_def fs fd n)
 @[rivet] abbrev descriptors_consume := congrArg FileSystem.descriptors (FileSystem.consume.eq_def fs fd n)
-
-@[rivet] theorem descriptor_setPosition (k : BitVec 32) :
-    (fs.setPosition fd n).descriptors k =
-      if k = fd then (fs.descriptors fd).map fun d => { d with position := n } else fs.descriptors k := rfl
 end Internal.FileSystem
 end Rivet

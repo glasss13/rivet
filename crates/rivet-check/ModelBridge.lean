@@ -215,7 +215,8 @@ def evaluate (request : Request) : Outcome := Id.run do
       | some (_, byte) => Fin.ofNat 256 byte
       | none => current.memory address
     let next := step current ⟨observed.signFlag, observed.zeroFlag, observed.carryFlag,
-      observed.overflowFlag, linux .rcx, linux .r11, linux .rax, bytes, false⟩
+      observed.overflowFlag, linux .rcx, linux .r11, linux .rax,
+      if failed : syscallError (linux .rax) = true then ⟨linux .rax, failed⟩ else ⟨-5#64, by decide⟩, bytes, false⟩
     let (settled, writes, memory) := match request.maps.find? (·.1 == index) with
       | some (_, after) => (after, #[], differs mappings after next)
       | none =>

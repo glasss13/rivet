@@ -23,7 +23,7 @@ variable {world : World}
 
 theorem Block.done {s t : MachineState} {c : Changes} {Q : MachineState → Prop}
     (post : Q t := by rivet_known) (kept : t.SameExcept s c := by rivet_known) : Internal.Reaches s c Q world t :=
-  ⟨fun choices _ => ⟨t, ⟨0, execute_zero t choices⟩, kept, post⟩⟩
+  ⟨fun choices _ => ⟨t, ⟨0, by rw [execute]⟩, kept, post⟩⟩
 
 -- Only the final state must respect the outer frame. An inner block can make temporary changes.
 theorem Block.then {t₀ s t : MachineState} {c₁ c : Changes} {P Q : MachineState → Prop}

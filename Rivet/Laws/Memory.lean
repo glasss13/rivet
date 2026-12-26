@@ -10,22 +10,6 @@ namespace Rivet
 abbrev RangesApart (low high otherLow otherHigh : Nat) : Prop :=
   high ≤ otherLow ∨ otherHigh ≤ low ∨ high ≤ low ∨ otherHigh ≤ otherLow
 
-private theorem foldr_bytes {first second : Nat → Nat} {size : Nat}
-    (same : ∀ offset < size, first offset = second offset) :
-    (List.range size).foldr (fun offset value => first offset + 256 * value) 0 =
-      (List.range size).foldr (fun offset value => second offset + 256 * value) 0 := by
-  have each : ∀ offsets : List Nat, (∀ offset ∈ offsets, offset < size) →
-      offsets.foldr (fun offset value => first offset + 256 * value) 0 =
-        offsets.foldr (fun offset value => second offset + 256 * value) 0 := by
-    intro offsets bounded
-    induction offsets with
-    | nil => rfl
-    | cons offset rest inductionHypothesis =>
-      simp only [List.foldr_cons]
-      rw [same offset (bounded offset List.mem_cons_self),
-        inductionHypothesis (fun other member => bounded other (List.mem_cons_of_mem _ member))]
-  exact each _ (fun offset member => List.mem_range.mp member)
-
 theorem readSlice_add {memory : Memory} {address : BitVec 64} (first second : Nat) :
     readSlice memory address (first + second) =
       readSlice memory address first ++ readSlice memory (address + BitVec.ofNat 64 first) second := by
@@ -73,137 +57,80 @@ theorem readSlice_bytesAt {bytes : List (Fin 256)} {base : BitVec 64} {rest : Me
     congr 3
     omega
 
-private theorem foldr_littleEndian (value offset size : Nat) :
-    (List.range size).foldr (fun index rest => value / 256^(offset + index) % 256 + 256 * rest) 0 =
-      value / 256^offset % 256^size := by
-  induction size generalizing offset with
-  | zero => simp [Nat.mod_one]
-  | succ size inductionHypothesis =>
-    rw [List.range_succ_eq_map, List.foldr_cons, List.foldr_map]
-    have shifted : (fun index rest => value / 256^(offset + (index + 1)) % 256 + 256 * rest) =
-        (fun index rest => value / 256^((offset + 1) + index) % 256 + 256 * rest) := by
-      funext index rest
-      rw [show offset + (index + 1) = (offset + 1) + index by omega]
-    simp only [Nat.succ_eq_add_one, Nat.add_zero]
-    rw [shifted, inductionHypothesis (offset + 1), Nat.pow_succ 256 size, Nat.mul_comm _ 256,
-      Nat.mod_mul, Nat.pow_succ 256 offset, ← Nat.div_div_eq_div_mul]
+private theorem foldr_testBit (byte : Nat → Fin 256) (size index : Nat) :
+    ((List.range size).foldr (fun offset value => (byte offset).val + 256 * value) 0).testBit index =
+      (decide (index < 8 * size) && (byte (index / 8)).val.testBit (index % 8)) := by
+  induction size generalizing byte index with
+  | zero => simp
+  | succ size ih =>
+    rw [List.range_succ_eq_map, List.foldr_cons, List.foldr_map, Nat.add_comm,
+      Nat.testBit_two_pow_mul_add (i := 8) _ (byte 0).isLt, ih fun offset => byte (offset + 1)]
+    split
+    · next low => simp [Nat.div_eq_of_lt low, Nat.mod_eq_of_lt low, show index < 8 * (size + 1) by omega]
+    · next high =>
+      rw [show (index - 8) / 8 + 1 = index / 8 by omega, show (index - 8) % 8 = index % 8 by omega]
+      congr 2
+      simp only [eq_iff_iff]
+      omega
+
+private theorem readLittleEndian_getLsbD (memory : Memory) (address : BitVec 64) (size index : Nat) :
+    (readLittleEndian memory address size).getLsbD index =
+      (decide (index < 8 * size) && (memory (address + BitVec.ofNat 64 (index / 8))).val.testBit (index % 8)) := by
+  simp [readLittleEndian, BitVec.getLsbD_ofNat, foldr_testBit fun offset => memory (address + BitVec.ofNat 64 offset)]
 
 theorem readLittleEndian_littleEndianAt {value : BitVec n} {base address : BitVec 64} (offset : Nat) {size : Nat}
     (place : address = base + BitVec.ofNat 64 offset) (fits : offset + size ≤ 2^64) :
     readLittleEndian (littleEndianAt value base) address size =
       value.extractLsb' (8 * offset) (8 * size) := by
   subst address
-  apply BitVec.eq_of_toNat_eq
-  simp only [readLittleEndian, BitVec.toNat_ofNat, BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
-  rw [foldr_bytes (second := fun index => value.toNat / 256^(offset + index) % 256) (fun index bound => by
-    simp only [littleEndianAt, Nat.shiftRight_eq_div_pow, Nat.pow_mul, show 2 ^ 8 = 256 by rfl]
-    congr 3
-    bv_omega)]
-  rw [foldr_littleEndian, Nat.pow_mul, Nat.pow_mul]
-  simp only [Nat.reducePow, Nat.mod_mod]
-
-private theorem foldr_bytes_lt {byte : Nat → Nat} (offsets : List Nat) (small : ∀ offset, byte offset < 256) :
-    offsets.foldr (fun offset value => byte offset + 256 * value) 0 < 256 ^ offsets.length := by
-  induction offsets with
-  | nil => simp
-  | cons offset rest inductionHypothesis =>
-    simp only [List.foldr_cons, List.length_cons, Nat.pow_succ]
-    have := small offset
-    omega
-
-private theorem readLittleEndian_succ_toNat (memory : Memory) (address : BitVec 64) (size : Nat) :
-    (readLittleEndian memory address (size + 1)).toNat =
-      (memory address).val + 256 * (readLittleEndian memory (address + 1#64) size).toNat := by
-  have small : ∀ (start : BitVec 64) (offset : Nat), (memory (start + BitVec.ofNat 64 offset)).val < 256 :=
-    fun _ _ => (memory _).isLt
-  simp only [readLittleEndian, BitVec.toNat_ofNat]
-  rw [Nat.mod_eq_of_lt (by simpa [Nat.pow_mul] using foldr_bytes_lt (List.range (size + 1)) (small address)),
-    Nat.mod_eq_of_lt (by simpa [Nat.pow_mul] using foldr_bytes_lt (List.range size) (small (address + 1#64))),
-    List.range_succ_eq_map, List.foldr_cons, List.foldr_map]
-  simp only [BitVec.add_zero]
-  congr 2
-  apply foldr_bytes
-  intro offset _
-  congr 2
-  bv_omega
+  apply BitVec.eq_of_getLsbD_eq
+  intro index bound
+  have distance : (base + BitVec.ofNat 64 offset + BitVec.ofNat 64 (index / 8) - base).toNat = offset + index / 8 := by bv_omega
+  rw [readLittleEndian_getLsbD, BitVec.getLsbD_extractLsb']
+  simp only [littleEndianAt, distance, bound, decide_true, Bool.true_and, Nat.testBit_mod_two_pow _ 8,
+    show 256 = 2^8 by rfl, Nat.testBit_shiftRight, show index % 8 < 8 by omega, BitVec.getLsbD,
+    show 8 * (offset + index / 8) + index % 8 = 8 * offset + index by omega]
 
 theorem readLittleEndian_one {memory : Memory} {address : BitVec 64} :
     readLittleEndian memory address 1 = BitVec.ofFin (memory address) := by
   apply BitVec.eq_of_toNat_eq
   simp [readLittleEndian]
 
-private theorem readLittleEndian_add_toNat (memory : Memory) (address : BitVec 64) (first second : Nat) :
-    (readLittleEndian memory address (first + second)).toNat =
-      (readLittleEndian memory address first).toNat +
-        256 ^ first * (readLittleEndian memory (address + BitVec.ofNat 64 first) second).toNat := by
-  induction first generalizing address with
-  | zero => simp [readLittleEndian]
-  | succ first ih =>
-    rw [Nat.succ_add, readLittleEndian_succ_toNat, readLittleEndian_succ_toNat, ih (address + 1#64),
-      BitVec.add_assoc, BitVec.ofNat_add_ofNat, show 1 + first = first + 1 by omega,
-      Nat.pow_succ, Nat.mul_comm (256 ^ first) 256, Nat.mul_add, Nat.mul_assoc]
-    omega
-
 theorem readLittleEndian_extract {memory : Memory} {address : BitVec 64} {offset size : Nat} (total : Nat)
     (inside : offset + size ≤ total) :
     readLittleEndian memory (address + BitVec.ofNat 64 offset) size =
       (readLittleEndian memory address total).extractLsb' (8 * offset) (8 * size) := by
-  apply BitVec.eq_of_toNat_eq
-  have split : total = offset + (size + (total - (offset + size))) := by omega
-  have lowLt : (readLittleEndian memory address offset).toNat < 256 ^ offset := by
-    simpa [Nat.pow_mul] using (readLittleEndian memory address offset).isLt
-  have midLt : (readLittleEndian memory (address + BitVec.ofNat 64 offset) size).toNat < 256 ^ size := by
-    simpa [Nat.pow_mul] using (readLittleEndian memory (address + BitVec.ofNat 64 offset) size).isLt
-  have pos : 0 < 256 ^ offset := Nat.pow_pos (by omega)
-  simp only [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow]
-  rw [split, readLittleEndian_add_toNat, readLittleEndian_add_toNat, Nat.pow_mul, Nat.pow_mul]
-  change _ = (_ / 256 ^ offset) % 256 ^ size
-  rw [Nat.add_mul_div_left _ _ pos, Nat.div_eq_of_lt lowLt, Nat.zero_add,
-    Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt midLt]
+  apply BitVec.eq_of_getLsbD_eq
+  intro index bound
+  simp only [readLittleEndian_getLsbD, BitVec.getLsbD_extractLsb', bound, decide_true, Bool.true_and,
+    show 8 * offset + index < 8 * total by omega, show (8 * offset + index) / 8 = offset + index / 8 by omega,
+    Nat.mul_add_mod, BitVec.ofNat_add, BitVec.add_assoc]
 
 theorem readSlice_eq_iff_readLittleEndian {first second : Memory} {firstAddress secondAddress : BitVec 64} {size : Nat} :
     readSlice first firstAddress size = readSlice second secondAddress size ↔
       readLittleEndian first firstAddress size = readLittleEndian second secondAddress size := by
-  simp only [readSlice, List.map_inj_left, List.mem_range]
   constructor
   · intro same
-    unfold readLittleEndian
-    rw [foldr_bytes fun i bound => congrArg Fin.val (same i bound)]
-  · intro same offset bound
+    simpa [readSlice, readLittleEndian, List.foldr_map] using
+      congrArg (fun bytes => BitVec.ofNat (8 * size) (bytes.foldr (fun byte value => byte.val + 256 * value) 0)) same
+  · intro same
+    refine List.map_congr_left fun offset member => ?_
+    have bound := List.mem_range.mp member
     apply BitVec.ofFin.inj (w := 8)
     rw [← readLittleEndian_one, ← readLittleEndian_one, readLittleEndian_extract size bound, readLittleEndian_extract size bound, same]
 
 namespace Internal
 
-private theorem allPermitted_eq_true {kernel : Kernel} {test : Access → Bool} {base : BitVec 64} {start count : Nat} :
-    allPermitted kernel test base start count = true ↔
-      ∀ offset < count, test (kernel.access (base + BitVec.ofNat 64 (start + offset))) = true := by
-  induction count generalizing start with
-  | zero => simp [allPermitted]
-  | succ count ih =>
-    simp only [allPermitted, Bool.and_eq_true, ih]
-    constructor
-    · rintro ⟨here, rest⟩ offset bound
-      cases offset with
-      | zero => simpa using here
-      | succ offset =>
-        have := rest offset (by omega)
-        rwa [show start + (offset + 1) = start + 1 + offset by omega]
-    · intro each
-      refine ⟨by simpa using each 0 (by omega), fun offset bound => ?_⟩
-      have := each (offset + 1) (by omega)
-      rwa [show start + 1 + offset = start + (offset + 1) by omega]
-
 theorem permits_zero (kernel : Kernel) (test : Access → Bool) (base : BitVec 64) :
     permits kernel test base 0 = true := by
-  simp [permits, allPermitted, Nat.le_of_lt base.isLt]
+  simp [permits, Nat.le_of_lt base.isLt]
 
 theorem permits_iff {kernel : Kernel} {test : Access → Bool} {base : BitVec 64} {length : Nat} :
     permits kernel test base length = true ↔
       base.toNat + length ≤ 2^64 ∧
         ∀ address, base.toNat ≤ address.toNat → address.toNat < base.toNat + length →
           test (kernel.access address) = true := by
-  simp only [permits, Bool.and_eq_true, decide_eq_true_eq, allPermitted_eq_true, Nat.zero_add]
+  simp only [permits, Bool.and_eq_true, decide_eq_true_eq]
   constructor
   · intro ⟨fits, each⟩
     refine ⟨fits, fun address start finish => ?_⟩

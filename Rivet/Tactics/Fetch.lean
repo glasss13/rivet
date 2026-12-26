@@ -15,16 +15,11 @@ meta def addressValue? (address : Expr) : MetaM (Option Nat) := do
   let address ← instantiateMVars address
   if let some ⟨_, value⟩ ← getBitVecValue? address then return some value.toNat
   if address.hasFVar || address.hasMVar then return none
-  try
-    let value ← withTransparency .default <| whnf (← mkAppM ``BitVec.toNat #[address])
-    (evalNat value).run
-  catch _ => return none
+  let value ← withTransparency .default <| whnf (← mkAppM ``BitVec.toNat #[address])
+  (evalNat value).run
 
 meta section
 deriving instance ToExpr for Reg
-deriving instance ToExpr for Reg8
-deriving instance ToExpr for Reg16
-deriving instance ToExpr for Reg32
 deriving instance ToExpr for Width
 deriving instance ToExpr for Scale
 deriving instance ToExpr for Address

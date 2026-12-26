@@ -157,7 +157,6 @@ meta def unlisted (c : Expr) (listed : Name) (statement : Expr) : MetaM (Expr ×
 meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId × Option MessageData)) :=
     goal.withContext do
   let type ← whnfR (← instantiateMVars (← goal.getType))
-  if type.isForall then return ← leaves scope (← goal.intro1P).2
   if let some (t, s, c) := type.app3? ``MachineState.SameExcept then
     if t == s then
       goal.assign (← mkAppOptM ``MachineState.SameExcept.refl #[s, c])
@@ -167,9 +166,8 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
     if (← whnfD (mkApp (mkConst ``Changes.unrestricted) c)).isConstOf ``Bool.true then
       goal.assign (← mkAppOptM ``MachineState.SameExcept.all #[t, s, c, code, ← mkEqRefl (mkConst ``Bool.true)])
       return #[(code.mvarId!, none)]
-    let statement ← inferType (← mkAppOptM ``MachineState.SameExcept.mk #[t, s, c])
-    let .forallE _ registersType (.forallE _ xmmType _ _) _ := statement
-      | throwError "rivet_known: unexpected statement{indentExpr statement}"
+    let .forallE _ registersType (.forallE _ xmmType _ _) _ ← inferType (← mkAppOptM ``MachineState.SameExcept.mk #[t, s, c])
+      | unreachable!
     let (registers, found) ← unlisted c ``Changes.registers registersType.bindingBody!
     let (xmm, found) ← match ← sameXmm scope.history c t s with
       | some same => pure (same, found)
@@ -212,7 +210,7 @@ meta partial def leaves (scope : Walk) (goal : MVarId) : TacticM (Array (MVarId 
 meta def stops (scope : Walk) (type : Expr) : MetaM (Option MessageData) := do
   let history := scope.history
   let reads ← IO.mkRef (#[] : Array Expr)
-  forEachExpr type fun e => do
+  type.forEach fun e => do
     if e.hasLooseBVars then return
     if (location? e).isSome then
       unless (← reads.get).contains e do reads.modify (·.push e)
@@ -272,7 +270,7 @@ meta def atomsOf (e : Expr) : MetaM (Array Expr) := do
     unless (← getProjectionFnInfo? name).isSome do return false
     return !(← inferType sub.appArg!).isConstOf ``MachineState
   let found ← IO.mkRef (#[] : Array Expr)
-  forEachExpr e fun sub => do
+  e.forEach fun sub => do
     if sub.hasLooseBVars then return
     if (← isAtom sub) && !(← found.get).contains sub then found.modify (·.push sub)
   found.get
@@ -394,33 +392,29 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
             and `Region.Same.storeBytes_apart` for the rest. Check that the new bytes agree with the requested memory."
         | some (reason, false) => reason
         | none => m!"ended at{indentExpr final}\nwhich is not the memory asked for."}")
-  if let some (left, right) := type.app2? ``Or then
-    let saved ← saveState
-    let leftGoal ← mkFreshExprSyntheticOpaqueMVar left
-    match ← closeAll leftGoal.mvarId! with
-    | none => leaf.assign (← mkAppOptM ``Or.inl #[left, right, leftGoal]); return none
-    | some whyLeft =>
-      saved.restore
-      let rightGoal ← mkFreshExprSyntheticOpaqueMVar right
-      match ← closeAll rightGoal.mvarId! with
-      | none => leaf.assign (← mkAppOptM ``Or.inr #[left, right, rightGoal]); return none
-      | some whyRight =>
-        saved.restore
-        return some m!"\nI could not prove either side.\nLeft:{whyLeft}\nRight:{whyRight}"
   let some rest ← scope.readBack leaf | return none
   if ← finish scope rest facts then return none
   if let some why ← elsewhere type then return some why
   rest.withContext do
     let shown ← instantiateMVars (← rest.getType)
-    for (source, part) in facts do
-      unless part.getAppFn == shown.getAppFn || part.isForall do continue
-      let result ← scope.walk part
-      unless ← Places.same result.expr shown do continue
-      rest.assign (← match result.proof? with
-        | some equal => mkEqMP equal source
-        | none => mkExpectedTypeHint source shown)
+    if let some proof ← scope.fact? shown then
+      rest.assign proof
       return none
-    let target := if type == shown || frame then residual shown else
+    if shown.isForall then return ← closeAll (← rest.intro1P).2
+    if let some (left, right) := shown.app2? ``Or then
+      let saved ← saveState
+      let leftGoal ← mkFreshExprSyntheticOpaqueMVar left
+      match ← closeAll leftGoal.mvarId! with
+      | none => rest.assign (← mkAppOptM ``Or.inl #[left, right, leftGoal]); return none
+      | some whyLeft =>
+        saved.restore
+        let rightGoal ← mkFreshExprSyntheticOpaqueMVar right
+        match ← closeAll rightGoal.mvarId! with
+        | none => rest.assign (← mkAppOptM ``Or.inr #[left, right, rightGoal]); return none
+        | some whyRight =>
+          saved.restore
+          return some m!"\nI could not prove either side.\nLeft:{whyLeft}\nRight:{whyRight}"
+    let target := if frame || (← Places.same type shown) then residual shown else
       m!"{residual type}\nRead back as{residual shown}"
     let messages ← scope.notes type shown
     let notes := MessageData.joinSep messages.toList ""
@@ -434,8 +428,7 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
       return some (← diagnostic m!"{target}\nI could not establish this permission. \
         Supply it for this region or an enclosing one in the relevant kernel.{notes}")
     if let some reason ← stops scope shown then
-      let goal := if ← Places.same type shown then residual shown else target
-      return some (← diagnostic m!"{goal}{reason}{notes}")
+      return some (← diagnostic m!"{target}{reason}{notes}")
     if (shown.find? fun e => e.isFVar && scope.history.later.contains e.fvarId!).isSome then
       let env ← getEnv
       if let some name := shown.getAppFn.constName?.filter fun name => (env.find? name).any (·.isDefinition) then
@@ -460,9 +453,11 @@ meta partial def close (scope : Walk) (leaf : MVarId) (facts : Array (Expr × Ex
     return some (if numeric then .tagged `Rivet.arithmetic message else message)
 where
   closeAll (goal : MVarId) : TacticM (Option MessageData) := do
-    for (leaf, _) in ← leaves scope goal do
-      if let some why ← close scope leaf facts then return some why
-    return none
+    try
+      for (leaf, _) in ← leaves scope goal do
+        if let some why ← close scope leaf facts then return some why
+      return none
+    catch error => return some m!"\n{error.toMessageData}"
 
 meta def proveKnown (start : MVarId) (index : TacticM Walk) : TacticM Unit := start.withContext do
   let wanted := (← instantiateMVars (← start.getType)).headBeta
