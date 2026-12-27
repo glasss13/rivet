@@ -68,30 +68,12 @@ attribute [rivet low] FileSystem.distinctRegular.eq_def FileSystem.readReady.eq_
     cases h : fs.contents d.file <;> simp [consume, eq, h, setFile, setPosition, setDescriptor] <;>
       congr 1 <;> funext i <;> split <;> simp_all
 
-@[rivet] theorem File.put_nil (f : File) (p : Nat) : f.put p [] = f := rfl
-
 @[rivet] theorem Internal.put_end (bytes out : List (Fin 256)) :
     (File.regular bytes).put bytes.length out = .regular (bytes ++ out) := by
   cases out <;> simp [File.put, List.drop_eq_nil_of_le]
 
-@[rivet] theorem File.put_put (f : File) (p : Nat) (a b : List (Fin 256)) :
-    (f.put p a).put (p + a.length) b = f.put p (a ++ b) := by
-  by_cases ha : a = []
-  · simp [File.put, ha]
-  by_cases hb : b = []
-  · simp [File.put, hb]
-  cases f with
-  | stream | pipe => simp [File.put, ha, hb]
-  | regular bytes =>
-    have hp : (bytes.take p ++ List.replicate (p - bytes.length) (0 : Fin 256)).length = p := by
-      simp; omega
-    simp only [File.put, List.isEmpty_iff, ha, hb, List.append_eq_nil_iff, and_false, ↓reduceIte]
-    generalize bytes.take p ++ List.replicate (p - bytes.length) (0 : Fin 256) = p at hp ⊢
-    subst hp
-    simp [List.take_append, List.drop_append, List.drop_drop, Nat.add_assoc, List.take_of_length_le,
-      List.drop_eq_nil_of_le]
-
 namespace Internal.FileSystem
+open Rivet.FileSystem
 variable (fs : FileSystem) (fd : BitVec 32) (n : Nat) (bytes : Path)
 
 @[rivet] theorem consume_preserves :
@@ -108,13 +90,47 @@ variable (fs : FileSystem) (fd : BitVec 32) (n : Nat) (bytes : Path)
   · exact ⟨rfl, rfl⟩
   · dsimp only; split <;> exact ⟨rfl, rfl⟩
 
-@[rivet] theorem put_nil : fs.put fd [] = fs := by
+@[rivet] theorem consume_consume (a b : Nat) :
+    (fs.consume fd a).consume fd b = fs.consume fd (a + b) := by
   cases eq : fs.descriptors fd with
-  | none => simp [FileSystem.put, eq]
+  | none => simp [consume, eq]
   | some d =>
     cases h : fs.contents d.file <;>
-      simp [FileSystem.put, eq, h, FileSystem.setFile, FileSystem.setPosition, FileSystem.setDescriptor] <;>
-      congr 1 <;> funext i <;> split <;> simp_all [File.put_nil]
+      simp +contextual [consume, eq, h, setFile, setPosition, setDescriptor, List.drop_drop, Nat.add_assoc]
+
+@[rivet] theorem put_nil : fs.put fd [] = fs := by
+  cases eq : fs.descriptors fd with
+  | none => simp [put, eq]
+  | some d =>
+    cases h : fs.contents d.file <;>
+      simp [put, eq, h, setFile, setPosition, setDescriptor, File.put] <;>
+      congr 1 <;> funext i <;> split <;> simp_all
+
+@[rivet] theorem put_put (a b : List (Fin 256)) :
+    (fs.put fd a).put fd b = fs.put fd (a ++ b) := by
+  by_cases ha : a = []
+  · rw [ha, put_nil, List.nil_append]
+  by_cases hb : b = []
+  · rw [hb, put_nil, List.append_nil]
+  cases eq : fs.descriptors fd with
+  | none => simp [put, eq]
+  | some d =>
+    cases h : fs.contents d.file with
+    | stream | pipe =>
+      simp +contextual [put, eq, h, setFile, File.put, ha, hb, List.append_assoc]
+    | regular bytes =>
+      cases ap : d.append with
+      | true =>
+        simp +contextual [put, eq, h, ap, setFile, setPosition, setDescriptor,
+          ha, hb, Internal.put_end, -List.length_append]
+        simp [Nat.add_assoc]
+      | false =>
+        simp +contextual [put, eq, h, ap, setFile, setPosition, setDescriptor,
+          ha, hb, File.put, -List.append_assoc, -List.length_append]
+        generalize hbefore : bytes.take d.position ++ List.replicate (d.position - bytes.length) 0 = before
+        have size : before.length = d.position := by rw [← hbefore]; simp; omega
+        simp [← size, List.take_append, List.drop_append, List.drop_drop, Nat.add_assoc, List.take_of_length_le,
+          List.drop_eq_nil_of_le]
 
 theorem fields {a b : FileSystem} (h : a = b) :
     a.nextId = b.nextId ∧ a.names = b.names ∧ a.contents = b.contents ∧ a.descriptors = b.descriptors := by
