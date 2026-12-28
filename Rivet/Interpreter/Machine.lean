@@ -61,9 +61,9 @@ def openForOutput (flags : BitVec 32) : Bool :=
 def FileSystem.matchesStat (fs : FileSystem) (fd : BitVec 32) (buffer : BitVec 64) (bytes : Memory) : Bool :=
   match fs.descriptors fd with
   | none => false
-  | some d =>
+  | some o =>
     let kind := readLittleEndian bytes (buffer + 24#64) 4 &&& 0xf000#32
-    match fs.contents d.file with
+    match fs.contents (fs.opens o).file with
     | .regular data => kind == 0x8000#32 && (readLittleEndian bytes (buffer + 48#64) 8).toInt == (data.length : Int)
     | .stream .. => kind != 0x8000#32
     | .pipe .. => kind == 0x1000#32

@@ -94,7 +94,7 @@ meta def caches (s : Simp.State) : Simp.State :=
 -- Index path reads by operation and file facts by table. The key can itself be a register or memory read.
 private meta def keyedRead (e : Expr) : Bool :=
   e.isAppOfArity ``readPath 2 ||
-  [``FileSystem.descriptors, ``FileSystem.contents, ``FileSystem.names, ``FileSystem.unread].any (e.isAppOfArity · 2) &&
+  [``FileSystem.descriptors, ``FileSystem.opens, ``FileSystem.contents, ``FileSystem.names, ``FileSystem.unread].any (e.isAppOfArity · 2) &&
     (e.getArg! 0).isAppOfArity ``MachineState.files 1
 
 private meta def bucket (lhs : Expr) :=
