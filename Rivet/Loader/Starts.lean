@@ -60,7 +60,7 @@ structure Starts (file : Exe) (layout : Layout) (args env : List (List (Fin 256)
     stack s.memory entries
   aligned : (s.registers .rsp).toNat % 16 = 0
   breakStart : 4096 ≤ s.kernel.breakStart.toNat ∧ s.kernel.breakStart.toNat % 4096 = 0 ∧
-    s.kernel.breakStart.toNat ≤ 2^63
+    s.kernel.breakStart.toNat ≤ 0x7ffffffff000
   programBreak : s.kernel.programBreak = s.kernel.breakStart
   tid : 1#64 ≤ s.kernel.tid ∧ s.kernel.tid ≤ 0x7fffffff#64
 

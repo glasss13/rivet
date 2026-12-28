@@ -335,7 +335,7 @@ fn starts(
         .context("unreadable /proc stat")?
         .parse()?;
     require!(
-        4096 <= start_break && start_break.is_multiple_of(4096) && start_break <= 1 << 63,
+        4096 <= start_break && start_break.is_multiple_of(4096) && start_break <= 0x7ffffffff000,
         "breakStart: the program break starts at {start_break:#x}"
     );
     let tid = pid.as_raw();

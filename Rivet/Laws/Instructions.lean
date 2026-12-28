@@ -729,7 +729,7 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) {world :
   · exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, by simp⟩, rfl⟩
 
 private theorem freshMapping {kernel : Kernel} {base : BitVec 64} {size : Nat} (positive : 0 < size)
-    (low : 4096 ≤ base.toNat) (aligned : base.toNat % 4096 = 0) (below : base.toNat + size ≤ 2^63)
+    (low : 4096 ≤ base.toNat) (aligned : base.toNat % 4096 = 0) (below : base.toNat + size ≤ 0x7ffffffff000)
     (free : permits kernel (· == .unmapped) base size = true) : ∃ region, kernel.FreshMapping region base size := by
   obtain ⟨fits, unmapped⟩ := Internal.permits_iff.mp free
   exact ⟨Internal.Region.root base size fits, positive, low, aligned, below,
@@ -749,7 +749,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
       ensures := world.returning fun s t =>
         (∃ rcx r11 returned,
           ((if fixed then returned = s.registers .rdi ∧ 0 < size ∧ 4096 ≤ returned.toNat ∧
-              returned.toNat % 4096 = 0 ∧ returned.toNat + size ≤ 2^63
+              returned.toNat % 4096 = 0 ∧ returned.toNat + size ≤ 0x7ffffffff000
             else ∃ region, s.kernel.FreshMapping region returned size) ∧ (s.registers .r9 &&& 4095#64) = 0#64) ∧
           t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
             memory := s.memory.storeBytes returned size (fun _ => 0)
@@ -887,10 +887,10 @@ theorem Contract.sysBrk (address : BitVec 64) {world : World} :
         let oldPage := (current.toNat + 4095) / 4096 * 4096
         let newPage := (target.toNat + 4095) / 4096 * 4096
         (∃ rcx r11 base size access,
-          (s.kernel.breakStart ≤ target ∧ newPage ≤ 2^63 ∧
+          (s.kernel.breakStart ≤ target ∧ newPage ≤ 0x7ffffffff000 ∧
             ((oldPage ≤ newPage ∧ base = BitVec.ofNat 64 oldPage ∧ size = newPage - oldPage ∧ access = .readWrite ∧
                 ∃ region : Region, region.Has base size ∧ region.length = size ∧ s.kernel.Unmapped region) ∨
-              (newPage < oldPage ∧ oldPage ≤ 2^63 ∧ base = BitVec.ofNat 64 newPage ∧ size = oldPage - newPage ∧
+              (newPage < oldPage ∧ oldPage ≤ 0x7ffffffff000 ∧ base = BitVec.ofNat 64 newPage ∧ size = oldPage - newPage ∧
                 access = .unmapped))) ∧
           t = { ((s.writeRegister .rax target).writeRegister .rcx rcx).writeRegister .r11 r11 with
             memory := s.memory.storeBytes base size (fun _ => 0)
