@@ -260,12 +260,11 @@ def evaluate (request : Request) (input : IO.FS.Stream) : IO Outcome := do
     names := fun path => (named.findIdx? (·.1 == path)).map (· + stdio.size)
     contents := fun id =>
       if id = 1 && request.inputs.pipeStdout then .stream [] [] else .regular (contents[id]?.getD [])
-    descriptors := fun fd =>
-      if fd < 3#32 then
-        let mode : AccessMode := if fd = 0#32 then .readOnly
-          else if fd = 1#32 && request.inputs.pipeStdout then .writeOnly else .readWrite
-        some ⟨fd.toNat, 0, mode, false⟩
-      else none
+    opens := fun id =>
+      let mode : AccessMode := if id = 0 then .readOnly
+        else if id = 1 && request.inputs.pipeStdout then .writeOnly else .readWrite
+      ⟨id, 0, mode, false⟩
+    descriptors := fun fd => if fd < 3#32 then some fd.toNat else none
     name_lt := by
       intro path id h
       obtain ⟨index, eq, rfl⟩ := Option.map_eq_some_iff.mp h
@@ -277,7 +276,7 @@ def evaluate (request : Request) (input : IO.FS.Stream) : IO Outcome := do
       · next lt =>
         cases h
         rw [Array.size_append]
-        exact Nat.lt_of_lt_of_le (show fd.toNat < 3 from lt) (Nat.le_add_right stdio.size _)
+        exact and_self_iff.mpr (Nat.lt_of_lt_of_le (show fd.toNat < 3 from lt) (Nat.le_add_right stdio.size _))
       · contradiction }
   let mut previous : Snapshot ← readJson (← input.getLine)
   let mut programBreak := request.startBreak
