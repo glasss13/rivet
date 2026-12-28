@@ -86,7 +86,7 @@ structure Kernel.FreshMapping (kernel : Kernel) (region : Region) (base : BitVec
   positive : 0 < size
   low : 4096 ≤ base.toNat
   aligned : base.toNat % 4096 = 0
-  below : base.toNat + size ≤ 2^63
+  below : base.toNat + size ≤ 0x7ffffffff000
   placed : region.Has base size
   length : region.length = size
   unmapped : kernel.Unmapped region

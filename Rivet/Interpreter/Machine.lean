@@ -121,7 +121,7 @@ private def readCount (available count : Nat) (returned : BitVec 64) (limit := 0
 
 def mmapFits (size : Nat) (offset base : BitVec 64) : Bool :=
   0 < size && (offset &&& 4095#64) == 0#64 && 4096 ≤ base.toNat && base.toNat % 4096 == 0 &&
-    base.toNat + size ≤ 2^63
+    base.toNat + size ≤ 0x7ffffffff000
 
 def MachineState.writeRegister (state : MachineState) (register : Reg) (value : BitVec 64) : MachineState :=
   { state with registers := fun otherRegister =>
@@ -610,7 +610,7 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
     else if state.registers .rax == 11#64 then
       let base := state.registers .rdi
       let size := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
-      if base.toNat % 4096 != 0 || size == 0 || base.toNat + size > 2^63 then
+      if base.toNat % 4096 != 0 || size == 0 || base.toNat + size > 0x7ffffffff000 then
         finish choice.error
       else if permits state.kernel (fun access => !access.executable) base size then
         if choice.returned == 0#64 then
@@ -648,9 +648,9 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
       let grows := oldPage ≤ newPage
       let base := BitVec.ofNat 64 (min oldPage newPage)
       let size := max oldPage newPage - min oldPage newPage
-      if state.kernel.breakStart ≤ target && newPage ≤ 2^63 && choice.returned == target &&
+      if state.kernel.breakStart ≤ target && newPage ≤ 0x7ffffffff000 && choice.returned == target &&
           if grows then permits state.kernel (· == .unmapped) base size
-          else oldPage ≤ 2^63 && permits state.kernel (fun access => !access.executable) base size then
+          else oldPage ≤ 0x7ffffffff000 && permits state.kernel (fun access => !access.executable) base size then
         { finish target with
           memory := state.memory.storeBytes base size (fun _ => 0)
           kernel := (state.kernel.setBreak target).setAccess base size (if grows then .readWrite else .unmapped) }
