@@ -119,7 +119,7 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
     simp only [stepOp]
     refine Kept.ite (fun _ => ?_) fun _ => Kept.ite (fun _ => ?_) fun _ => Kept.ite (fun _ => ?_) fun _ =>
       Kept.ite (fun _ => ?mmap) fun _ => Kept.ite (fun _ => ?mprotect) fun _ =>
-      Kept.ite (fun _ => ?munmap) fun _ => Kept.ite (fun _ => ?brk) fun _ => ?_
+      Kept.ite (fun _ => ?munmap) fun _ => Kept.ite (fun _ => ?mremap) fun _ => Kept.ite (fun _ => ?brk) fun _ => ?_
     case mmap =>
       split
       next access protection =>
@@ -144,6 +144,18 @@ private theorem stepOp_kept : Kept (stepOp op pc s flags) s address := by
       exact Kept.ite (fun _ => ⟨rfl, fun _ => rfl⟩) fun _ => Kept.ite (fun allowed => Kept.ite (fun _ =>
         ⟨accessKept (fun _ h => by simp_all) allowed rfl, fun _ => rfl⟩) fun _ => ⟨rfl, fun _ => rfl⟩)
         fun _ => ⟨rfl, fun _ => rfl⟩
+    case mremap =>
+      refine Kept.ite (fun allowed => ?_) fun _ => ⟨rfl, fun _ => rfl⟩
+      have old := (Bool.and_eq_true _ _ |>.mp allowed).2
+      refine Kept.ite (fun stays => ?_) fun _ => Kept.ite (fun moves => ?_) fun _ => ⟨rfl, fun _ => rfl⟩
+      · have free := (Bool.and_eq_true _ _ |>.mp stays).2
+        exact ⟨accessKept unmappedPlain free rfl, storeKept (bytes := fun _ => 0) unmappedPlain free⟩
+      · have free := (Bool.and_eq_true _ _ |>.mp moves).2
+        refine ⟨?_, storeKept unmappedPlain free⟩
+        have moved := accessKept (address := address) unmappedPlain free (access := .readWrite) rfl
+        have released := accessKept (address := address) (access := .unmapped) (fun _ h => by simp_all [Access.executable]) old rfl
+        simp only [Kernel.setAccess] at moved released ⊢
+        split <;> simp_all
     case brk =>
       refine Kept.ite (fun allowed => ?_) fun _ => ⟨rfl, fun _ => rfl⟩
       obtain ⟨_, moves⟩ := Bool.and_eq_true _ _ |>.mp allowed

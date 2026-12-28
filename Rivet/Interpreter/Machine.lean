@@ -618,6 +618,27 @@ private def stepOp (operation : Op) (nextAddress : BitVec 64) (state : MachineSt
             kernel := state.kernel.setAccess base size .unmapped }
         else finish choice.error
       else { state with status := .fault }
+    -- mremap can only grow a mapping, in place or by moving it to free pages.
+    -- The new pages are zero only for mmap, brk and stack memory. A loaded segment would expose more of its file.
+    else if state.registers .rax == 25#64 then
+      let base := state.registers .rdi
+      let oldSize := ((state.registers .rsi).toNat + 4095) / 4096 * 4096
+      let size := ((state.registers .rdx).toNat + 4095) / 4096 * 4096
+      let tail := base + BitVec.ofNat 64 oldSize
+      let returned := choice.returned
+      if state.registers .r10 == 1#64 && base.toNat % 4096 == 0 && 0 < oldSize && oldSize < size &&
+          permits state.kernel (· == .readWrite) base oldSize then
+        if returned == base && mmapFits size 0#64 base && permits state.kernel (· == .unmapped) tail (size - oldSize) then
+          { finish base with
+            memory := state.memory.storeBytes tail (size - oldSize) (fun _ => 0)
+            kernel := state.kernel.setAccess tail (size - oldSize) .readWrite }
+        else if mmapFits size 0#64 returned && permits state.kernel (· == .unmapped) returned size then
+          let bytes := (readSlice state.memory base oldSize).toArray
+          { finish returned with
+            memory := state.memory.storeBytes returned size (Internal.arrayAt bytes returned (fun _ => 0))
+            kernel := (state.kernel.setAccess returned size .readWrite).setAccess base oldSize .unmapped }
+        else finish choice.error
+      else { state with status := .fault }
     -- brk can zero released pages because they remain inaccessible until remapped.
     else if state.registers .rax == 12#64 then
       let target := state.registers .rdi
