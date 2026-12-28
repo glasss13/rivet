@@ -53,26 +53,27 @@ private meta def fetch (scope : ReadBack.Walk) (state address : Expr) (pc : Nat)
   | #[(_, message)] => throwError message
   | _ => throwError MessageData.joinSep (failures.toList.map fun (code, message) => m!"{message}, in the code{indentExpr code}") "\n"
 
--- The optional tag names the success branch of a fallible syscall.
-meta def syscalls : List (Nat × String × Name × Option Name) :=
-  [(0, "read", ``Rivet.Contract.sysRead, some `read), (1, "write", ``Rivet.Contract.sysWrite, some `written),
-    (2, "open", ``Rivet.Contract.sysOpen, some `opened), (3, "close", ``Rivet.Contract.sysClose, some `closed),
-    (5, "fstat", ``Rivet.Contract.sysFstat, some `stat),
-    (8, "lseek", ``Rivet.Contract.sysLseek, some `sought), (9, "mmap", ``Rivet.Contract.sysMmap, some `mapped),
-    (10, "mprotect", ``Rivet.Contract.sysMprotect, some `reprotected),
-    (11, "munmap", ``Rivet.Contract.sysMunmap, some `unmapped), (12, "brk", ``Rivet.Contract.sysBrk, some `moved),
-    (16, "ioctl", ``Rivet.Contract.sysIoctl, some `ioctl),
-    (19, "readv", ``Rivet.Contract.sysReadv, some `read), (20, "writev", ``Rivet.Contract.sysWritev, some `written),
-    (22, "pipe", ``Rivet.Contract.sysPipe, some `created),
-    (72, "fcntl", ``Rivet.Contract.sysFcntl, some `result),
-    (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, none),
-    (204, "sched_getaffinity", ``Rivet.Contract.sysSchedGetaffinity, some `affinity),
-    (218, "set_tid_address", ``Rivet.Contract.sysSetTidAddress, none),
-    (221, "fadvise64", ``Rivet.Contract.sysFadvise64, some `advised),
-    (228, "clock_gettime", ``Rivet.Contract.sysClockGettime, none),
-    (231, "exit_group", ``Rivet.Contract.sysExitGroup, none),
-    (275, "splice", ``Rivet.Contract.sysSplice, some `spliced),
-    (326, "copy_file_range", ``Rivet.Contract.sysCopyFileRange, some `copied)]
+-- The names are the success branches of a fallible syscall.
+meta def syscalls : List (Nat × String × Name × List Name) :=
+  [(0, "read", ``Rivet.Contract.sysRead, [`read]), (1, "write", ``Rivet.Contract.sysWrite, [`written]),
+    (2, "open", ``Rivet.Contract.sysOpen, [`opened]), (3, "close", ``Rivet.Contract.sysClose, [`closed]),
+    (5, "fstat", ``Rivet.Contract.sysFstat, [`stat]),
+    (8, "lseek", ``Rivet.Contract.sysLseek, [`sought]), (9, "mmap", ``Rivet.Contract.sysMmap, [`mapped]),
+    (10, "mprotect", ``Rivet.Contract.sysMprotect, [`reprotected]),
+    (11, "munmap", ``Rivet.Contract.sysMunmap, [`unmapped]), (12, "brk", ``Rivet.Contract.sysBrk, [`moved]),
+    (16, "ioctl", ``Rivet.Contract.sysIoctl, [`ioctl]),
+    (19, "readv", ``Rivet.Contract.sysReadv, [`read]), (20, "writev", ``Rivet.Contract.sysWritev, [`written]),
+    (22, "pipe", ``Rivet.Contract.sysPipe, [`created]),
+    (25, "mremap", ``Rivet.Contract.sysMremap, [`extended, `moved]),
+    (72, "fcntl", ``Rivet.Contract.sysFcntl, [`result]),
+    (158, "arch_prctl", ``Rivet.Contract.sysArchPrctl, []),
+    (204, "sched_getaffinity", ``Rivet.Contract.sysSchedGetaffinity, [`affinity]),
+    (218, "set_tid_address", ``Rivet.Contract.sysSetTidAddress, []),
+    (221, "fadvise64", ``Rivet.Contract.sysFadvise64, [`advised]),
+    (228, "clock_gettime", ``Rivet.Contract.sysClockGettime, []),
+    (231, "exit_group", ``Rivet.Contract.sysExitGroup, []),
+    (275, "splice", ``Rivet.Contract.sysSplice, [`spliced]),
+    (326, "copy_file_range", ``Rivet.Contract.sysCopyFileRange, [`copied])]
 
 meta def branches : List (Name × String × Name × Name) :=
   [(``Rivet.Contract.jcc, "a conditional jump", `taken, `fallthrough),
@@ -502,16 +503,16 @@ private meta def Step.run (scope : ReadBack.Walk) (goal : MVarId) (named? condit
     throwError "{error.toMessageData}\nThe requested endpoint was 0x{Fetch.hex target}."
   let (name, operands) ← contractFor scope state pc operation
   let branch? := branches.find? (·.1 == name)
-  let call? : Option (String × Name) := syscalls.findSome? fun (_, call, contract, tag?) =>
-    if contract == name then tag?.map (call, ·) else none
-  let splitHint (yes no : Name) :=
+  let call? := syscalls.findSome? fun (_, call, contract, successes) =>
+    if contract == name && !successes.isEmpty then some (call, successes ++ [`failed]) else none
+  let splitHint (cases : List Name) :=
     let before := if advanced then m!"`rivet_step to 0x{Fetch.hex pc}`, then " else m!""
     let step := match named?, target? with
       | some name, none => m!"`rivet_step as {name} if h`"
       | _, _ => m!"`rivet_step if h`"
-    m!"Use {before}{step}. The cases are `{yes}` and `{no}`."
-  if let (some (call, tag), none) := (call?, condition?) then
-    throwError "rivet_step: the `{call}` syscall at 0x{Fetch.hex pc} may fail.\n{splitHint tag `failed}"
+    m!"Use {before}{step}. The cases are {MessageData.joinSep (cases.map (m!"`{·}`")) ", "}."
+  if let (some (call, cases), none) := (call?, condition?) then
+    throwError "rivet_step: the `{call}` syscall at 0x{Fetch.hex pc} may fail.\n{splitHint cases}"
   let rule ← stepLemma name operands operation
   let (proof, goals) ← instantiate rule (args.pop ++ before.pop ++ #[address, length, instructionProof])
   let mut unsolved : Array MVarId := #[]
@@ -543,11 +544,11 @@ private meta def Step.run (scope : ReadBack.Walk) (goal : MVarId) (named? condit
       possible := possible.push (← (← goal.intro1P).2.tryClearMany facts, result.expr)
   if let (some (_, what, yes, no), none, #[(_, test), _]) := (branch?, condition?, possible) then
     throwError "rivet_step: the instruction at 0x{Fetch.hex pc} is {what}, and its condition is not \
-      decided:{indentExpr test}\n{splitHint yes no}"
+      decided:{indentExpr test}\n{splitHint [yes, no]}"
   let finished ← possible.mapIdxM fun i (goal, _) => do
     goal.setTag <| match branch?, call?, condition? with
       | some (_, _, yes, no), _, some _ => if i == 0 then yes else no
-      | _, some (_, tag), _ => if i == 0 then tag else `failed
+      | _, some (_, cases), _ => cases.getD i tag
       | _, _, _ => tag
     goal.withContext do
       let after := (← instantiateMVars (← goal.getType)).appArg!.getAppArgs

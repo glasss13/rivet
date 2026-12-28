@@ -645,8 +645,7 @@ private theorem Block.of_syscall {world : World} {R : MachineState → Prop} {E 
       E s (stepOp .syscall (address + BitVec.ofNat 64 length) s choice))
     (returned : ∀ s t, E s t → t.status = .running (address + BitVec.ofNat 64 length) := by
       intro s t h
-      cases h <;> rename_i h
-      all_goals repeat' first | (subst t; rfl) | obtain ⟨_, h⟩ := h) :
+      repeat' first | (subst t; rfl) | refine Or.elim h (fun h => ?_) (fun h => ?_) | obtain ⟨_, h⟩ := h) :
     Block (Op.at .syscall address length) {
       requires := R
       changes _ _ := .all
@@ -729,6 +728,14 @@ theorem Contract.sysRead (address : BitVec 64) (descriptor : BitVec 32) {world :
     simpa [access, readCount, and_assoc, or_assoc, BitVec.le_def, ← BitVec.toNat_inj] using ok
   · exact .inr ⟨choice.rcx, choice.r11, _, ⟨choice.error.property, by simp⟩, rfl⟩
 
+private theorem freshMapping {kernel : Kernel} {base : BitVec 64} {size : Nat} (positive : 0 < size)
+    (low : 4096 ≤ base.toNat) (aligned : base.toNat % 4096 = 0) (below : base.toNat + size ≤ 2^63)
+    (free : permits kernel (· == .unmapped) base size = true) : ∃ region, kernel.FreshMapping region base size := by
+  obtain ⟨fits, unmapped⟩ := Internal.permits_iff.mp free
+  exact ⟨Internal.Region.root base size fits, positive, low, aligned, below,
+    Internal.Region.root_has .., Internal.Region.root_length .., fun other inside => by
+    simpa [Internal.Region.root_base, Internal.Region.root_length] using unmapped other inside.1 inside.2⟩
+
 theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (fixed : Bool) {world : World} :
     Block (Op.at .syscall address length) {
       requires s := ∃ (number : s.registers .rax = 9#64)
@@ -768,11 +775,7 @@ theorem Contract.sysMmap (address : BitVec 64) (access : Access) (size : Nat) (f
     obtain ⟨⟨⟨⟨⟨positive, offsetAligned⟩, low⟩, aligned⟩, below⟩, landed⟩ := placed
     refine .inl ⟨choice.rcx, choice.r11, choice.returned, ⟨?_, offsetAligned⟩, rfl⟩
     cases fixed
-    · obtain ⟨_, unmapped⟩ := Internal.permits_iff.mp (by simpa using landed)
-      have fits : choice.returned.toNat + size ≤ 2^64 := by omega
-      exact ⟨Internal.Region.root choice.returned size fits, positive, low, aligned, below,
-        Internal.Region.root_has .., Internal.Region.root_length .., fun other inside => by
-        simpa [Internal.Region.root_base, Internal.Region.root_length] using unmapped other inside.1 inside.2⟩
+    · exact freshMapping positive low aligned below (by simpa using landed)
     · exact ⟨by simpa using landed, positive, low, aligned, below⟩
   · exact .inr ⟨choice.rcx, choice.r11, _, _, choice.error.property, by simp only [placed]; rfl⟩
 
@@ -824,6 +827,55 @@ theorem Contract.sysMunmap (address : BitVec 64) (size : Nat) {world : World} :
   split
   · exact .inl ⟨_, _, rfl⟩
   · exact .inr ⟨_, _, _, choice.error.property, rfl⟩
+
+theorem Contract.sysMremap (address : BitVec 64) (oldSize size : Nat) {world : World} :
+    Block (Op.at .syscall address length) {
+      requires s := ∃ (number : s.registers .rax = 25#64) (flags : s.registers .r10 = 1#64)
+          (oldSized : ((s.registers .rsi).toNat + 4095) / 4096 * 4096 = oldSize)
+          (sized : ((s.registers .rdx).toNat + 4095) / 4096 * 4096 = size)
+          (aligned : (s.registers .rdi).toNat % 4096 = 0) (positive : 0 < oldSize) (grows : oldSize < size),
+        permits s.kernel (· == .readWrite) (s.registers .rdi) oldSize = true
+      changes _ _ := .all
+      ensures := world.returning fun s t =>
+        let base := s.registers .rdi
+        let tail := base + BitVec.ofNat 64 oldSize
+        (∃ rcx r11, (∃ whole region : Region, whole.Has base size ∧ whole.length = size ∧
+            s.kernel.FreshMapping region tail (size - oldSize)) ∧
+          t = { ((s.writeRegister .rax base).writeRegister .rcx rcx).writeRegister .r11 r11 with
+            memory := s.memory.storeBytes tail (size - oldSize) (fun _ => 0)
+            kernel := s.kernel.setAccess tail (size - oldSize) .readWrite
+            status := .running (address + BitVec.ofNat 64 length) }) ∨
+        (∃ rcx r11 returned, (∃ region, s.kernel.FreshMapping region returned size) ∧
+          t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+            memory := s.memory.storeBytes returned size
+              (bytesAt (readSlice s.memory base oldSize) returned (fun _ => 0))
+            kernel := (s.kernel.setAccess returned size .readWrite).setAccess base oldSize .unmapped
+            status := .running (address + BitVec.ofNat 64 length) }) ∨
+        (∃ rcx r11 returned, syscallError returned = true ∧
+          t = { ((s.writeRegister .rax returned).writeRegister .rcx rcx).writeRegister .r11 r11 with
+            status := .running (address + BitVec.ofNat 64 length) }) } world := by
+  refine Block.of_syscall fun initial choice _ ⟨number, flags, oldSized, sized, aligned, positive, grows, owned⟩ => ?_
+  simp only [stepOp, number, flags, oldSized, sized, aligned, positive, grows, owned, next, BitVec.reduceBEq,
+    Bool.false_eq_true, Bool.and_self, decide_true, beq_self_eq_true, ↓reduceIte]
+  split
+  · next stays =>
+    simp only [mmapFits, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at stays
+    obtain ⟨⟨_, ⟨⟨_, low⟩, _⟩, below⟩, free⟩ := stays
+    have tail : (initial.registers .rdi + BitVec.ofNat 64 oldSize).toNat = (initial.registers .rdi).toNat + oldSize := by
+      rw [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    obtain ⟨region, fresh⟩ := freshMapping (by omega) (by omega) (by omega) (by omega) free
+    exact .inl ⟨_, _, ⟨Internal.Region.root _ size (by omega), region, Internal.Region.root_has ..,
+      Internal.Region.root_length .., fresh⟩, rfl⟩
+  split
+  · next moves =>
+    simp only [mmapFits, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at moves
+    obtain ⟨⟨⟨⟨_, low⟩, placed⟩, below⟩, free⟩ := moves
+    refine .inr (.inl ⟨choice.rcx, choice.r11, choice.returned, freshMapping (by omega) low placed below free, ?_⟩)
+    have copied : Internal.arrayAt (readSlice initial.memory (initial.registers .rdi) oldSize).toArray choice.returned
+        (fun _ => 0) = bytesAt (readSlice initial.memory (initial.registers .rdi) oldSize) choice.returned (fun _ => 0) := by
+      funext address; simp [Internal.arrayAt, bytesAt]
+    rw [copied]
+  · exact .inr (.inr ⟨_, _, _, choice.error.property, rfl⟩)
 
 theorem Contract.sysBrk (address : BitVec 64) {world : World} :
     Block (Op.at .syscall address length) {

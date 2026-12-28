@@ -491,6 +491,7 @@ pub fn check(
                         10 => matches!(rdx, 0 | 1 | 3),
                         11 => rsi <= native::MAX_OBSERVED_BYTES,
                         12 => true,
+                        25 => r10 == 1 && rdx <= native::MAX_OBSERVED_BYTES,
                         16 => rsi as u32 == 0x5413,
                         19 | 20 => rdx <= 1024,
                         72 => matches!(rsi as u32, 1 | 3 | 1031 | 1032),
@@ -504,7 +505,7 @@ pub fn check(
                     stopped_syscall = Some((step_index, rax, address));
                     return Ok(Action::Stop);
                 }
-                if matches!(rax, 9..=12) {
+                if matches!(rax, 9..=12 | 25) {
                     return Ok(Action::Remap);
                 }
             }
